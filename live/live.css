@@ -1,0 +1,173 @@
+/* The live page: one landscape layout, art left at full height, lyrics right.
+   Every size is a clamp() of the viewport, so a smaller dedicated screen
+   keeps the same layout at a smaller scale. render.js sets the root's
+   step-* and state-* classes, and two custom properties: --lyrics-shift (the
+   offset that centers the current line) and --scroll-fraction (untimed text). */
+
+:root {
+  --ink: #f4efe6;
+  --ink-dim: #8c877f;
+  --accent: #ffd27a;
+  --ground: #0b0b0d;
+  --tile: #1b1b20;
+  --gap: clamp(0.75rem, 2.5vw, 2.5rem);
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--ground);
+  color: var(--ink);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Helvetica Neue",
+    sans-serif;
+}
+
+/* Visible only when main.js never ran: the page was opened from a file. */
+.served-note {
+  margin: var(--gap);
+  font-size: clamp(1rem, 2vw, 1.5rem);
+}
+
+.served-note[hidden] {
+  display: none;
+}
+
+.layout-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--gap);
+  box-sizing: border-box;
+  height: 100vh;
+  padding: var(--gap);
+  overflow: hidden;
+}
+
+.layout-split.step-idle {
+  display: block;
+  padding: 0;
+}
+
+.layout-split.step-art {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.layout-split.state-stale {
+  opacity: 0.4;
+  filter: grayscale(0.6);
+}
+
+/* The art pane: the image takes the pane's full height. It is a size
+   container so the placeholder can measure both of its sides. */
+.art-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  container-type: size;
+}
+
+.art {
+  box-sizing: border-box;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+
+/* A div has no object-fit, so the image's height and max-width clamp would
+   stretch it: the plain tile takes the pane's smaller side instead. */
+.art-placeholder {
+  box-sizing: border-box;
+  width: min(100cqw, 100cqh);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: clamp(0.25rem, 0.8vw, 0.75rem);
+  background: var(--tile);
+}
+
+/* The lyrics pane: the list slides so the current line sits at its center. */
+.lyrics-pane {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lyrics-timed {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transform: translateY(var(--lyrics-shift, 0));
+  transition: transform 0.4s ease-out;
+}
+
+.line {
+  margin: 0 0 0.6em;
+  color: var(--ink-dim);
+  font-size: clamp(1.1rem, 2.8vw, 2.4rem);
+  line-height: 1.25;
+  transition: color 0.3s;
+}
+
+.line.is-current {
+  color: var(--ink);
+}
+
+.word.is-current-word {
+  color: var(--accent);
+}
+
+/* Untimed text starts below the pane's top and climbs its own height over
+   the song, so its last line arrives as the song ends. */
+.lyrics-untimed {
+  position: absolute;
+  top: 40%;
+  right: 0;
+  left: 0;
+  font-size: clamp(1rem, 2.2vw, 1.9rem);
+  line-height: 1.4;
+  white-space: pre-line;
+  transform: translateY(calc(var(--scroll-fraction, 0) * -100%));
+}
+
+/* The artist panel: photo, summary, credit line, and the Read more link. */
+.artist-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(0.5rem, 1.5vw, 1.25rem);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.artist-photo {
+  max-width: 100%;
+  max-height: 45vh;
+  object-fit: contain;
+  align-self: flex-start;
+}
+
+.artist-summary {
+  margin: 0;
+  font-size: clamp(0.95rem, 1.8vw, 1.5rem);
+  line-height: 1.45;
+}
+
+.artist-credit {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(0.7rem, 1.1vw, 0.95rem);
+}
+
+.artist-credit a,
+.artist-more {
+  color: var(--accent);
+}
+
+.artist-more {
+  font-size: clamp(0.9rem, 1.5vw, 1.2rem);
+}

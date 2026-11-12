@@ -1,0 +1,9 @@
+# Every text file is stored and checked out with LF line endings, whatever core.autocrlf
+# says on the machine that clones this repository. os_schedule_gen writes LF, and its
+# suite compares the committed samples/ with its output byte for byte, so a checkout that
+# turned them into CRLF would fail on a tree nobody had changed.
+* text=auto eol=lf
+
+# os_schedule_gen's sample Task XML is UTF-16 with a byte-order mark, as schtasks /XML
+# expects, and its suite compares it byte for byte: never line-convert it.
+os_schedule_gen/samples/**/*.xml -text

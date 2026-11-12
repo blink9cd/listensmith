@@ -1,0 +1,321 @@
+# The listen store
+
+The store is listensmith's local log of every listen: a SQLite database that keeps each
+submission exactly as it arrived and an index built from it. `store.py` is its command
+line, `python listensmith.py store <command>` through the project's dispatcher or
+`store.py <command>` run directly, as launchd runs it. Its modules live in
+`src/`, and their suites in `tests/`, run by `test_store.py`.
+
+This page covers the commands, the install, the status check, the endpoint, and the token.
+Two siblings hold the deeper sections:
+
+- [store-data.md](store-data.md): the data model (truth and derived tables, listen keys,
+  the version step), corrections, and counting.
+- [store-files.md](store-files.md): import (records, baselines, and restoring an export
+  generation) and the daily export.
+
+## Commands
+
+Each command is a subcommand with its own `--help`, which shows each option's default
+and the prerequisites. Every refusal is one `ERROR:` line on stderr and the command's
+refusal exit; its text states the rule, never a listen's content. An error the system
+raises (an `OSError`, or an `sqlite3.Error` from the database) is one `ERROR:` line too,
+naming its type and reason, and exits `2` from every command but `status
+--session-check`, which catches every error itself and prints one failure line, exit
+`0`; `serve` and `export` say what could not start or run.
+
+**Where a contract finding may go.** A finding can quote a listen's values, so it goes
+only to a caller allowed to see them. A command a person runs prints to that person, who
+is such a caller: `correct` prints its findings, and `import` each item's detail. What
+launchd runs, `serve` and `export --if-due`, writes into log files instead, so neither
+ever prints a finding, on stdout or stderr; the server answers a finding only to the
+client that sent the listen.
+
+| Command | Does | Exit |
+| --- | --- | --- |
+| `serve` | makes the token when absent, opens the store, binds `127.0.0.1`, and serves until SIGTERM or SIGINT (*Endpoint*) | `0` on a signal; `2` when it cannot start |
+| `import` | imports a record file, a folder of them, a baseline or an export generation, one line per item (*Import* in [store-files.md](store-files.md)) | `0` every item ok; `1` any refused, an existing path that cannot be read included (one refused item); `2` a path that does not exist, or it could not run |
+| `export` | writes one export generation into the configured destination (*Export* in [store-files.md](store-files.md)) | `0` written or skipped; `1` another export holds the lock; `2` no destination, or it could not run |
+| `correct` | ignores or amends a play, undoes a correction, or lists them (*Corrections* in [store-data.md](store-data.md)) | `0`; `1` refused; `2` it could not run |
+| `status` | prints the store's health (*Status*) | `0` healthy, `1` needs attention, `2` cannot judge; always `0` with `--session-check` |
+| `install` | writes the config, makes the token when absent and loads both agents (*Install*) | `0`; `2` refused |
+| `uninstall` | unloads both agents and removes their plists, keeping the data, the config and the token | `0`; `2` launchd did not confirm |
+
+Any command's misuse (an unknown option, a missing required one) exits `2` with
+argparse's usage line.
+
+### serve arguments
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--port N` | the config's `port` | The port to bind on `127.0.0.1`, checked by the contract's port rule against the relay's configured port (*The config*). |
+
+### import arguments
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--path PATH` | required | A record or baseline file, a folder of them, or an export generation. |
+
+### export arguments
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--if-due` | off | Skip, exit `0`, when an export already succeeded on today's local date: the daily agent's form. |
+
+`export` makes the state folder owner-only first, then prints `export written:`
+and the generation, one `pruned:` line per older generation removed, one `could not
+prune` line per folder that would not go, and one `pruning did not run` line when the
+destination could not be read after the write. Neither pruning problem changes the
+exit: the generation was written, and the next export retries.
+
+### correct arguments
+
+Exactly one of `--ignore`, `--amend-json`, `--undo` and `--list`; `--client` and
+`--play-id` come together, with `--ignore` or `--amend-json` and never with the other two.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--client NAME` | none | The play's `submission_client`. |
+| `--play-id UUID` | none | The play's `ls_play_id`. |
+| `--ignore` | off | Leave the play out of every view. |
+| `--amend-json JSON` | none | Read the play through this one JSON object of track fields (*What an amend may set*, under *Corrections* in [store-data.md](store-data.md)). Text that is not JSON is refused naming the character where it broke, never echoed. |
+| `--undo ID` | none | Undo the correction with this ID. |
+| `--list` | off | List every correction, active and undone, oldest first. |
+
+A made correction gets a fresh lowercase uuid4, printed as `correction <id>: ...`. An
+amend the contract refuses prints the rule on the `ERROR:` line and each finding on its
+own `finding:` line below it, on stderr. That is the person who ran the command, a
+caller allowed to see the play's values (*Where a contract finding may go*); `correct`
+never runs under launchd.
+
+### status arguments
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--session-check` | off | Print one line per reason and nothing when healthy or not installed; always exit `0`. |
+
+### install arguments
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--export-destination DIR` | as configured | The folder the daily export writes to. Required when none is configured yet. |
+| `--data-dir DIR` | as configured, else `~/.local/share/listensmith` | The folder for the database and the state folder. |
+| `--port N` | as configured, else the contract's `store_port` | The endpoint's port. |
+| `--export-time HH:MM` | as configured, else `DEFAULT_EXPORT_TIME` | The daily export's local time. |
+
+`uninstall` takes no options.
+
+## Install
+
+`install` is run once, from a checkout that will stay where it is, and again whenever
+a setting changes. It refuses a `store.py` in a linked git worktree (its `--git-dir`
+differs from its `--git-common-dir`), because such a checkout is deleted once its task
+lands and both agents would then run nothing. In order, it:
+
+1. merges the options given into the current config, refusing when no destination is
+   configured or given, and checks every value (*The config*);
+2. writes the config and reads it back;
+3. makes the token when absent (*Token*);
+4. makes the state folder and `<state>/logs` owner-only, since launchd does not create a
+   log's folder;
+5. loads the server agent, then the export agent, each confirmed by
+   `launchd_agent`'s read-back.
+
+| Agent | Label | Runs | When |
+| --- | --- | --- | --- |
+| server | `local.listensmith.store` | `store.py serve` | at load, and again whenever it exits |
+| export | `local.listensmith.export.daily` | `store.py export --if-due` | daily at `export_time`, and at load |
+
+Both run the interpreter `install` ran under and this checkout's `store.py`, from the
+script's folder, with `PATH` `/usr/bin:/bin`, and log to `<state>/logs/server.*.log` and
+`<state>/logs/export.*.log`. The export's run at load catches up a day the Mac slept
+through; `--if-due` makes it a no-op once the day's export exists. `uninstall` unloads
+the export first, then the server.
+
+A first run: `python listensmith.py store install`, with `--export-destination`
+naming a folder outside every git work tree, then `python listensmith.py store status`,
+which should read healthy once the first export has run.
+
+### The config
+
+`~/.config/listensmith/store.toml`, outside every checkout, holds four optional keys;
+a missing file is the defaults.
+
+| Key | Default |
+| --- | --- |
+| `data_dir` | `~/.local/share/listensmith`: the database `listens.sqlite3` and the `state/` folder |
+| `export_destination` | none: the export refuses until one is set |
+| `port` | the contract's `store_port` |
+| `export_time` | `DEFAULT_EXPORT_TIME` (in `src/store_config.py`) |
+
+Loading refuses an unknown key, a wrong type, a relative path, a port the contract's
+port rule refuses, a time that is not 24-hour `HH:MM`, and a `data_dir` or destination
+inside a git work tree, so a listen never lands where it could be staged. git is
+asked about each path's nearest existing folder. Only its whole "not a git repository (or any of the parent directories)" answer, or its
+mount-point variant, reads as outside (a pruned linked worktree's shorter "not a git
+repository:" followed by a path does not): any other failure, or a git that cannot answer, refuses the
+config, and so does a path that is not UTF-8 text, which the file could not hold. git
+runs with `LC_ALL=C`, so that answer is never translated. The install's
+linked-worktree check reads git the same way, and also refuses an answer short of its
+two lines. The file is written by hand as one `key = value` line per key set, each string
+as JSON's form of it (with DEL escaped, which TOML forbids raw), atomically, with
+`FILE_MODE`, in a folder with `FOLDER_MODE` (both in `src/store_config.py`), owner-only.
+
+**The relay's port.** Only where the store picks or binds its port, in `install` and in
+`serve` (the config's port, or `--port`'s when given), does the port rule take the
+relay's `port` from `~/.config/listensmith/relay.toml` in place of the contract's
+`relay_port`, read without git and for that key alone, so the two never collide; a
+missing or unreadable file, or one naming no port the rule accepts, leaves the
+contract's. Every other command (`import`, `export`, `correct`, `status`) checks the
+port against the contract's default alone, so one bad edit to the relay's config cannot
+stop the daily export.
+
+## Status
+
+Each check adds a row and, when something is wrong, a reason;
+`--session-check` prints only the reasons.
+
+| Check | Wrong means |
+| --- | --- |
+| Server plist present | absent: cannot judge, "not installed" (exit `2`), and nothing else is checked; present: a row naming it, the home folder as `$HOME` |
+| Config | refused: cannot judge, naming the rule, and nothing else is checked |
+| Server agent state | not loaded: needs attention |
+| Token file passes `read_token` | refused: needs attention, naming the rule; the server is then not asked |
+| Server answers `GET /1/validate-token` on `127.0.0.1:<port>` within `PROBE_TIMEOUT_S`, sent `PROBE_TOKEN`, never the real token | no answer: needs attention; a 503: needs attention, read as the store being busy (every one of its `MAX_HANDLERS` slots taken), though the check cannot tell that from another program answering 503; any other answer that is not the store's refusal (a JSON object with `valid` false): needs attention, as something else holds the port |
+| Export destination set | unset: needs attention, saying how to set one |
+| Export agent state | not loaded: needs attention |
+| Last successful export | none, unreadable (a time no calendar holds included), or `EXPORT_STALE_HOURS` old or more: needs attention |
+| `conflicts` rows | any: needs attention, with the count |
+| Newest listen, listen and play counts, baselines held | rows only: until the scrobbler exists an empty store is healthy; a newest listen no calendar holds reads "out of range" |
+
+The probe sends a throwaway token because whatever holds the port receives what it is
+sent, so status never judges which token the server holds; the token file is still
+checked, by `read_token`.
+
+Cannot judge outranks needs attention. The database is opened read-only through a
+`mode=ro` URI, so status never creates, migrates or writes it; a database that cannot
+be read needs attention.
+
+**The session line.** `store.py status --session-check` is the quiet form, for a hook
+run as each session starts. It prints nothing when the server plist is absent or the store is
+healthy, and otherwise one line per reason,
+`listensmith store: needs attention -- <text>; details: python listensmith.py store status`,
+with the home folder shown as `$HOME`. A failure of the check itself is one line,
+`listensmith store: session check failed -- unexpected <Type>`, never a traceback. Every
+launchctl and git call, the server probe, and the database's wait for a lock are clamped
+to what remains of `SESSION_BUDGET_S` (in `src/store_status.py`), so a hook that runs it
+should give it a `timeout` above that budget.
+The database read itself, once the database is open, is not bounded: its queries over a
+large store could outlast the budget, and the hook's own timeout is then what stops it.
+
+## Endpoint
+
+The store answers a ListenBrainz-style API on the Mac itself, for the local scrobbler. It
+serves two paths and nothing else: local readers use the store's Python API,
+and a read endpoint for the home network waits for its first consumer. The server is
+`store_server.py`; `make_server` opens the store once, so a schema step runs at start and
+not per request, and every request opens its own connection.
+
+| Request | Answer |
+| --- | --- |
+| `POST /1/submit-listens`, accepted | 200 `{"status": "ok", "accepted": n, "repeats": r, "conflicts": c}` |
+| `POST /1/submit-listens`, refused by the contract or the ingest rules | 400 `{"code": 400, "error": "invalid listen record", "findings": [{"path": ..., "message": ...}]}` |
+| a missing or wrong token | 401 `{"code": 401, "error": "missing or invalid token"}`; on a submit whose `Authorization` is not `Token`, one space, and 64 lowercase hex, before any byte of the body is read, and the connection closes |
+| a new connection while `MAX_HANDLERS` requests are being handled | 503 `{"code": 503, "error": "server busy"}` before any byte of the request is read, and the connection closes |
+| a `Host` header other than `127.0.0.1:<port>` or `localhost:<port>` | 403 `{"code": 403, "error": "host is not this server's loopback origin"}` |
+| a request target that is not one leading `/` and a path (`//host/...`, `http://...`) | 400 |
+| an HTTP/0.9 request (a request line with no version) | 400, answered as HTTP/1.0 with the headers below, and the connection closes |
+| a missing, repeated, or non-numeric `Content-Length` | 400, and the connection closes |
+| any `Transfer-Encoding` header, even beside a valid `Content-Length` | 400, and the connection closes |
+| a body shorter than its `Content-Length` | 400, and the connection closes |
+| a `Content-Length` over `MAX_BODY_BYTES` | 413 before any byte of the body is read, and the connection closes |
+| the store cannot be opened or written | 503 `{"code": 503, "error": "store unavailable"}` |
+| `GET /1/validate-token` | 200 with `"valid": true` and `Token valid.`, or `"valid": false` and `Token invalid.` |
+| another path | 404 |
+| another method on either path | 405 |
+
+`MAX_BODY_BYTES` is ListenBrainz's limit of listens per request
+(`MAX_LISTENS_PER_REQUEST`) times the contract's `MAX_LISTEN_SIZE`, plus 64 KiB for the
+record around them, both limits pinned by the server's suite. Under an
+`Authorization` header with the token's shape, the body is read before the token is
+compared, so a client with a wrong token, such as a scrobbler holding a replaced one,
+receives its 401 rather than a connection reset over bytes the server never read. Under
+any other header, or none, no client of the store is speaking, so the 401 comes before
+the body is read: a stranger cannot make the server read up to `MAX_BODY_BYTES`.
+
+**Why a failing store answers 503.** The scrobbler writes each play to its queue
+before sending and removes it only once the store confirms. A 503 is not a refusal: it
+leaves the listen queued, and the scrobbler sends it again once the store is back. A 400
+is a refusal a resend cannot fix, which is why a contract finding never becomes a 503.
+
+**Loopback only.** The server binds 127.0.0.1, and nothing in its interface can change
+that, because the endpoint writes and its only client is the Mac itself. It also
+answers 403 to any `Host` header other than `127.0.0.1:<port>` or `localhost:<port>`, so a
+web page that rebinds a name to 127.0.0.1 cannot reach it through the browser. Every
+socket read times out after `REQUEST_TIMEOUT_S`, so a stalled client holds
+one thread for that long at most, and at most `MAX_HANDLERS` requests are handled at once,
+so a flood of stalled connections holds a bounded number of threads; past it a new
+connection is answered 503 and closed, which leaves a listen queued, as above; the
+listen backlog sits above the cap, so such a burst is answered rather than reset. The
+request line and its headers must all arrive within `HEADER_DEADLINE_S` (in
+`src/store_deadline.py`), so a client sending its headers one byte per read timeout
+cannot hold a slot for good; past it the connection closes unanswered. The deadline lifts
+once the headers are in, so a body read keeps the full per-read timeout: a local process
+holding a token-shaped header can still drip a body slowly, which the loopback-only
+endpoint and the one-account assumption above accept. The server speaks
+HTTP/1.0 and answers one request per connection, which is what keeps a body it never
+read from parsing as a next request; a switch to HTTP/1.1 must also close after any
+declared body it did not read.
+
+**No hostile second account.** The loopback endpoints, the store's and the relay's,
+assume no hostile second account on the Mac: a program another account starts on the
+store's or the relay's port before them would receive the token clients send.
+Binding 127.0.0.1 keeps other machines out, not other accounts on the same Mac.
+
+**What the log stream holds.** One line per answer: the method, the route, and the status, plus the type name of a
+store failure or an unexpected exception. The route is the submit or validate path
+(without any query string or fragment) and otherwise the fixed text `<other>`, so a
+client's path never reaches the log. The method is likewise `GET` or `POST` and otherwise
+`<other>`, so no client text reaches the log at all: a client can neither move a
+terminal's cursor nor flood the log with one request. An unexpected exception is logged as
+`client gone <type>` when the client went away mid-answer (a reset, a broken pipe, an
+abort: any `ConnectionError`), so an expected drop never reads as a fault, and as
+`error <type>` otherwise, the same split the relay's log makes.
+A connection refused past `MAX_HANDLERS` is logged as `busy 503`, since none of its
+request was read. Never a header, a token, a body, a listen's content, or a finding's message: findings go
+back to the submitting client, in the 400 body, and nowhere else. Every answer carries
+`Content-Type: application/json`, `X-Content-Type-Options: nosniff`, and
+`Cache-Control: no-store`, protocol errors included, and a `Server` header that names the
+store but no Python version.
+
+`serve_until_stopped` prints `listensmith store: listening on 127.0.0.1:<port>` once
+bound, serves until SIGTERM or SIGINT, closes the socket, and returns 0.
+
+## Token
+
+The endpoint's write token lives in one file, `~/.config/listensmith/token`:
+64 lowercase hex characters, 32 random bytes from `secrets`, and one trailing newline.
+The store makes it on first run and the scrobbler reads the same file, so no secret sits
+in a plist, an environment variable, or the Keychain. `store_token.py` holds both halves.
+
+- `ensure_token` creates the folder with `TOKEN_FOLDER_MODE` when absent, writes the file
+  with `TOKEN_FILE_MODE` through `atomic_write` when absent (both owner-only), and reads it back through `read_token` before returning it.
+  It never rewrites anything already at the path: a file another process makes during the
+  write wins, and a dangling symlink is refused, not replaced.
+- `read_token` opens the file without following a symlink or blocking on a FIFO, checks
+  the open descriptor with `fstat` (so the file checked is the file read), and refuses
+  anything but a regular file owned by the current user with no group or other permission
+  bits, at most `MAX_TOKEN_FILE_BYTES` long, holding exactly the token form.
+
+Every refusal names the path and the rule it broke, never the file's content. The server
+compares a presented token with `hmac.compare_digest`, in constant time.
+
+## Personal data
+
+Every listen is the user's personal data, so the store keeps it out of every checkout.
+The config refuses a `data_dir` or an export destination inside a git work
+tree, as *The config* above describes, so neither the database nor an export generation
+can land where it could be staged and committed. No log line or refusal carries a listen's
+content, and a contract finding, which can, goes only to a caller allowed to see it
+(*Where a contract finding may go*, above). Every listen, baseline and correction in the samples and the test
+fixtures is invented: no listen in any fixture is real.

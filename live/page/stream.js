@@ -1,0 +1,138 @@
+// The page's three browser seams: the relay's event stream, the once-per-key
+// fetches of a track's lyrics and artist record, and the screen Wake Lock.
+// Coverage excludes this file, whose seams are the browser's: test_stream.mjs
+// drives it with fakes, and a browser served by a relay exercises the rest.
+
+/** @typedef {import("./steps.js").View} View */
+/** @typedef {import("./lyrics.js").LyricsDoc} LyricsDoc */
+/** @typedef {import("./render.js").ArtistInfo} ArtistInfo */
+
+/** The server-sent event type the relay pushes each view as. */
+export const NOW_EVENT = "now";
+
+/**
+ * The waits before each reconnect once the browser has given up, in order;
+ * the last repeats. EventSource retries a dropped stream itself, but not one
+ * the relay refused (a 503, a 403), which it closes for good.
+ */
+export const RECONNECT_SCHEDULE_MS = Object.freeze([5000, 10000, 30000, 60000]);
+
+/**
+ * Listen for `now` events on `url`, handing each parsed view to `onView`.
+ * A dropped stream is EventSource's own retry; a closed one is reopened on
+ * RECONNECT_SCHEDULE_MS, which a successful open starts again from its first
+ * wait. The relay sends the current view on every connect, so nothing is
+ * replayed here.
+ * @param {string} url
+ * @param {(view: View) => void} onView
+ */
+export function connect(url, onView) {
+  let attempt = 0;
+  const open = () => {
+    const source = new EventSource(url);
+    source.addEventListener("open", () => {
+      attempt = 0;
+    });
+    source.addEventListener(NOW_EVENT, (event) => {
+      let view;
+      try {
+        view = JSON.parse(/** @type {MessageEvent<string>} */ (event).data);
+      } catch {
+        console.warn(
+          "listensmith live: an event that was not JSON was skipped",
+        );
+        return;
+      }
+      onView(view);
+    });
+    source.addEventListener("error", () => {
+      if (source.readyState !== EventSource.CLOSED) {
+        return; // the browser is retrying on its own
+      }
+      const last = RECONNECT_SCHEDULE_MS.length - 1;
+      const wait = RECONNECT_SCHEDULE_MS[Math.min(attempt, last)];
+      attempt += 1;
+      setTimeout(open, wait);
+    });
+  };
+  open();
+}
+
+/**
+ * Records held at most: the relay's key table holds 64 tracks, and each has
+ * two routes here (lyrics, artist), so the cache spans the same 64 keys.
+ */
+export const CACHE_CAP = 64 * 2;
+
+/** Fetched records by path, oldest first. @type {Map<string, Promise<unknown>>} */
+const cache = new Map();
+
+/**
+ * GET `path` as JSON, once: a success is cached (a key names one track) until
+ * CACHE_CAP newer paths push it out, oldest first; a failure is not cached,
+ * so a later event asks again.
+ * @param {string} path
+ * @returns {Promise<unknown>}  undefined when the route did not answer
+ */
+function getOnce(path) {
+  const held = cache.get(path);
+  if (held) {
+    return held;
+  }
+  const pending = fetch(path, { headers: { Accept: "application/json" } })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .catch(() => undefined) // offline or refused: the page draws without it
+    .then((body) => {
+      // Only this fetch's own entry: an evicted path may be pending again.
+      if (body === undefined && cache.get(path) === pending) {
+        cache.delete(path);
+      }
+      return body;
+    });
+  cache.set(path, pending);
+  if (cache.size > CACHE_CAP) {
+    cache.delete(/** @type {string} */ (cache.keys().next().value));
+  }
+  return pending;
+}
+
+/**
+ * The lyrics and artist record for `key`, each fetched only when the view
+ * says its route will answer, and each at most once per key.
+ * @param {string} key
+ * @param {{lyrics: boolean, artist: boolean}} wants
+ * @returns {Promise<{lyrics?: LyricsDoc, artist?: ArtistInfo}>}
+ */
+export async function fetchOnce(key, wants) {
+  const name = encodeURIComponent(key);
+  const [lyrics, artist] = await Promise.all([
+    wants.lyrics ? getOnce(`/lyrics/${name}`) : undefined,
+    wants.artist ? getOnce(`/artist/${name}`) : undefined,
+  ]);
+  return {
+    lyrics: /** @type {LyricsDoc | undefined} */ (lyrics),
+    artist: /** @type {ArtistInfo | undefined} */ (artist),
+  };
+}
+
+/**
+ * Hold a screen Wake Lock where the browser offers one (the Mac's own
+ * localhost or 127.0.0.1; a plain-HTTP tablet page has none, and live.md
+ * gives its steps), asking again whenever the page becomes visible, since the
+ * lock is released when it is hidden.
+ */
+export function requestWakeLock() {
+  if (!("wakeLock" in navigator)) {
+    return;
+  }
+  const ask = () => {
+    if (document.visibilityState === "visible") {
+      navigator.wakeLock.request("screen").catch((error) => {
+        // Refused (battery saver, a policy): the page works without it.
+        console.info(`listensmith live: no wake lock (${error.name})`);
+      });
+    }
+  };
+  document.addEventListener("visibilitychange", ask);
+  ask();
+}

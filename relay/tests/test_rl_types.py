@@ -1,0 +1,103 @@
+"""Tests for rl_types: the view JSON each sample under live/fixtures/views/ holds."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import unittest
+
+import _rl_fixtures
+import rl_types
+
+
+class ViewJsonSamplesTest(unittest.TestCase):
+    def test_each_sample_file_is_the_json_of_its_view(self) -> None:
+        views = _rl_fixtures.fixture_views()
+        files = sorted(path.stem for path in _rl_fixtures.VIEWS_DIR.glob("*.json"))
+        self.assertEqual(files, sorted(views))
+        for name, view in views.items():
+            with self.subTest(view=name):
+                path = _rl_fixtures.VIEWS_DIR / f"{name}.json"
+                expected = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(rl_types.view_json(view), expected)
+
+    def test_the_playing_sample_holds_the_expected_view(self) -> None:
+        view = _rl_fixtures.fixture_views()["playing-timed"]
+        self.assertEqual(
+            rl_types.view_json(view),
+            {
+                "state": "playing",
+                "position_seconds": 61.25,
+                "rate": 1.0,
+                "track": {
+                    "artist": "The Paper Lanterns",
+                    "title": "Harbor Lights at Noon",
+                    "album": "Saltwater Almanac",
+                    "duration_seconds": 214.0,
+                    "media_type": "music",
+                },
+                "key": "k_3f2b8c1e9a4d",
+                "lyrics": "timed",
+                "art": True,
+                "artist_panel": False,
+            },
+        )
+
+
+class ViewJsonShapeTest(unittest.TestCase):
+    def test_idle_carries_only_its_state(self) -> None:
+        view = rl_types.View("idle", 30.0, 1.0, _rl_fixtures.now_record(), None)
+        self.assertEqual(rl_types.view_json(view), {"state": "idle"})
+
+    def test_none_values_are_omitted_from_the_track(self) -> None:
+        record = _rl_fixtures.now_record(album=None, duration_s=None)
+        info = rl_types.TrackInfo("k_000000000001", "none", False, False)
+        track = rl_types.view_json(rl_types.View("paused", 1.0, 1.0, record, info))[
+            "track"
+        ]
+        self.assertEqual(
+            track,
+            {
+                "artist": "The Paper Lanterns",
+                "title": "Harbor Lights at Noon",
+                "media_type": "music",
+            },
+        )
+
+    def test_a_view_without_track_info_carries_no_key(self) -> None:
+        view = rl_types.View("stale", 5.0, 1.0, _rl_fixtures.now_record(), None)
+        self.assertEqual(
+            set(rl_types.view_json(view)),
+            {"state", "position_seconds", "rate", "track"},
+        )
+
+    def test_a_view_without_a_record_carries_no_track(self) -> None:
+        view = rl_types.View("stale", 5.0, 1.0, None, None)
+        self.assertEqual(
+            rl_types.view_json(view),
+            {"state": "stale", "position_seconds": 5.0, "rate": 1.0},
+        )
+
+    def test_the_rate_is_the_views(self) -> None:
+        record = _rl_fixtures.now_record(rate=2.0)
+        view = rl_types.View("playing", 3.0, 2.0, record, None)
+        self.assertEqual(rl_types.view_json(view)["rate"], 2.0)
+
+
+class ValueTypesTest(unittest.TestCase):
+    def test_every_value_type_is_frozen(self) -> None:
+        word = rl_types.Word(1200, "harbor")
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            word.ms = 0  # type: ignore[misc]  # the assignment is the assertion
+
+    def test_lyrics_and_art_build(self) -> None:
+        line = rl_types.Line(1200, "harbor lights", (rl_types.Word(1200, "harbor"),))
+        timed = rl_types.TimedLyrics((line,))
+        self.assertEqual(timed.lines[0].words[0].text, "harbor")
+        self.assertEqual(rl_types.UntimedLyrics("tide").text, "tide")
+        art = rl_types.Art(_rl_fixtures.tiny_png(), "image/png")
+        self.assertEqual(art.content_type, "image/png")
+
+
+if __name__ == "__main__":  # pragma: no cover - direct entry
+    unittest.main()

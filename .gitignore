@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.venv/
+# `npm ci --ignore-scripts` in live/ installs the page's pinned test tools here.
+node_modules
+# `pip install ".[test]"` builds in place, leaving these beside the sources.
+build/
+*.egg-info/

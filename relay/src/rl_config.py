@@ -1,0 +1,248 @@
+"""The relay's config file, `~/.config/listensmith/relay.toml`.
+
+Four keys: `roots` (the music folders the relay reads lyrics and art from, at least one,
+each absolute) and `local_name` (the Mac's `.local` name a page's `Host` header may carry)
+are required; `port` (the contract's relay port when unset) and `idle_after_seconds` (five
+minutes when unset) are optional. A missing file is no config: the relay is not installed.
+
+Every value is checked when read and before it is written: no unknown key, the right
+type, a port the contract's `check_defaults` accepts as `relay_port` beside the store's
+port (its own `store.toml`'s, else the contract default): in the contract's user range
+and not the store's, a lower-case DNS label ending `.local`, an idle window from 60 to 86400
+seconds, and the config file outside every git work tree, by the store's `check_path`
+rule applied to the file's folder (as the store applies it).
+
+The writer emits TOML by hand, one `key = value` line per key, each string through
+`store_config.toml_string`, atomically and owner-only in an owner-only folder.
+
+Entry point assumptions: imported only, with `src/` on `sys.path`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import rl_libs  # noqa: F401 - puts the store, the contract and the libraries on sys.path
+
+import atomic_write
+import contract
+import launchd_agent
+import store_config
+
+#: The config file's name, which every refusal of its content starts with.
+CONFIG_NAME: Final = "relay.toml"
+#: The idle window when the config names none: five minutes (M14).
+DEFAULT_IDLE_AFTER_S: Final = 300
+#: The idle windows the config may name, in seconds: a minute to a day.
+IDLE_RANGE: Final = range(60, 86400 + 1)
+#: The keys the config may hold, in the order the writer emits them.
+CONFIG_KEYS: Final = ("port", "roots", "local_name", "idle_after_seconds")
+#: One lower-case DNS label, then `.local` (mDNS), as a page's `Host` header carries it.
+LOCAL_NAME: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local")
+#: The store's mode rules, which the relay's config shares.
+FILE_MODE: Final = store_config.FILE_MODE
+
+
+class RelayConfigError(Exception):
+    """The config cannot be read, or holds a value the relay refuses."""
+
+
+@dataclass(frozen=True)
+class RelayConfig:
+    """The relay's settings, every one checked."""
+
+    port: int
+    roots: tuple[Path, ...]
+    local_name: str
+    idle_after_s: int
+
+
+def config_path(home: Path) -> Path:
+    """The config file under `home`."""
+    return home / ".config" / "listensmith" / CONFIG_NAME
+
+
+def read_document(path: Path) -> dict[str, object] | None:
+    """The parsed config file, or None when there is none."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        raise RelayConfigError(
+            f"{CONFIG_NAME} cannot be read ({type(error).__name__})"
+        ) from None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise RelayConfigError(f"{CONFIG_NAME} is not valid TOML: {error}") from None
+
+
+def integer_of(document: dict[str, object], key: str, default: int) -> int:
+    """`document[key]` when it is an integer (a bool is not), `default` when absent."""
+    value = document.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise RelayConfigError(f"{CONFIG_NAME}: {key} must be an integer")
+    return value
+
+
+def string_of(document: dict[str, object], key: str) -> str:
+    """`document[key]`, which must be present and a string."""
+    value = document.get(key)
+    if not isinstance(value, str):
+        raise RelayConfigError(f"{CONFIG_NAME}: {key} must be a string")
+    return value
+
+
+def roots_of(document: dict[str, object]) -> tuple[Path, ...]:
+    """`document["roots"]`, which must be a non-empty list of strings."""
+    value = document.get("roots")
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(root, str) for root in value)
+    ):
+        raise RelayConfigError(
+            f"{CONFIG_NAME}: roots must be a list of at least one folder"
+        )
+    return tuple(Path(root) for root in value)
+
+
+def parse_document(document: dict[str, object]) -> RelayConfig:
+    """The config a parsed file states, over the defaults; types and keys checked."""
+    unknown = sorted(set(document) - set(CONFIG_KEYS))
+    if unknown:
+        raise RelayConfigError(f"{CONFIG_NAME}: unknown key {unknown[0]!r}")
+    return RelayConfig(
+        port=integer_of(document, "port", contract.load_defaults().relay_port),
+        roots=roots_of(document),
+        local_name=string_of(document, "local_name"),
+        idle_after_s=integer_of(document, "idle_after_seconds", DEFAULT_IDLE_AFTER_S),
+    )
+
+
+def store_port(home: Path) -> int:
+    """The port the store listens on: its config's, else the contract default."""
+    try:
+        document = store_config.read_document(store_config.config_path(home))
+        if document is None:
+            return contract.load_defaults().store_port
+        return store_config.parse_document(document, home).port
+    except store_config.ConfigError as error:
+        # The store's message can carry an absolute path, which a status line must not
+        # print, so only the error's class is named.
+        raise RelayConfigError(
+            f"{CONFIG_NAME}: the store's port cannot be read ({type(error).__name__})"
+        ) from None
+
+
+def port_refusal(port: int, store: int) -> str:
+    """The refusal of the contract's port rule, in this file's own key, `port`.
+
+    The contract names its keys (`relay_port`, `store_port`), which this file does not
+    hold, so the message is rebuilt from the same `USER_PORTS` bounds.
+    """
+    bounds = f"from {contract.USER_PORTS.start} to {contract.USER_PORTS.stop - 1}"
+    if port not in contract.USER_PORTS:
+        return f"{CONFIG_NAME}: port {port} must be {bounds}"
+    if port == store:
+        return f"{CONFIG_NAME}: port {port} is the store's port"
+    # Only the store's own port is left: its config reads any integer as the port.
+    return f"{CONFIG_NAME}: the store's port {store} must be {bounds}"
+
+
+def check_port(port: int, home: Path) -> None:
+    """Refuse a port the contract refuses: outside its user range, or the store's own.
+
+    The contract's defaults are checked with this port as `relay_port` and the store's
+    configured one as `store_port`, as every tool checks its overrides; a refusal is
+    reworded for this file's `port` key.
+    """
+    store = store_port(home)
+    defaults = dataclasses.replace(
+        contract.load_defaults(), relay_port=port, store_port=store
+    )
+    try:
+        contract.check_defaults(defaults, source=CONFIG_NAME)
+    except contract.ContractError:
+        raise RelayConfigError(port_refusal(port, store)) from None
+
+
+def check_path(name: str, path: Path, run: launchd_agent.RunCmd) -> None:
+    """The store's path rule (UTF-8, absolute, outside every work tree), as our error."""
+    try:
+        store_config.check_path(name, path, run, CONFIG_NAME)
+    except store_config.ConfigError as error:
+        raise RelayConfigError(str(error)) from None
+
+
+def check_roots(roots: tuple[Path, ...]) -> None:
+    """Refuse no roots, or a root that is not UTF-8 text or not absolute.
+
+    A refusal names the key, never the path, which may not be printable.
+    """
+    if not roots:
+        raise RelayConfigError(f"{CONFIG_NAME}: roots must name at least one folder")
+    for root in roots:
+        try:
+            store_config.require_utf8("roots", root, CONFIG_NAME)
+        except store_config.ConfigError as error:
+            raise RelayConfigError(str(error)) from None
+        if not root.is_absolute():
+            raise RelayConfigError(f"{CONFIG_NAME}: roots must be absolute paths")
+
+
+def check_config(
+    config: RelayConfig, home: Path, run: launchd_agent.RunCmd
+) -> RelayConfig:
+    """`config` when every value passes and its file is outside every work tree."""
+    check_port(config.port, home)
+    check_roots(config.roots)
+    if LOCAL_NAME.fullmatch(config.local_name) is None:
+        raise RelayConfigError(
+            f"{CONFIG_NAME}: local_name must be one lower-case DNS label ending .local"
+        )
+    if config.idle_after_s not in IDLE_RANGE:
+        raise RelayConfigError(
+            f"{CONFIG_NAME}: idle_after_seconds {config.idle_after_s} must be from "
+            f"{IDLE_RANGE.start} to {IDLE_RANGE.stop - 1}"
+        )
+    # The folder, not the file: git runs `-C` on the nearest existing path, and `-C` on a
+    # file fails as "cannot change to", which reads as no answer. A file is in a work
+    # tree exactly when its folder is, so the rule keeps its meaning.
+    check_path("config", config_path(home).parent, run)
+    return config
+
+
+def load_config(home: Path, run: launchd_agent.RunCmd) -> RelayConfig | None:
+    """The checked config in `home`, or None when it has no config file."""
+    document = read_document(config_path(home))
+    if document is None:
+        return None
+    return check_config(parse_document(document), home, run)
+
+
+def config_text(config: RelayConfig) -> str:
+    """The config as TOML: one `key = value` line per key."""
+    roots = ", ".join(store_config.toml_string(str(root)) for root in config.roots)
+    return (
+        f"port = {config.port}\n"
+        f"roots = [{roots}]\n"
+        f"local_name = {store_config.toml_string(config.local_name)}\n"
+        f"idle_after_seconds = {config.idle_after_s}\n"
+    )
+
+
+def write_config(home: Path, config: RelayConfig, run: launchd_agent.RunCmd) -> None:
+    """Check `config`, then write it atomically, owner-only, in an owner-only folder."""
+    check_config(config, home, run)
+    path = config_path(home)
+    store_config.make_private_folder(path.parent)
+    atomic_write.replace_bytes(
+        path, config_text(config).encode("utf-8"), mode=FILE_MODE
+    )

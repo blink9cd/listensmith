@@ -1,0 +1,10 @@
+{
+  "relations": [
+    {
+      "type": "wikidata",
+      "url": {
+        "resource": "https://www.wikidata.org/wiki/Q90000001"
+      }
+    }
+  ]
+}

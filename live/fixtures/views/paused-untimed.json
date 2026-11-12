@@ -1,0 +1,16 @@
+{
+  "state": "paused",
+  "position_seconds": 95.5,
+  "rate": 1.0,
+  "track": {
+    "artist": "The Paper Lanterns",
+    "title": "Night Ferry Waltz",
+    "album": "Saltwater Almanac",
+    "duration_seconds": 187.0,
+    "media_type": "music"
+  },
+  "key": "k_9c0d7e6f5a4b",
+  "lyrics": "untimed",
+  "art": false,
+  "artist_panel": false
+}

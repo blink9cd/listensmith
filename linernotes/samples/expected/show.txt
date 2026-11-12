@@ -1,0 +1,7 @@
+artist: The Glass Orchards
+state: sure
+mbid: 00000000-0000-4000-8000-000000000001
+summary: The Glass Orchards are an invented quartet from an invented harbor town, made up for this sample.
+page: https://en.wikipedia.org/wiki/The_Glass_Orchards
+photo: photos/2ea4435e9880cb93.jpg
+credit: CC BY-SA 4.0; An Invented Photographer; https://commons.wikimedia.org/wiki/File:Glass_Orchards_on_stage.jpg

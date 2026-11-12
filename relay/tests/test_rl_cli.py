@@ -1,0 +1,334 @@
+"""Tests for the relay's command line: `relay.main`'s parser, and each command on a fake host.
+
+`serve` runs with its server builder and its serving loop replaced, so no test binds a
+socket here or waits on a signal; the server itself is `test_rl_server`'s.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import errno
+import io
+import subprocess
+import sys
+import unittest
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, TextIO, cast
+from unittest import mock
+
+import _rl_fixtures  # the tripwire, src/ on sys.path, and a temporary folder
+import _rl_host_fixtures
+import contract
+import rl_agents
+import rl_cli
+import rl_config
+import rl_fetch
+import rl_relay
+import rl_resources
+import rl_server
+import store_token
+from _rl_host_fixtures import done
+
+# The entry point, one folder up, so this file also imports alone.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import relay  # noqa: E402 - the subject, on sys.path above
+
+LOCAL = "invented-mac.local"
+#: What the fake builder hands back in place of a server; only its identity is checked.
+SERVER = object()
+
+
+class CliTestCase(unittest.TestCase):
+    """A fake host with an invented music folder and an answering scutil."""
+
+    def setUp(self) -> None:
+        self.kit = _rl_host_fixtures.make_kit(self)
+        self.home = self.kit.home
+        self.music = self.home / "Music" / "Albums"
+        self.music.mkdir(parents=True)
+        self.host = dataclasses.replace(self.kit.host, run=self.answer)
+        self.make_token()  # the store's install made it; the relay's needs it
+
+    def answer(
+        self, argv: Sequence[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if Path(argv[0]).name == "scutil":
+            return done(argv, 0, "Invented-Mac\n")
+        return self.kit.git.run(argv, timeout)
+
+    def main(self, *argv: str) -> int:
+        return relay.main(list(argv), prog="listensmith relay", host=self.host)
+
+    def install(self) -> None:
+        self.assertEqual(
+            self.main(
+                "install", "--music-root", str(self.music), "--local-name", LOCAL
+            ),
+            0,
+        )
+
+    def make_token(self) -> str:
+        token, _ = store_token.ensure_token(
+            store_token.token_path(self.home), uid=self.host.uid
+        )
+        return token
+
+
+class ParserTest(unittest.TestCase):
+    def help_of(self, *argv: str) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            relay.main([*argv, "--help"], prog="listensmith relay")
+        self.assertEqual(stop.exception.code, 0)
+        return " ".join(out.getvalue().split())
+
+    def test_the_four_commands_each_document_prerequisites_and_exits(self) -> None:
+        top = self.help_of()
+        for command in ("serve", "install", "uninstall", "status"):
+            with self.subTest(command=command):
+                self.assertIn(command, top)
+                text = self.help_of(command)
+                self.assertIn("Prerequisites:", text)
+                self.assertIn("Exit codes:", text)
+        self.assertIn("--music-root", self.help_of("install"))
+        self.assertIn("`python listensmith.py store install` runs first", top)
+        self.assertIn("nothing when healthy or not installed", self.help_of("status"))
+        self.assertIn("--no-fetch", self.help_of("serve"))
+
+    def test_no_command_and_a_bad_bind_are_usage_errors(self) -> None:
+        for argv in ([], ["serve", "--bind", "not-an-address"]):
+            with (
+                self.subTest(argv=argv),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as stop,
+            ):
+                relay.main(argv, prog="listensmith relay")
+            self.assertEqual(stop.exception.code, 2)
+
+    def test_the_bind_takes_an_ip_literal_or_every_interface(self) -> None:
+        self.assertEqual(rl_cli.bind_address(""), "")
+        self.assertEqual(rl_cli.bind_address("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(rl_cli.bind_address("::1"), "::1")
+        with self.assertRaises(ValueError):
+            rl_cli.bind_address("invented-mac.local")
+
+
+class InstallCommandTest(CliTestCase):
+    def test_install_says_what_it_loaded_and_where_the_page_is(self) -> None:
+        self.install()
+        out = self.kit.out.getvalue()
+        self.assertIn(f"installed: {rl_agents.LABEL}", out)
+        port = contract.load_defaults().relay_port
+        self.assertIn(f"http://{LOCAL}:{port}/", out)
+
+    def test_a_refusal_is_one_error_line_and_exit_2_with_the_home_redacted(
+        self,
+    ) -> None:
+        code = self.main("install", "--music-root", str(self.home / "absent"))
+        self.assertEqual(code, 2)
+        err = self.kit.err.getvalue()
+        self.assertTrue(err.startswith("ERROR: "))
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("$HOME", err)
+        self.assertNotIn(str(self.home), err)
+
+    def test_install_before_the_store_s_says_to_install_the_store(self) -> None:
+        store_token.token_path(self.home).unlink()
+        code = self.main(
+            "install", "--music-root", str(self.music), "--local-name", LOCAL
+        )
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "run `python listensmith.py store install` first", self.kit.err.getvalue()
+        )
+        self.assertEqual(self.kit.launchd.calls, [])
+
+    def test_uninstall_keeps_the_config(self) -> None:
+        self.install()
+        self.assertEqual(self.main("uninstall"), 0)
+        self.assertIn("config kept", self.kit.out.getvalue())
+        self.assertTrue(rl_config.config_path(self.home).is_file())
+        self.assertNotIn(rl_agents.LABEL, self.kit.launchd.loaded)
+
+
+class StatusCommandTest(CliTestCase):
+    def test_status_exits_by_its_report(self) -> None:
+        self.assertEqual(self.main("status"), 2)
+        self.install()
+        store_token.token_path(self.home).unlink()
+        self.assertEqual(self.main("status"), 1)  # the token gone since
+        self.make_token()
+        self.assertEqual(self.main("status"), 0)
+        self.assertIn("HEALTHY (exit 0)", self.kit.out.getvalue())
+
+    def test_the_session_check_always_exits_0_and_is_silent_when_healthy(
+        self,
+    ) -> None:
+        self.install()
+        store_token.token_path(self.home).unlink()
+        self.assertEqual(self.main("status", "--session-check"), 0)
+        self.assertIn("token cannot be read", self.kit.out.getvalue())
+        self.make_token()
+        self.kit.out.truncate(0)
+        self.kit.out.seek(0)
+        self.assertEqual(self.main("status", "--session-check"), 0)
+        self.assertEqual(self.kit.out.getvalue(), "")
+
+
+class ServeTest(CliTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.built: list[dict[str, Any]] = []
+        self.looped: list[tuple[object, rl_relay.Relay]] = []
+
+    def build(
+        self,
+        *,
+        port: int,
+        bind: str,
+        token: str,
+        relay: rl_relay.Relay,
+        local_name: str,
+        static: dict[str, tuple[bytes, str]],
+        log: TextIO,
+    ) -> rl_server.RelayServer:
+        self.built.append(
+            {"port": port, "bind": bind, "token": token, "relay": relay}
+            | {"local_name": local_name, "static": static, "log": log}
+        )
+        return cast(rl_server.RelayServer, SERVER)
+
+    def loop(
+        self, server: rl_server.RelayServer, relay_: rl_relay.Relay, *, out: TextIO
+    ) -> int:
+        self.looped.append((server, relay_))
+        self.assertIs(out, self.host.out)
+        return 0
+
+    def serve(self, fetch: Any = None, build: rl_cli.BuildServer | None = None) -> int:
+        return rl_cli.serve(
+            self.host,
+            bind="",
+            fetch=fetch,
+            build=build or self.build,
+            loop=self.loop,
+            has_ipv6=True,
+        )
+
+    def test_serve_with_no_config_exits_2_saying_so(self) -> None:
+        self.assertEqual(self.main("serve"), 2)
+        self.assertIn("not installed", self.kit.err.getvalue())
+        self.assertIn(
+            "run `python listensmith.py relay install` first", self.kit.err.getvalue()
+        )
+
+    def test_serve_with_no_token_is_refused(self) -> None:
+        self.install()
+        store_token.token_path(self.home).unlink()
+        self.assertEqual(self.main("serve", "--no-fetch"), 2)
+        self.assertIn("ERROR: token file $HOME", self.kit.err.getvalue())
+
+    def test_serve_builds_the_server_from_the_config_dual_stack(self) -> None:
+        self.install()
+        token = self.make_token()
+        self.assertEqual(self.serve(), 0)
+        (kwargs,) = self.built
+        self.assertEqual(kwargs["bind"], "::")
+        self.assertEqual(kwargs["port"], contract.load_defaults().relay_port)
+        self.assertEqual(kwargs["token"], token)
+        self.assertEqual(kwargs["local_name"], LOCAL)
+        index = (rl_cli.LIVE_DIR / "index.html").read_bytes()
+        self.assertEqual(kwargs["static"]["index.html"][0], index)
+        self.assertEqual(set(kwargs["static"]), set(rl_server.STATIC_FILES))
+        self.assertIs(kwargs["log"], self.host.err)
+        ((server, relay_),) = self.looped
+        self.assertIs(server, SERVER)
+        self.assertIsInstance(relay_, rl_relay.Relay)
+
+    def test_a_fetcher_starts_the_relay_with_its_worker(self) -> None:
+        self.install()
+        self.make_token()
+
+        def fetch(url: str, timeout: float) -> bytes:
+            raise AssertionError("nothing is fetched")
+
+        workers: list[rl_fetch.FetchWorker] = []
+
+        def worker(*args: Any, **kwargs: Any) -> rl_fetch.FetchWorker:
+            started_worker = real_worker(*args, **kwargs)
+            workers.append(started_worker)
+            self.addCleanup(started_worker.stop)  # no worker thread outlives the test
+            return started_worker
+
+        real_worker = rl_fetch.FetchWorker
+        with (
+            mock.patch.object(
+                rl_cli, "start_relay", wraps=rl_relay.start_relay
+            ) as started,
+            mock.patch.object(rl_fetch, "FetchWorker", side_effect=worker),
+        ):
+            self.assertEqual(self.serve(fetch=fetch), 0)
+        (only,) = workers
+        self.assertTrue(only.running)
+        self.assertEqual(started.call_args.kwargs["fetch"], fetch)
+        self.assertEqual(started.call_args.kwargs["home"], self.home)
+
+    def test_a_server_that_cannot_start_exits_2_by_class(self) -> None:
+        self.install()
+        self.make_token()
+
+        def refuse(**kwargs: Any) -> rl_server.RelayServer:
+            raise PermissionError(13, "invented refusal")
+
+        with mock.patch.object(rl_relay.Relay, "close", autospec=True) as closed:
+            self.assertEqual(self.serve(build=refuse), 2)
+        self.assertIn("cannot listen", self.kit.err.getvalue())
+        self.assertIn("PermissionError", self.kit.err.getvalue())
+        self.assertEqual(self.looped, [])
+        closed.assert_called_once()  # the hub and any fetch worker end with the start
+
+    def test_a_missing_page_file_is_its_own_error_and_binds_nothing(self) -> None:
+        self.install()
+        self.make_token()
+        empty = _rl_fixtures.temp_home(self)
+        with mock.patch.object(rl_cli, "LIVE_DIR", empty):
+            self.assertEqual(self.serve(), 2)
+        err = self.kit.err.getvalue()
+        self.assertTrue(err.startswith("ERROR: the live page's files cannot be read"))
+        self.assertIn("FileNotFoundError, ENOENT", err)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertNotIn("cannot listen", err)
+        self.assertEqual((self.built, self.looped), ([], []))
+
+    def test_the_page_is_read_once_when_ipv4_is_bound_after_ipv6(self) -> None:
+        self.install()
+        self.make_token()
+
+        def no_ipv6_first(**kwargs: Any) -> rl_server.RelayServer:
+            if kwargs["bind"] == "::":
+                raise OSError(errno.EAFNOSUPPORT, "invented refusal")
+            return self.build(**kwargs)
+
+        with mock.patch.object(
+            rl_resources, "load_static", wraps=rl_resources.load_static
+        ) as loaded:
+            self.assertEqual(self.serve(build=no_ipv6_first), 0)
+        loaded.assert_called_once()
+        (kwargs,) = self.built
+        self.assertEqual(kwargs["bind"], "")
+
+    def test_the_serve_command_hands_its_options_to_serve(self) -> None:
+        with mock.patch.object(rl_cli, "serve", return_value=0) as served:
+            self.assertEqual(self.main("serve", "--bind", "127.0.0.1", "--no-fetch"), 0)
+            self.assertEqual(self.main("serve"), 0)
+        first, second = served.call_args_list
+        self.assertEqual(first.kwargs["bind"], "127.0.0.1")
+        self.assertIsNone(first.kwargs["fetch"])
+        self.assertEqual(second.kwargs["bind"], "")
+        self.assertTrue(callable(second.kwargs["fetch"]))
+
+
+if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point
+    unittest.main()

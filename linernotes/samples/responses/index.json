@@ -1,0 +1,13 @@
+{
+  "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=1200&titles=File%3AGlass_Orchards_on_stage.jpg": "glass-orchards-credit.json",
+  "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=extracts%7Cpageimages%7Cinfo%7Cpageprops&exintro=1&explaintext=1&piprop=name&pilicense=any&inprop=url&ppprop=disambiguation&titles=The+Glass+Orchards": "glass-orchards-page.json",
+  "https://musicbrainz.org/ws/2/artist/00000000-0000-4000-8000-000000000001?inc=url-rels&fmt=json": "glass-orchards-relations.json",
+  "https://musicbrainz.org/ws/2/artist/00000000-0000-4000-8000-000000000002?inc=url-rels&fmt=json": "marigold-static-relations.json",
+  "https://musicbrainz.org/ws/2/artist?query=artist%3A%22Marigold%20Static%22&fmt=json&limit=10": "marigold-static-search.json",
+  "https://musicbrainz.org/ws/2/artist?query=artist%3A%22Velvet%20Orchard%22&fmt=json&limit=10": "velvet-orchard-search.json",
+  "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000002&fmt=json&limit=100&offset=0": "marigold-static-groups.json",
+  "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000003&fmt=json&limit=100&offset=0": "velvet-orchard-groups-3.json",
+  "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000004&fmt=json&limit=100&offset=0": "velvet-orchard-groups-4.json",
+  "https://upload.wikimedia.org/wikipedia/commons/thumb/0/00/Glass_Orchards_on_stage.jpg/1200px-Glass_Orchards_on_stage.jpg": "IMAGE",
+  "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q90000001&props=sitelinks&sitefilter=enwiki&format=json": "glass-orchards-wikidata.json"
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>listensmith live</title>
+    <link rel="stylesheet" href="/live/live.css" />
+    <script type="module" src="/live/page/main.js"></script>
+  </head>
+  <body>
+    <!-- Shown until main.js runs, which it never does from a file: the paths
+         below the relay's /live/ route resolve nowhere on disk. -->
+    <p class="served-note" id="served-note">
+      This page only works when served by listensmith relay
+    </p>
+    <main class="layout-split" id="live"></main>
+  </body>
+</html>

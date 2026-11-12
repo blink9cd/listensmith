@@ -1,0 +1,11 @@
+ok  baseline  contract/samples/valid/baseline-two-tracks.json: loaded
+ok  listens  contract/samples/valid/import-two-pieces.json: 2 accepted, 0 repeats, 0 conflicts
+refused  listens  contract/samples/valid/playing-now-local-file.json: refused: listen_type: playing_now goes to the relay, not the store
+refused  listens  contract/samples/valid/playing-now-podcast-at-rate.json: refused: listen_type: playing_now goes to the relay, not the store
+ok  listens  contract/samples/valid/single-audiobook.json: 1 accepted, 0 repeats, 0 conflicts
+ok  listens  contract/samples/valid/single-catalog-stream.json: 1 accepted, 0 repeats, 0 conflicts
+ok  listens  contract/samples/valid/single-local-file.json: 1 accepted, 0 repeats, 0 conflicts
+ok  listens  contract/samples/valid/single-music-app-fields.json: 1 accepted, 0 repeats, 0 conflicts
+ok  listens  contract/samples/valid/single-podcast.json: 1 accepted, 0 repeats, 0 conflicts
+ok  listens  contract/samples/valid/single-radio.json: 1 accepted, 0 repeats, 0 conflicts
+10 items: 8 ok, 2 refused

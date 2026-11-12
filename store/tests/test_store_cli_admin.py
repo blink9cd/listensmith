@@ -1,0 +1,278 @@
+"""The store's admin commands through `store.main`: install, uninstall and status.
+
+Also every subcommand's `--help` (its defaults and its epilog), an unknown option, and
+the command line read from `sys.argv`. Every command runs on a fake host.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _store_cli_fixtures as cli  # noqa: E402 - the suite's bootstrap
+import _store_host_fixtures as kits  # noqa: E402
+import launchd_agent  # noqa: E402 - on sys.path once the fixtures are imported
+import store  # noqa: E402 - on sys.path once the fixtures are imported
+import store_agents  # noqa: E402 - on sys.path once the fixtures are imported
+import store_config  # noqa: E402 - on sys.path once the fixtures are imported
+import store_token  # noqa: E402 - on sys.path once the fixtures are imported
+
+#: Every subcommand the store's command line offers.
+COMMANDS = ("serve", "import", "export", "correct", "status", "install", "uninstall")
+
+
+class InstallTests(unittest.TestCase):
+    """install writes the config, makes the token and loads both agents."""
+
+    def setUp(self) -> None:
+        self.kit = kits.make_kit(self)
+        self.destination = self.kit.home / "exports"
+
+    def install(self, *argv: str) -> cli.Ran:
+        """Run install with `argv`."""
+        return cli.run_cli(self.kit, "install", *argv)
+
+    def test_a_first_install_needs_a_destination(self) -> None:
+        ran = self.install()
+        self.assertEqual(ran.code, 2)
+        self.assertEqual(ran.err, f"ERROR: {store_config.NO_DESTINATION}\n")
+        self.assertFalse(store_config.config_path(self.kit.home).exists())
+
+    def test_install_writes_the_config_token_and_agents(self) -> None:
+        port = kits.free_user_port()
+        ran = self.install(
+            "--export-destination",
+            str(self.destination),
+            "--port",
+            str(port),
+            "--export-time",
+            "04:10",
+        )
+        self.assertEqual(ran.code, 0, ran.err)
+        config = store_config.load_config(self.kit.home, self.kit.git.run)
+        self.assertEqual(config.export_destination, self.destination)
+        self.assertEqual((config.port, config.export_time), (port, "04:10"))
+        store_token.read_token(store_token.token_path(self.kit.home), uid=kits.UID)
+        labels = {store_agents.SERVER_LABEL, store_agents.EXPORT_LABEL}
+        self.assertEqual(self.kit.launchd.loaded, labels)
+        self.assertIn("installed", ran.out)
+
+    def test_a_later_install_keeps_what_it_is_not_given(self) -> None:
+        data = self.kit.home / "listen data"
+        first = self.install(
+            "--export-destination", str(self.destination), "--data-dir", str(data)
+        )
+        self.assertEqual(first.code, 0, first.err)
+        self.assertEqual(self.install("--export-time", "07:00").code, 0)
+        config = store_config.load_config(self.kit.home, self.kit.git.run)
+        self.assertEqual(
+            (config.export_destination, config.data_dir), (self.destination, data)
+        )
+        self.assertEqual(config.export_time, "07:00")
+
+    def test_a_bad_option_value_writes_nothing(self) -> None:
+        cases = [
+            ("--export-destination", "relative/out"),
+            ("--export-destination", str(self.destination), "--export-time", "9am"),
+            ("--export-destination", str(self.destination), "--port", "22"),
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                ran = self.install(*argv)
+                self.assertEqual(ran.code, 2)
+                self.assertTrue(ran.err.startswith("ERROR: install: "), ran.err)
+                self.assertFalse(store_config.config_path(self.kit.home).exists())
+
+    def test_the_relay_s_configured_port_writes_nothing(self) -> None:
+        port = kits.free_user_port()
+        cli.write_relay_port(self.kit, port)
+        ran = self.install(
+            "--export-destination", str(self.destination), "--port", str(port)
+        )
+        self.assertEqual(ran.code, 2)
+        self.assertIn("ERROR: install: ", ran.err)
+        self.assertIn("must differ", ran.err)
+        self.assertFalse(store_config.config_path(self.kit.home).exists())
+
+    def test_a_path_that_is_not_utf8_writes_nothing(self) -> None:
+        not_utf8 = os.fsdecode(bytes(self.destination) + b"-\xff")
+        ran = self.install("--export-destination", not_utf8)
+        self.assertEqual(ran.code, 2)
+        self.assertIn("ERROR: install: export_destination is not UTF-8 text", ran.err)
+        self.assertFalse(store_config.config_path(self.kit.home).exists())
+
+    def test_a_linked_worktree_writes_nothing(self) -> None:
+        self.kit.git.git_dir = "/repo/.git/worktrees/lane"
+        self.kit.git.common_dir = "/repo/.git"
+        ran = self.install("--export-destination", str(self.destination))
+        self.assertEqual(ran.code, 2)
+        self.assertIn("linked git worktree", ran.err)
+        self.assertFalse(store_config.config_path(self.kit.home).exists())
+        self.assertFalse(store_token.token_path(self.kit.home).exists())
+
+    def test_a_config_that_reads_back_otherwise_is_refused(self) -> None:
+        wrong = kits.default_config(self.kit)
+        with mock.patch.object(store_config, "load_config", side_effect=[wrong, wrong]):
+            ran = self.install("--export-destination", str(self.destination))
+        self.assertEqual(ran.code, 2)
+        self.assertIn("the config read back differs", ran.err)
+
+    def test_launchd_that_never_loads_exits_2(self) -> None:
+        self.kit.launchd.unknown.add(store_agents.SERVER_LABEL)
+        ran = self.install("--export-destination", str(self.destination))
+        self.assertEqual(ran.code, 2)
+        self.assertIn("ERROR: local.listensmith.store", ran.err)
+
+
+class UninstallTests(unittest.TestCase):
+    """uninstall removes both agents and keeps data, config and token."""
+
+    def setUp(self) -> None:
+        self.kit = kits.make_kit(self)
+        destination = self.kit.home / "exports"
+        installed = cli.run_cli(
+            self.kit, "install", "--export-destination", str(destination)
+        )
+        self.assertEqual(installed.code, 0, installed.err)
+
+    def test_uninstall_keeps_config_and_token(self) -> None:
+        ran = cli.run_cli(self.kit, "uninstall")
+        self.assertEqual(ran.code, 0, ran.err)
+        self.assertEqual(self.kit.launchd.loaded, set())
+        self.assertTrue(store_config.config_path(self.kit.home).is_file())
+        self.assertTrue(store_token.token_path(self.kit.home).is_file())
+        self.assertIn("data, config and token kept", ran.out)
+
+    def test_launchd_that_will_not_unload_exits_2(self) -> None:
+        self.kit.launchd.unknown.add(store_agents.EXPORT_LABEL)
+        ran = cli.run_cli(self.kit, "uninstall")
+        self.assertEqual(ran.code, 2)
+        self.assertIn("ERROR: ", ran.err)
+
+
+class StatusCommandTests(unittest.TestCase):
+    """status exits with its verdict; --session-check always exits 0."""
+
+    def setUp(self) -> None:
+        self.kit = kits.make_kit(self)
+
+    def test_status_prints_and_exits_2_when_not_installed(self) -> None:
+        ran = cli.run_cli(self.kit, "status")
+        self.assertEqual(ran.code, 2)
+        self.assertIn("listensmith store: CANNOT JUDGE (exit 2)", ran.out)
+        self.assertIn("- cannot judge: not installed", ran.out)
+
+    def test_the_session_check_is_silent_when_not_installed(self) -> None:
+        ran = cli.run_cli(self.kit, "status", "--session-check")
+        self.assertEqual((ran.code, ran.out), (0, ""))
+
+    def test_the_session_check_exits_0_with_reasons(self) -> None:
+        installed = cli.run_cli(
+            self.kit, "install", "--export-destination", str(self.kit.home / "x")
+        )
+        self.assertEqual(installed.code, 0, installed.err)
+        self.kit.launchd.loaded.clear()
+        self.kit.out.truncate(0)
+        self.kit.out.seek(0)
+        ran = cli.run_cli(self.kit, "status", "--session-check")
+        self.assertEqual(ran.code, 0)
+        self.assertIn("listensmith store: needs attention -- the server agent", ran.out)
+        self.assertEqual(cli.run_cli(self.kit, "status").code, 1)
+
+
+class ParserTests(unittest.TestCase):
+    """Every subcommand's help shows its defaults and the epilog; misuse exits 2."""
+
+    def setUp(self) -> None:
+        self.kit = kits.make_kit(self)
+
+    def test_every_subcommand_help_shows_defaults_and_prerequisites(self) -> None:
+        for command in COMMANDS:
+            with self.subTest(command=command):
+                ran = cli.run_cli(self.kit, command, "--help")
+                self.assertEqual(ran.code, 0)
+                self.assertIn(f"usage: listensmith store {command}", ran.out)
+                self.assertIn("Prerequisites:", ran.out)
+        serve = cli.run_cli(self.kit, "serve", "--help").out
+        self.assertIn("the config's port when left out", " ".join(serve.split()))
+        install = cli.run_cli(self.kit, "install", "--help").out
+        self.assertIn("05:40 when never set", " ".join(install.split()))
+        status = " ".join(cli.run_cli(self.kit, "status", "--help").out.split())
+        self.assertIn("nothing when healthy or not installed;", status)
+
+    def test_the_top_level_help_lists_the_commands(self) -> None:
+        ran = cli.run_cli(self.kit, "--help")
+        self.assertEqual(ran.code, 0)
+        for command in COMMANDS:
+            self.assertIn(command, ran.out)
+
+    def test_the_top_level_help_states_the_exit_codes(self) -> None:
+        text = " ".join(cli.run_cli(self.kit, "--help").out.split())
+        self.assertIn("Prerequisites:", text)
+        self.assertIn("Exit codes: 0 done or, for status, healthy;", text)
+        self.assertIn("1 a refused import item or correction,", text)
+        self.assertIn("2 could not run, refused, or, for status, cannot judge,", text)
+
+    def test_an_unknown_option_or_no_command_exits_2(self) -> None:
+        for argv in (("status", "--loudly"), (), ("serve", "--port", "x")):
+            with self.subTest(argv=argv):
+                self.assertEqual(cli.run_cli(self.kit, *argv).code, 2)
+
+    def test_no_argv_reads_the_command_line(self) -> None:
+        argv = ["store.py", "status", "--session-check"]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(store, "real_host", return_value=self.kit.host),
+            mock.patch.object(store.stdio_utf8, "force_utf8_streams") as forced,
+        ):
+            self.assertEqual(store.main(), 0)
+        forced.assert_called_once_with(sys.stdout, sys.stderr)
+
+    def test_a_launchd_error_is_one_error_line(self) -> None:
+        error = launchd_agent.LaunchdError("invented")
+        with mock.patch.object(store_agents, "uninstall", side_effect=error):
+            ran = cli.run_cli(self.kit, "uninstall")
+        self.assertEqual(ran.err, "ERROR: invented\n")
+
+    def test_an_error_the_system_raises_is_one_error_line(self) -> None:
+        errors: list[tuple[Exception, str]] = [
+            (
+                PermissionError(13, "Permission denied"),
+                "PermissionError: Permission denied",
+            ),
+            (OSError("invented"), "OSError: invented"),
+            (
+                sqlite3.OperationalError("database is locked"),
+                "OperationalError: database is locked",
+            ),
+        ]
+        for error, text in errors:
+            with (
+                self.subTest(error=text),
+                mock.patch.object(store_agents, "uninstall", side_effect=error),
+            ):
+                # A fresh kit each time, so each run's stderr stands alone.
+                ran = cli.run_cli(kits.make_kit(self), "uninstall")
+                self.assertEqual(ran.code, 2)
+                self.assertEqual(
+                    ran.err, f"ERROR: store uninstall could not run ({text})\n"
+                )
+
+    def test_any_other_exception_escapes_main(self) -> None:
+        error = RuntimeError("invented")
+        with (
+            mock.patch.object(store_agents, "uninstall", side_effect=error),
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            cli.run_cli(self.kit, "uninstall")
+        self.assertIs(caught.exception, error)
+
+
+if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point
+    unittest.main()

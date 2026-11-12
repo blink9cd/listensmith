@@ -1,0 +1,15 @@
+{
+  "state": "playing",
+  "position_seconds": 600.75,
+  "rate": 1.5,
+  "track": {
+    "artist": "Field Notes Weekly",
+    "title": "Episode 12: Tide Tables",
+    "duration_seconds": 2400.0,
+    "media_type": "podcast"
+  },
+  "key": "k_a1b2c3d4e5f6",
+  "lyrics": "none",
+  "art": true,
+  "artist_panel": false
+}

@@ -1,0 +1,220 @@
+"""Tests for rl_status: the relay's health, its exit codes and the session-start lines."""
+
+from __future__ import annotations
+
+import dataclasses
+import subprocess
+import unittest
+from collections.abc import Sequence
+from pathlib import Path
+
+import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
+import _rl_host_fixtures
+import contract
+import rl_agents
+import rl_config
+import rl_status
+import store_token
+
+
+class StatusTestCase(unittest.TestCase):
+    """A fake host holding a config, a token and a loaded agent: healthy until changed."""
+
+    def setUp(self) -> None:
+        self.kit = _rl_host_fixtures.make_kit(self)
+        self.home = self.kit.home
+        self.music = self.home / "Music" / "Albums"
+        self.music.mkdir(parents=True)
+        self.port = contract.load_defaults().relay_port
+        self.config = rl_config.RelayConfig(
+            port=self.port,
+            roots=(self.music,),
+            local_name="invented-mac.local",
+            idle_after_s=rl_config.DEFAULT_IDLE_AFTER_S,
+        )
+        rl_config.write_config(self.home, self.config, self.kit.git.run)
+        store_token.ensure_token(
+            store_token.token_path(self.home), uid=self.kit.host.uid
+        )
+        plist = rl_agents.plist_path(self.home)
+        plist.parent.mkdir(parents=True)
+        plist.write_bytes(rl_agents.plist_bytes(self.kit.host))
+        self.kit.launchd.loaded.add(rl_agents.LABEL)
+
+    def gather(self) -> rl_status.StatusReport:
+        return rl_status.gather(self.kit.host)
+
+    def kinds(self, report: rl_status.StatusReport) -> list[str]:
+        return [reason.kind for reason in report.reasons]
+
+
+class ExitCodeTest(StatusTestCase):
+    def test_healthy_is_0_with_no_reason(self) -> None:
+        report = self.gather()
+        self.assertEqual(report.exit_code, 0)
+        self.assertEqual(report.reasons, ())
+
+    def test_no_plist_is_2_not_installed(self) -> None:
+        rl_agents.plist_path(self.home).unlink()
+        report = self.gather()
+        self.assertEqual(report.exit_code, 2)
+        self.assertIn("not installed", report.reasons[0].text)
+        self.assertEqual(self.kit.launchd.calls, [])
+
+    def test_no_config_is_2_not_installed(self) -> None:
+        rl_config.config_path(self.home).unlink()
+        report = self.gather()
+        self.assertEqual(report.exit_code, 2)
+        self.assertIn("relay.toml", report.reasons[0].text)
+
+    def test_an_unreadable_config_is_2_cannot_judge(self) -> None:
+        rl_config.config_path(self.home).write_text(
+            "port = [\n", encoding="utf-8", newline="\n"
+        )
+        report = self.gather()
+        self.assertEqual(report.exit_code, 2)
+        self.assertEqual(self.kinds(report), [rl_status.CANNOT_JUDGE])
+        self.assertIn("not valid TOML", report.reasons[0].text)
+
+    def test_an_agent_not_loaded_is_1(self) -> None:
+        self.kit.launchd.loaded.clear()
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        self.assertIn("absent, not loaded", report.reasons[0].text)
+
+    def test_a_missing_root_is_1(self) -> None:
+        self.music.rmdir()
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        self.assertIn("1 of 1 music roots is missing", report.reasons[0].text)
+        self.assertIn(("$HOME/Music/Albums", "missing"), report.rows)
+
+    def test_a_root_row_writes_the_home_as_home(self) -> None:
+        rows = dict(self.gather().rows)
+        self.assertEqual(rows["$HOME/Music/Albums"], "present")
+        self.assertNotIn(str(self.home), "".join(rows))
+
+    def test_an_unreadable_token_is_1_with_the_home_redacted(self) -> None:
+        store_token.token_path(self.home).chmod(0o644)
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        text = report.reasons[0].text
+        self.assertIn("the token cannot be read", text)
+        self.assertIn("$HOME", text)
+        self.assertNotIn(str(self.home), text)
+
+    def test_cannot_judge_outranks_needs_attention(self) -> None:
+        report = rl_status.StatusReport(
+            (),
+            (
+                rl_status.Reason(rl_status.NEEDS_ATTENTION, "a"),
+                rl_status.Reason(rl_status.CANNOT_JUDGE, "b"),
+            ),
+            (),
+        )
+        self.assertEqual(report.exit_code, 2)
+
+
+class FormatTest(StatusTestCase):
+    def test_the_lines_carry_the_verdict_both_addresses_and_the_rows(self) -> None:
+        lines = rl_status.format_lines(self.gather())
+        self.assertEqual(lines[0], "listensmith relay: HEALTHY (exit 0)")
+        self.assertIn(f"page: http://invented-mac.local:{self.port}/", lines)
+        self.assertIn(f"page: http://127.0.0.1:{self.port}/", lines)
+        self.assertIn("| agent | loaded |", lines)
+        self.assertIn("| token | readable |", lines)
+
+    def test_a_reason_is_listed_under_the_verdict(self) -> None:
+        self.kit.launchd.loaded.clear()
+        lines = rl_status.format_lines(self.gather())
+        self.assertEqual(lines[0], "listensmith relay: NEEDS ATTENTION (exit 1)")
+        self.assertTrue(lines[1].startswith("- needs attention: the agent is absent"))
+
+    def test_not_installed_prints_no_address(self) -> None:
+        rl_config.config_path(self.home).unlink()
+        lines = rl_status.format_lines(self.gather())
+        self.assertEqual(lines[0], "listensmith relay: NOT INSTALLED (exit 2)")
+        self.assertFalse(any(line.startswith("page:") for line in lines))
+
+
+class SessionLinesTest(StatusTestCase):
+    def test_healthy_is_silent(self) -> None:
+        self.assertEqual(rl_status.session_lines(self.kit.host), [])
+
+    def test_no_plist_is_silent(self) -> None:
+        rl_agents.plist_path(self.home).unlink()
+        self.kit.launchd.loaded.clear()
+        self.assertEqual(rl_status.session_lines(self.kit.host), [])
+
+    def test_one_line_per_reason_naming_the_details_command(self) -> None:
+        self.kit.launchd.loaded.clear()
+        self.music.rmdir()
+        lines = rl_status.session_lines(self.kit.host)
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertTrue(line.startswith("listensmith relay: needs attention -- "))
+            self.assertTrue(
+                line.endswith("; details: python listensmith.py relay status")
+            )
+            self.assertNotIn(str(self.home), line)
+
+    def test_a_failing_check_is_one_line_naming_the_type(self) -> None:
+        def broken(
+            argv: Sequence[str], timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            raise RuntimeError("an invented failure with /private/detail")
+
+        launchctl = dataclasses.replace(self.kit.host.launchctl, run=broken)
+        host = dataclasses.replace(self.kit.host, launchctl=launchctl)
+        self.assertEqual(
+            rl_status.session_lines(host),
+            ["listensmith relay: session check failed -- unexpected RuntimeError"],
+        )
+
+    def test_a_spent_budget_starts_no_call(self) -> None:
+        def slow(
+            argv: Sequence[str], timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            self.kit.launchd.time += rl_status.SESSION_BUDGET_S + 1
+            return self.kit.git.run(argv, timeout)
+
+        host = dataclasses.replace(self.kit.host, run=slow)
+        lines = rl_status.session_lines(host)
+        # The config's git check spends the budget, so launchctl is never asked.
+        self.assertEqual(self.kit.launchd.calls, [])
+        self.assertEqual(len(lines), 1)
+        self.assertIn("unknown, not loaded", lines[0])
+
+
+class BudgetTest(unittest.TestCase):
+    def test_an_unbounded_budget_passes_the_limit_through(self) -> None:
+        budget = rl_status.Budget(lambda: 0.0, None)
+        self.assertEqual(budget.timeout(5.0), 5.0)
+
+    def test_a_bounded_budget_clamps_and_then_refuses(self) -> None:
+        now = [0.0]
+        budget = rl_status.Budget(lambda: now[0], 3.0)
+        seen: list[float] = []
+
+        def run(
+            argv: Sequence[str], timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            seen.append(timeout)
+            return _rl_host_fixtures.done(argv, 0)
+
+        clamped = budget.clamp(run)
+        clamped(["x"], 10.0)
+        now[0] = 3.0
+        with self.assertRaises(subprocess.TimeoutExpired):
+            clamped(["x"], 10.0)
+        self.assertEqual(seen, [3.0])
+
+
+class HomeRedactionTest(unittest.TestCase):
+    def test_the_home_reads_as_the_token(self) -> None:
+        home = Path("/invented/userdir")
+        self.assertEqual(rl_status.redact_home("/invented/userdir/x", home), "$HOME/x")
+
+
+if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point
+    unittest.main()

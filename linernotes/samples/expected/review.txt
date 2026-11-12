@@ -1,0 +1,7 @@
+artist: Velvet Orchard (2 candidates, 2 matched an album)
+  00000000-0000-4000-8000-000000000003  Velvet Orchard (an invented coastal band)  matched: Low Tide
+  00000000-0000-4000-8000-000000000004  Velvet Orchard (an invented hill band)  matched: Low Tide
+  answer with one of:
+    python listensmith.py linernotes override --artist='Velvet Orchard' --mbid=00000000-0000-4000-8000-000000000003
+    python listensmith.py linernotes override --artist='Velvet Orchard' --mbid=00000000-0000-4000-8000-000000000004
+    python listensmith.py linernotes override --artist='Velvet Orchard' --no-match

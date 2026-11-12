@@ -1,0 +1,332 @@
+"""The listen store's SQLite database: its schema, its version step and its derived index.
+
+Two groups of tables. The truth tables hold what was received or decided, never
+changed except that a correction is stamped undone: each submission's body byte for
+byte, the user's corrections and the loaded baselines. The derived tables are an index filled from the truth alone, so
+`rebuild_derived` can drop and refill them at any time and land on the same rows.
+
+A repeat is keyed on `submission_client`, `ls_play_id` and `ls_piece`.
+The first submission to claim a key wins its `listens` row; a later one claiming the same
+key with different content is listed in `conflicts`, and one with the same content is a
+repeat the index ignores.
+
+Entry point assumptions: imported only. The caller names the database file; nothing here
+reads a default location. Error messages name settings and versions, never a listen's
+content.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Final, cast
+
+SCHEMA_VERSION: Final = 1
+BUSY_TIMEOUT_MS: Final = 10_000
+#: The store's folder holds every listen, so only the owner may list or enter it.
+FOLDER_MODE: Final = 0o700
+#: A listen without `ls_piece` is the play's first piece, the contract's default.
+DEFAULT_PIECE: Final = 1
+#: `ls_media_type` when a listen carries none.
+DEFAULT_MEDIA_TYPE: Final = "music"
+MS_PER_SECOND: Final = 1000
+
+_TRUTH = """
+CREATE TABLE IF NOT EXISTS submissions (
+    id INTEGER PRIMARY KEY,
+    body BLOB NOT NULL,              -- the request body, byte for byte as received
+    received_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS corrections (
+    id TEXT PRIMARY KEY,             -- a lowercase uuid4
+    submission_client TEXT NOT NULL,
+    play_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('ignore', 'amend')),
+    amend TEXT,                      -- JSON object; NULL for ignore
+    made_at INTEGER NOT NULL,
+    undone_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS baselines (
+    id INTEGER PRIMARY KEY,
+    body BLOB NOT NULL,              -- the baseline file, byte for byte as loaded
+    sha256 TEXT NOT NULL UNIQUE,
+    captured_at INTEGER NOT NULL,
+    loaded_at INTEGER NOT NULL
+);
+"""
+
+_DERIVED = """
+CREATE TABLE listens (
+    id INTEGER PRIMARY KEY,
+    submission_id INTEGER NOT NULL REFERENCES submissions(id),
+    payload_index INTEGER NOT NULL,
+    submission_client TEXT NOT NULL,
+    play_id TEXT NOT NULL,
+    piece INTEGER NOT NULL,
+    listened_at INTEGER NOT NULL,
+    artist_name TEXT NOT NULL,
+    track_name TEXT NOT NULL,
+    release_name TEXT,
+    media_type TEXT NOT NULL,        -- ls_media_type, or 'music' when absent
+    source TEXT,                     -- ls_source, or NULL when absent
+    length_ms INTEGER,               -- duration_ms, or duration * 1000
+    heard_ms INTEGER NOT NULL,       -- duration_played_ms, or duration_played * 1000
+    UNIQUE (submission_client, play_id, piece)
+);
+CREATE INDEX listens_by_time ON listens (listened_at);
+CREATE TABLE conflicts (
+    submission_id INTEGER NOT NULL REFERENCES submissions(id),
+    payload_index INTEGER NOT NULL,
+    submission_client TEXT NOT NULL,
+    play_id TEXT NOT NULL,
+    piece INTEGER NOT NULL
+);
+"""
+
+#: Dropped in this order before `_DERIVED` recreates them; the index goes with its table.
+_DERIVED_TABLES: Final = ("conflicts", "listens")
+
+#: What `connect` sets and then reads back: the pragma and the value it must report.
+_PRAGMAS: Final = (
+    ("journal_mode", "WAL", "wal"),
+    ("foreign_keys", "ON", 1),
+    ("busy_timeout", str(BUSY_TIMEOUT_MS), BUSY_TIMEOUT_MS),
+)
+
+_INSERT_LISTEN = """
+INSERT INTO listens (submission_id, payload_index, submission_client, play_id, piece,
+    listened_at, artist_name, track_name, release_name, media_type, source, length_ms,
+    heard_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (submission_client, play_id, piece) DO NOTHING
+"""
+
+_HELD = """
+SELECT submissions.body, listens.payload_index FROM listens
+JOIN submissions ON submissions.id = listens.submission_id
+WHERE listens.submission_client = ? AND listens.play_id = ? AND listens.piece = ?
+"""
+
+_CONFLICTING = """
+SELECT submissions.body, conflicts.payload_index FROM conflicts
+JOIN submissions ON submissions.id = conflicts.submission_id
+WHERE conflicts.submission_client = ? AND conflicts.play_id = ? AND conflicts.piece = ?
+ORDER BY conflicts.submission_id, conflicts.payload_index
+"""
+
+
+class StoreError(Exception):
+    """The store cannot be opened safely: a setting did not take, or the schema is newer."""
+
+
+def statements(script: str) -> list[str]:
+    """Split a schema script into whole statements, honoring `--` comments.
+
+    `sqlite3.complete_statement` decides where one ends, so a semicolon inside a comment
+    does not split it. Each runs on its own, because `executescript` would commit an
+    open transaction first.
+    """
+    found, pending = [], ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            found.append(pending.strip())
+            pending = ""
+    return found
+
+
+@contextmanager
+def immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """One `BEGIN IMMEDIATE` transaction: committed when the block ends, rolled back on error."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        # SQLite has already rolled back after SQLITE_FULL or an I/O error, and a ROLLBACK
+        # then would raise and hide the original error; a failed COMMIT stays open.
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def confirm_pragmas(conn: sqlite3.Connection) -> None:
+    """Read each setting back, raising StoreError for the first that did not take."""
+    for name, _, expected in _PRAGMAS:
+        actual = conn.execute(f"PRAGMA {name}").fetchone()[0]
+        if actual != expected:
+            raise StoreError(f"store setting {name} reads {actual!r}, not {expected!r}")
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open the database at `path` in WAL with foreign keys on; act, then confirm."""
+    conn = sqlite3.connect(
+        path, timeout=BUSY_TIMEOUT_MS / MS_PER_SECOND, isolation_level=None
+    )
+    try:
+        for name, value, _ in _PRAGMAS:
+            conn.execute(f"PRAGMA {name}={value}")
+        confirm_pragmas(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Bring the schema to SCHEMA_VERSION: any lower version rebuilds the derived tables."""
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version > SCHEMA_VERSION:
+        raise StoreError(
+            f"store schema {version} is newer than this listensmith ({SCHEMA_VERSION})"
+        )
+    if version == SCHEMA_VERSION:
+        return
+    with immediate(conn):
+        for statement in statements(_TRUTH):
+            conn.execute(statement)
+        rebuild_derived(conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def open_store(path: Path) -> sqlite3.Connection:
+    """Open the store at `path`, creating its private folder and schema when absent."""
+    path.parent.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
+    conn = connect(path)
+    try:
+        migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def refill_derived(conn: sqlite3.Connection) -> None:
+    """Drop and recreate the derived tables, then index every submission in order."""
+    for table in _DERIVED_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    for statement in statements(_DERIVED):
+        conn.execute(statement)
+    held = conn.execute("SELECT id, body FROM submissions ORDER BY id").fetchall()
+    for submission_id, body in held:
+        index_submission(conn, submission_id, body)
+
+
+def rebuild_derived(conn: sqlite3.Connection) -> None:
+    """Rebuild the derived tables from the truth, in the caller's transaction or its own."""
+    if conn.in_transaction:
+        refill_derived(conn)
+        return
+    with immediate(conn):
+        refill_derived(conn)
+
+
+def as_object(value: object) -> dict[str, object]:
+    """A JSON object the contract has already checked; the one typed view of it."""
+    return cast(dict[str, object], value)
+
+
+def as_int(value: object) -> int:
+    """A JSON integer the contract has already checked."""
+    return cast(int, value)
+
+
+def info_of(listen: dict[str, object]) -> dict[str, object]:
+    """A listen's `track_metadata.additional_info` object."""
+    return as_object(as_object(listen["track_metadata"])["additional_info"])
+
+
+def scaled(info: dict[str, object], ms_key: str, seconds_key: str) -> int | None:
+    """A duration in milliseconds: `ms_key`, or `seconds_key` times 1000, or None."""
+    if ms_key in info:
+        return as_int(info[ms_key])
+    if seconds_key in info:
+        return as_int(info[seconds_key]) * MS_PER_SECOND
+    return None
+
+
+def listen_row(listen: dict[str, object]) -> tuple[object, ...]:
+    """The searchable columns of one listen, in `_INSERT_LISTEN`'s order after the index."""
+    metadata = as_object(listen["track_metadata"])
+    info = info_of(listen)
+    return (
+        *listen_key(listen),
+        as_int(listen["listened_at"]),
+        metadata["artist_name"],
+        metadata["track_name"],
+        metadata.get("release_name"),
+        info.get("ls_media_type", DEFAULT_MEDIA_TYPE),
+        info.get("ls_source"),
+        scaled(info, "duration_ms", "duration"),
+        scaled(info, "duration_played_ms", "duration_played"),
+    )
+
+
+def payload_of(body: bytes) -> list[dict[str, object]]:
+    """The payload entries of a stored body, which passed the contract when received."""
+    record = as_object(json.loads(body.decode("utf-8")))
+    return cast(list[dict[str, object]], record["payload"])
+
+
+def index_submission(conn: sqlite3.Connection, submission_id: int, body: bytes) -> None:
+    """Index each payload entry in order; a claimed key with new content is a conflict.
+
+    Content already held or already listed as a conflict for the key adds no row, so a
+    resent conflict is indexed once, here and in every rebuild.
+    """
+    for index, entry in enumerate(payload_of(body)):
+        inserted = conn.execute(
+            _INSERT_LISTEN, (submission_id, index, *listen_row(entry))
+        ).rowcount
+        if inserted:
+            continue
+        key = listen_key(entry)
+        if canonical(entry) not in known_texts(conn, key):
+            conn.execute(
+                "INSERT INTO conflicts VALUES (?, ?, ?, ?, ?)",
+                (submission_id, index, *key),
+            )
+
+
+def listen_key(listen: dict[str, object]) -> tuple[str, str, int]:
+    """The repeat key: `submission_client`, `ls_play_id` and `ls_piece` (absent reads 1)."""
+    info = info_of(listen)
+    return (
+        str(info["submission_client"]),
+        str(info["ls_play_id"]),
+        as_int(info.get("ls_piece", DEFAULT_PIECE)),
+    )
+
+
+def canonical(listen: object) -> str:
+    """One listen as compact JSON with sorted keys: equal text means equal content."""
+    return json.dumps(listen, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def held_listen(
+    conn: sqlite3.Connection, key: tuple[str, str, int]
+) -> dict[str, object] | None:
+    """The stored listen that won `key`, read back from its submission, or None."""
+    row = conn.execute(_HELD, key).fetchone()
+    if row is None:
+        return None
+    body, payload_index = row
+    return payload_of(body)[payload_index]
+
+
+def conflicting_listens(
+    conn: sqlite3.Connection, key: tuple[str, str, int]
+) -> list[dict[str, object]]:
+    """Every listen listed as a conflict for `key`, read back from its submission."""
+    rows = conn.execute(_CONFLICTING, key).fetchall()
+    return [payload_of(body)[payload_index] for body, payload_index in rows]
+
+
+def known_texts(conn: sqlite3.Connection, key: tuple[str, str, int]) -> set[str]:
+    """The canonical JSON of the held listen for `key` and of each listed conflict."""
+    held = held_listen(conn, key)
+    listens = conflicting_listens(conn, key) + ([] if held is None else [held])
+    return {canonical(listen) for listen in listens}

@@ -1,0 +1,120 @@
+# Declared so that `pip install .` and `pip install ".[test]"` are the only install steps
+# the README gives. With no backend named, pip falls back to an implicit setuptools it
+# fetches unasked.
+[build-system]
+# 77 is the first setuptools to accept the SPDX `license` string in [project] (PEP 639).
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "listensmith"
+version = "0.1.0"
+description = "A local listen log, a now-playing relay, and a synced-lyrics display, built on one published record contract."
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+# The oldest interpreter the tools are written and type-checked for, not the newest one
+# on the machine that built them: a newer target silently accepts syntax and APIs that
+# crash on an older one.
+requires-python = ">=3.12"
+# Each pinned to one exact release, so every install resolves the same code. Each
+# version's license was read from its own package metadata when pinned, and a license can
+# change between versions, so re-read it, and the version, on every bump.
+dependencies = [
+  # Validates records against the contract's draft 2020-12 schemas. MIT.
+  "jsonschema==4.26.0",
+  # jsonschema's own requirements, pinned to what its install resolves: referencing MIT,
+  # jsonschema-specifications MIT, rpds-py MIT, attrs MIT, and typing-extensions PSF-2.0,
+  # which referencing needs below Python 3.13.
+  "referencing==0.37.0",
+  "jsonschema-specifications==2025.9.1",
+  "rpds-py==2026.6.3",
+  "attrs==26.1.0",
+  "typing-extensions==4.16.0",
+  # Reads the tags of local audio files: MusicBrainz artist IDs for the liner notes role,
+  # and the embedded lyrics and pictures the relay serves. GPL-2.0-or-later.
+  "mutagen==1.48.1",
+]
+
+[project.optional-dependencies]
+# The test-only tools, which nothing at runtime imports. hypothesis drives the property
+# tests. MPL-2.0. mypy is the type checker the README's type check runs, pinned to the
+# release the suites were checked with, so a newer mypy's new findings never surprise a
+# fresh install. MIT.
+test = [
+  "hypothesis==6.165.10",
+  "mypy==2.3.1",
+]
+
+[tool.setuptools]
+# Deliberately empty. Every tool is run directly and puts its own sibling folders on
+# sys.path, so nothing here is imported from an installed location: installing this
+# distribution installs its metadata and dependencies, never code. Left to
+# auto-discovery, setuptools refuses this flat layout of sibling folders outright.
+packages = []
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# E4/E7/E9/F are ruff's classic default set, written out so the enabled rules are a
+# function of this file rather than of whichever ruff release is installed. PGH003/PGH004
+# require every suppression to carry a rule code. D adds the docstring rules (pep257),
+# minus D401's imperative-mood opinion, which rewords valid noun-phrase summaries.
+select = ["E4", "E7", "E9", "F", "PGH003", "PGH004", "D"]
+ignore = ["D401"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.per-file-ignores]
+# Test method names self-document; a docstring per test would be noise.
+"**/test_*.py" = ["D"]
+
+[tool.coverage.report]
+# The Windows arms. listensmith runs on macOS, and its shared libraries keep these
+# branches so that a type check for Windows passes and so that they stay usable there. A
+# suite run on macOS or Linux cannot execute them, so they are left out of its coverage
+# figure. The block's `else:`, the arm these suites do run, is still measured.
+# `exclude_also` adds to coverage.py's own patterns, so `# pragma: no cover` still works.
+exclude_also = ['if sys\.platform == "win32":']
+
+[tool.mypy]
+python_version = "3.12"
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+# The tools, and their suites, reach the shared libraries at this repository's root, and
+# their own src/ folders, through sys.path inserts at run time. mypy cannot see a runtime
+# insert, so these entries are what make those imports resolve.
+mypy_path = [
+  "$MYPY_CONFIG_FILE_DIR/stdio_utf8",
+  "$MYPY_CONFIG_FILE_DIR/help_formatter",
+  "$MYPY_CONFIG_FILE_DIR/atomic_write",
+  "$MYPY_CONFIG_FILE_DIR/run_lock",
+  "$MYPY_CONFIG_FILE_DIR/bounded_run",
+  # bounded_run.py puts its private src/ on sys.path at load time, which mypy cannot see
+  # either, so `import boundedrun_drain` needs its own entry or it is import-not-found.
+  "$MYPY_CONFIG_FILE_DIR/bounded_run/src",
+  # The cleanup bounded_run's live grandchild-fixture tests import.
+  "$MYPY_CONFIG_FILE_DIR/live_pid_guard",
+  "$MYPY_CONFIG_FILE_DIR/os_schedule_gen",
+  # os_schedule_gen puts its own src/ on sys.path at load time, as bounded_run does.
+  "$MYPY_CONFIG_FILE_DIR/os_schedule_gen/src",
+  "$MYPY_CONFIG_FILE_DIR/launchd_agent",
+  "$MYPY_CONFIG_FILE_DIR/bounded_fetch",
+  "$MYPY_CONFIG_FILE_DIR/library_walk",
+  "$MYPY_CONFIG_FILE_DIR/cover_art",
+  "$MYPY_CONFIG_FILE_DIR/cover_art/src",
+  # listensmith's own folders: the contract, which every role validates against, and each
+  # role's private src/, which its entry point and its suites put on sys.path.
+  "$MYPY_CONFIG_FILE_DIR/contract",
+  "$MYPY_CONFIG_FILE_DIR/store/src",
+  "$MYPY_CONFIG_FILE_DIR/linernotes/src",
+  "$MYPY_CONFIG_FILE_DIR/relay/src",
+  "$MYPY_CONFIG_FILE_DIR/relay",
+]
+
+[[tool.mypy.overrides]]
+# jsonschema ships no py.typed marker. contract.py confines it to one seam that returns
+# the module's own typed Finding values, so no Any escapes into callers.
+module = ["jsonschema", "jsonschema.*"]
+ignore_missing_imports = true

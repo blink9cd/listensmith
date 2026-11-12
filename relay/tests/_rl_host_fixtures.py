@@ -1,0 +1,164 @@
+"""Fake host seams for the relay's suites: launchd, git, the clock and HOME.
+
+`make_kit` builds an `rl_host.Host` whose home is a fresh temporary folder, whose
+`launchctl` is a scripted `FakeLaunchd`, whose `run` is a scripted `FakeGit` and whose
+clock is a `FakeClock`, so no test reaches the real HOME, `~/Library/LaunchAgents`,
+launchd or a real repository. The interpreter and script paths it names are invented and
+never run. The shapes are linernotes' host fixtures', copied rather than imported because
+those build linernotes' `Host`.
+
+Entry point assumptions: imported only, after `_rl_fixtures`.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import sys
+import unittest
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final
+
+import _rl_fixtures
+import rl_host
+
+import launchd_agent
+
+if sys.platform == "win32":
+    # POSIX only, as rl_host is; also lets a win32 type-check pass skip POSIX names.
+    raise unittest.SkipTest("the relay runs on POSIX only")
+
+#: launchctl print's answer for a label it does not hold.
+ABSENT_RC: Final[int] = launchd_agent.PRINT_ABSENT_RC
+#: An invented interpreter path the plists name; nothing runs it.
+PYTHON: Final[str] = "/usr/local/invented/bin/python3"
+#: git's exit and stderr for a folder outside every repository.
+NOT_A_REPO_RC: Final[int] = 128
+NOT_A_REPO_ERR: Final = (
+    "fatal: not a git repository (or any of the parent directories): .git\n"
+)
+
+
+#: git's exit when `-C` names a path it cannot change into, such as a file.
+CANNOT_CHANGE_RC: Final[int] = 128
+
+
+def cannot_change_err(path: Path) -> str:
+    """The stderr git writes when `-C` names `path`, an existing file."""
+    return f"fatal: cannot change to '{path}': Not a directory\n"
+
+
+def done(
+    argv: Sequence[str], code: int, out: str = "", err: str = ""
+) -> subprocess.CompletedProcess[str]:
+    """A finished process answering `argv` with `code`, `out` and `err`."""
+    return subprocess.CompletedProcess(list(argv), code, out, err)
+
+
+@dataclass
+class FakeLaunchd:
+    """launchd as a set of loaded labels: print, bootout and bootstrap act on it."""
+
+    loaded: set[str] = field(default_factory=set)
+    #: Labels bootstrap refuses to load.
+    refuse: set[str] = field(default_factory=set)
+    calls: list[list[str]] = field(default_factory=list)
+    time: float = 0.0
+
+    def run(
+        self, argv: Sequence[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        """Answer one launchctl call as launchd would, recording it."""
+        args = list(argv)
+        self.calls.append(args)
+        verb = args[1]
+        if verb == "bootstrap":
+            label = Path(args[3]).stem
+            if label not in self.refuse:
+                self.loaded.add(label)
+            return done(args, 0)
+        label = args[2].rsplit("/", 1)[1]
+        if verb == "bootout":
+            self.loaded.discard(label)
+            return done(args, 0)
+        return done(args, 0 if label in self.loaded else ABSENT_RC)
+
+    def clock(self) -> float:
+        """The fake monotonic clock."""
+        return self.time
+
+    def sleep(self, seconds: float) -> None:
+        """Advance the fake clock instead of waiting."""
+        self.time += seconds
+
+    def launchctl(self) -> launchd_agent.Launchctl:
+        """The Launchctl a host hands launchd_agent."""
+        return launchd_agent.Launchctl(
+            run=self.run, uid=os.getuid(), clock=self.clock, sleep=self.sleep
+        )
+
+
+@dataclass
+class FakeGit:
+    """git's answer to `rev-parse --is-inside-work-tree`, from fixed values.
+
+    The default is git's answer for a folder outside every repository, as a temporary
+    home is.
+    """
+
+    rc: int = NOT_A_REPO_RC
+    out: str = ""
+    err: str = NOT_A_REPO_ERR
+    calls: list[list[str]] = field(default_factory=list)
+
+    def run(
+        self, argv: Sequence[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        """Answer one git call, recording it.
+
+        `-C` naming an existing path that is not a folder fails as real git does, before
+        any fixed answer: git cannot change into a file.
+        """
+        args = list(argv)
+        self.calls.append(args)
+        if "-C" in args[:-1]:
+            target = Path(args[args.index("-C") + 1])
+            if target.exists() and not target.is_dir():
+                return done(args, CANNOT_CHANGE_RC, "", cannot_change_err(target))
+        return done(args, self.rc, self.out, self.err)
+
+
+@dataclass
+class Kit:
+    """A fake host and the fakes and streams behind it."""
+
+    host: rl_host.Host
+    home: Path
+    launchd: FakeLaunchd
+    git: FakeGit
+    clock: _rl_fixtures.FakeClock
+    out: io.StringIO
+    err: io.StringIO
+
+
+def make_kit(test: unittest.TestCase) -> Kit:
+    """A host on a temporary home, removed when `test` ends, with fresh fakes."""
+    home = _rl_fixtures.temp_home(test) / "home"
+    home.mkdir()
+    launchd, git, clock = FakeLaunchd(), FakeGit(), _rl_fixtures.FakeClock()
+    out, err = io.StringIO(), io.StringIO()
+    host = rl_host.Host(
+        home=home,
+        uid=os.getuid(),
+        python=PYTHON,
+        script=home.parent / "checkout" / "relay" / "relay.py",
+        clock=clock,
+        launchctl=launchd.launchctl(),
+        run=git.run,
+        out=out,
+        err=err,
+    )
+    return Kit(host, home, launchd, git, clock, out, err)

@@ -1,0 +1,16 @@
+{
+  "state": "playing",
+  "position_seconds": 12.0,
+  "rate": 1.0,
+  "track": {
+    "artist": "The Paper Lanterns",
+    "title": "Harbor Lights at Noon",
+    "album": "Saltwater Almanac",
+    "duration_seconds": 214.0,
+    "media_type": "music"
+  },
+  "key": "k_5e4d3c2b1a09",
+  "lyrics": "none",
+  "art": false,
+  "artist_panel": true
+}
