@@ -5,7 +5,7 @@ imported from lyricsmith (M16). Unlike lyricsmith, which removes word stamps, th
 keeps each one as a `Word`, so the live page can light the words as they are sung.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`; reads only the file
-`read_lrc` is given, through `rl_files.read_regular_capped`, never following a symlink.
+`read_lrc` is given, through `rl_files.read_text_capped`, never following a symlink.
 """
 
 from __future__ import annotations
@@ -190,15 +190,9 @@ def parse_lrc(text: str) -> TimedLyrics | UntimedLyrics:
 def read_lrc(path: Path) -> TimedLyrics | UntimedLyrics | None:
     """The lyrics in the `.lrc` file at `path`, a UTF-8 BOM dropped.
 
-    Read through `rl_files.read_regular_capped`, so None when the file is absent, a
+    Read through `rl_files.read_text_capped`, so None when the file is absent, a
     symlink, not a regular file (a FIFO never blocks), unreadable, over `MAX_LRC_BYTES`
     (never read whole), or not UTF-8.
     """
-    data = rl_files.read_regular_capped(path, MAX_LRC_BYTES)
-    if data is None:
-        return None
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
-    return parse_lrc(text)
+    text = rl_files.read_text_capped(path, MAX_LRC_BYTES)
+    return None if text is None else parse_lrc(text)

@@ -2,28 +2,25 @@
 
 from __future__ import annotations
 
+import runpy
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _rl_fixtures
 import rl_libs
+import store_libs
 
 _SRC = Path(rl_libs.__file__).resolve()
 
 
 class LibraryFoldersTest(unittest.TestCase):
-    def test_every_named_library_is_found_and_on_the_path(self) -> None:
-        folders = rl_libs.library_folders(rl_libs.LIBRARIES, _SRC)
-        self.assertEqual(len(folders), len(rl_libs.LIBRARIES))
-        for folder in folders:
-            with self.subTest(folder=folder.name):
+    def test_every_named_library_is_on_the_path(self) -> None:
+        for name in rl_libs.LIBRARIES:
+            with self.subTest(library=name):
+                folder = store_libs.root_library(name, _SRC)
                 self.assertIn(str(folder), sys.path)
-
-    def test_a_missing_library_is_named(self) -> None:
-        with self.assertRaises(ImportError) as caught:
-            rl_libs.library_folders(("no_such_library",), _SRC)
-        self.assertIn("no_such_library", str(caught.exception))
 
     def test_the_named_libraries(self) -> None:
         self.assertEqual(
@@ -37,6 +34,23 @@ class LibraryFoldersTest(unittest.TestCase):
                 "launchd_agent",
             ),
         )
+
+
+class BootstrapTest(unittest.TestCase):
+    def test_each_library_comes_from_the_stores_lookup(self) -> None:
+        with (
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch.object(
+                store_libs,
+                "root_library",
+                side_effect=lambda name, _: Path("seen") / name,
+            ),
+        ):
+            runpy.run_path(str(_SRC))
+            on_path = list(sys.path)
+        for name in rl_libs.LIBRARIES:
+            with self.subTest(library=name):
+                self.assertIn(str(Path("seen") / name), on_path)
 
 
 class LinernotesFolderTest(unittest.TestCase):

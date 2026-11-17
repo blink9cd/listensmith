@@ -25,7 +25,7 @@ for the common always-running case.
 | `AgentState` | `LOADED`, `ABSENT` or `UNKNOWN` |
 | `LaunchdError` | launchd did not settle in the wanted state, or answered unknown |
 | `Launchctl` | the seam: `run(argv, timeout)`, the `uid`, `clock` and `sleep` |
-| `service_target(uid, label)` | `gui/<uid>/<label>` |
+| `service_target(uid, label)` | `gui/<uid>/<label>`; `ValueError` for a label `build_keepalive_plist` would refuse |
 | `agent_state(ctl, label)` | one `launchctl print`, read as an `AgentState` |
 | `ServicePrint` | one `launchctl print`: its state, its stdout when loaded, and why when unknown |
 | `print_service(ctl, label)` | one `launchctl print`, kept whole |
@@ -97,7 +97,10 @@ so a crashing agent is not restarted in a tight loop, `ProcessType` `Background`
 paths, and the agent's whole `PATH`, since launchd's own is minimal. launchd opens the log
 paths at spawn and does not create their folder, so the caller creates it. It refuses a label
 that `os_schedule_gen.launchd_plist_path` would refuse, by calling it, so a label cannot name
-a file outside `~/Library/LaunchAgents`.
+a file outside `~/Library/LaunchAgents`. `service_target` applies the same rule, and every
+verb builds its target through it, so a label with a `/`, which would name another service
+target, or a leading `-`, which `launchctl` would read as an option, is refused with
+`ValueError` before `launchctl` runs, and before `install_agent` writes the plist.
 
 Its `keep_alive` argument is the restart policy, `KEEP_ALIVE_ALWAYS` (`KeepAlive` `true`) by
 default: launchd restarts the agent after every exit, a clean one included, which suits a

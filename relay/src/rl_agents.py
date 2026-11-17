@@ -14,8 +14,8 @@ installs first), writes the config, and loads the agent, confirmed by
 `launchd_agent.install_agent`'s read-back. `uninstall` unloads the agent and keeps the
 config. Every git and scutil call goes through `Host.run`, bounded.
 
-The linked-worktree rule is a copy of linernotes' `ln_agents.refuse_linked_worktree`:
-change the two together.
+The linked-worktree rule is the store's `store_config.refuse_linked_worktree`, which every
+role's install runs.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`.
 """
@@ -44,10 +44,8 @@ PATH_VALUE: Final = "/usr/bin:/bin"
 #: The relay's folder inside the store's data folder, and its log folder inside that.
 RELAY_NAME: Final = "relay"
 LOGS_NAME: Final = "logs"
-#: The bound on one git or scutil call.
+#: The bound on one scutil call; git's is the store's `store_config.GIT_TIMEOUT_S`.
 RUN_TIMEOUT_S: Final = 5.0
-#: What `rev-parse` is asked, one answer line each, in this order.
-_DIR_QUESTIONS: Final = ("--git-dir", "--git-common-dir")
 #: The question that names the Mac on the local network, and the suffix mDNS adds.
 SCUTIL_ARGV: Final = ("/usr/sbin/scutil", "--get", "LocalHostName")
 LOCAL_SUFFIX: Final = ".local"
@@ -81,38 +79,6 @@ def plist_bytes(host: Host) -> bytes:
         log_paths=(str(logs / "relay.out.log"), str(logs / "relay.err.log")),
         path_value=PATH_VALUE,
     )
-
-
-def refuse_linked_worktree(host: Host) -> None:
-    """InstallError when the script sits in a linked git worktree.
-
-    A linked worktree's `--git-dir` differs from its `--git-common-dir`. A folder outside
-    every repository (an exported copy), as git's own message says, may install; any other
-    git failure, an answer short of two lines, or a git that cannot answer refuses.
-    """
-    folder = host.script.parent
-    argv = ["git", "-C", str(folder), "rev-parse", *_DIR_QUESTIONS]
-    try:
-        done = host.run(argv, RUN_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise InstallError(
-            f"could not ask git whether {folder} is a linked worktree "
-            f"({type(error).__name__})"
-        ) from None
-    if done.returncode != 0 and store_config.outside_every_repository(done):
-        return
-    lines = done.stdout.splitlines()
-    if done.returncode != 0 or len(lines) < len(_DIR_QUESTIONS):
-        raise InstallError(
-            f"git could not say whether {folder} is a linked worktree "
-            f"(exit {done.returncode})"
-        )
-    git_dir, common_dir = ((folder / line).resolve() for line in lines[:2])
-    if git_dir != common_dir:
-        raise InstallError(
-            f"{folder} is in a linked git worktree, which git can remove while the "
-            "agent still runs from it; run install from a clone, not a linked git worktree"
-        )
 
 
 def absolute_root(host: Host, root: Path) -> Path:
@@ -188,7 +154,7 @@ def require_store_token(host: Host) -> None:
 
 def install(host: Host, *, roots: Sequence[Path], local_name: str | None) -> None:
     """Write the config, make the log folder, and load the agent, confirmed."""
-    refuse_linked_worktree(host)
+    store_config.refuse_linked_worktree(host.script, host.run, InstallError)
     chosen = music_roots(host, roots)
     name = mac_local_name(host) if local_name is None else local_name.lower()
     port, idle_after_s = kept_settings(host.home)

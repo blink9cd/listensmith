@@ -5,6 +5,7 @@ from __future__ import annotations
 import stat
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _ln_fixtures
 import atomic_write
@@ -25,6 +26,19 @@ class PathsTest(unittest.TestCase):
             ln_paths.config_path(home),
             home / ".config" / "listensmith" / "linernotes.toml",
         )
+
+    def test_the_config_is_named_in_the_stores_config_folder(self) -> None:
+        moved = Path("/h") / "moved"
+        with mock.patch.object(store_config, "config_dir", return_value=moved):
+            self.assertEqual(
+                ln_paths.config_path(Path("/h")), moved / "linernotes.toml"
+            )
+
+    def test_the_data_folder_is_read_by_the_stores_reader(self) -> None:
+        home = _ln_fixtures.temp_home(self)
+        stated = store_config.StoreConfig(home / "stated", None, 48100, "05:40")
+        with mock.patch.object(store_config, "read_config_file", return_value=stated):
+            self.assertEqual(ln_paths.store_data_dir(home), home / "stated")
 
     def test_defaults_without_a_store_toml(self) -> None:
         home = _ln_fixtures.temp_home(self)

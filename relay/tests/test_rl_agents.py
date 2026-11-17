@@ -225,25 +225,6 @@ class LinkedWorktreeTest(AgentTestCase):
         self.install([self.music], local_name="invented-mac.local")
         self.assertIn(rl_agents.LABEL, self.kit.launchd.loaded)
 
-    def test_a_git_that_fails_or_answers_short_refuses(self) -> None:
-        for rc, out in ((1, ""), (0, "/repo/.git\n")):
-            self.git_says(rc, out, "fatal: something else\n")
-            with (
-                self.subTest(rc=rc, out=out),
-                self.assertRaisesRegex(rl_agents.InstallError, "could not say"),
-            ):
-                self.install([self.music], local_name="invented-mac.local")
-
-    def test_a_git_that_cannot_run_refuses_by_class(self) -> None:
-        def broken(
-            argv: Sequence[str], timeout: float
-        ) -> subprocess.CompletedProcess[str]:
-            raise FileNotFoundError("git")
-
-        self.host = dataclasses.replace(self.host, run=broken)
-        with self.assertRaisesRegex(rl_agents.InstallError, "FileNotFoundError"):
-            self.install([self.music], local_name="invented-mac.local")
-
 
 class UninstallTest(AgentTestCase):
     def test_uninstall_unloads_the_agent_and_keeps_the_config(self) -> None:

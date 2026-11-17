@@ -5,7 +5,7 @@
 
 /** @typedef {import("./steps.js").View} View */
 /** @typedef {import("./lyrics.js").LyricsDoc} LyricsDoc */
-/** @typedef {import("./render.js").ArtistInfo} ArtistInfo */
+/** @typedef {import("./panes.js").ArtistInfo} ArtistInfo */
 
 /** The server-sent event type the relay pushes each view as. */
 export const NOW_EVENT = "now";
@@ -116,23 +116,63 @@ export async function fetchOnce(key, wants) {
 }
 
 /**
- * Hold a screen Wake Lock where the browser offers one (the Mac's own
- * localhost or 127.0.0.1; a plain-HTTP tablet page has none, and live.md
- * gives its steps), asking again whenever the page becomes visible, since the
- * lock is released when it is hidden.
+ * The screen Wake Lock, held while the page wants it, where the browser
+ * offers one (the Mac's own localhost or 127.0.0.1; a plain-HTTP tablet page
+ * has none, and live.md gives its steps). The browser drops the lock when
+ * the page is hidden, so it is asked for again on becoming visible, but only
+ * while still wanted; awake.js decides when that is.
+ * @returns {(wanted: boolean) => void}  tell it whether the lock is wanted now
  */
-export function requestWakeLock() {
+export function keepAwake() {
   if (!("wakeLock" in navigator)) {
-    return;
+    return () => {};
   }
-  const ask = () => {
-    if (document.visibilityState === "visible") {
-      navigator.wakeLock.request("screen").catch((error) => {
-        // Refused (battery saver, a policy): the page works without it.
-        console.info(`listensmith live: no wake lock (${error.name})`);
-      });
+  let wanted = false;
+  let asking = false;
+  /** @type {WakeLockSentinel | null} */
+  let held = null;
+  const drop = () => {
+    const sentinel = held;
+    held = null;
+    // A release can reject (the lock already lost, the document gone); the
+    // lock is dropped either way, so the failure is logged, not left to
+    // surface as an unhandled rejection.
+    sentinel?.release().catch((/** @type {Error} */ error) => {
+      console.info(
+        `listensmith live: wake lock release failed (${error.name})`,
+      );
+    });
+  };
+  const granted = (/** @type {WakeLockSentinel} */ sentinel) => {
+    asking = false;
+    held = sentinel;
+    sentinel.addEventListener("release", () => {
+      if (held === sentinel) {
+        held = null; // dropped by the browser: ask again when visible
+      }
+    });
+    if (!wanted) {
+      drop(); // the want ended while the request was pending
     }
   };
+  const ask = () => {
+    if (!wanted || held || asking || document.visibilityState !== "visible") {
+      return;
+    }
+    asking = true;
+    navigator.wakeLock.request("screen").then(granted, (error) => {
+      asking = false;
+      // Refused (battery saver, a policy): the page works without it.
+      console.info(`listensmith live: no wake lock (${error.name})`);
+    });
+  };
   document.addEventListener("visibilitychange", ask);
-  ask();
+  return (next) => {
+    wanted = next;
+    if (wanted) {
+      ask();
+    } else {
+      drop();
+    }
+  };
 }

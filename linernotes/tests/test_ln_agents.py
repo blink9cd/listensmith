@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import dataclasses
 import os
 import plistlib
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -14,7 +12,7 @@ import _ln_host_fixtures
 import ln_agents
 import ln_cache
 import ln_paths
-from _ln_host_fixtures import NOT_A_REPO_ERR, NOT_A_REPO_RC, PYTHON, Kit
+from _ln_host_fixtures import PYTHON, Kit
 
 
 class AgentsCase(unittest.TestCase):
@@ -105,27 +103,6 @@ class LinkedWorktreeTest(AgentsCase):
             ln_agents.install(self.kit.host, albums=self.albums, daily=True)
         self.assertEqual(self.kit.launchd.calls, [])
         self.assertIsNone(ln_paths.read_albums_dir(self.kit.home))
-
-    def test_the_primary_checkout_installs(self) -> None:
-        ln_agents.refuse_linked_worktree(self.kit.host)
-        self.assertEqual(self.kit.git.calls[0][-2:], ["--git-dir", "--git-common-dir"])
-
-    def test_a_folder_outside_every_repository_installs(self) -> None:
-        self.kit.git.rc, self.kit.git.err = NOT_A_REPO_RC, NOT_A_REPO_ERR
-        ln_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_another_git_failure_is_refused(self) -> None:
-        self.kit.git.rc, self.kit.git.err = NOT_A_REPO_RC, "fatal: invented failure\n"
-        with self.assertRaisesRegex(ln_agents.InstallError, "could not say"):
-            ln_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_a_git_that_cannot_run_is_refused(self) -> None:
-        def broken(argv: object, timeout: float) -> subprocess.CompletedProcess[str]:
-            raise OSError("no git")
-
-        host = dataclasses.replace(self.kit.host, run=broken)
-        with self.assertRaisesRegex(ln_agents.InstallError, "could not ask git"):
-            ln_agents.refuse_linked_worktree(host)
 
 
 class UninstallTest(AgentsCase):

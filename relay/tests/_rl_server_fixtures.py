@@ -96,7 +96,7 @@ class ServerCase(unittest.TestCase):
         self.token = secrets.token_hex(16)
         self.log = io.StringIO()
         self.live_dir = _rl_fixtures.PROJECT / "live"
-        self.static = rl_resources.load_static(self.live_dir, rl_server.STATIC_FILES)
+        self.static = rl_resources.load_static(self.live_dir, rl_resources.STATIC_FILES)
         self.server = self.start()
 
     def start(self) -> rl_server.RelayServer:

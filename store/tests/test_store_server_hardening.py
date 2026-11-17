@@ -105,6 +105,34 @@ class LengthTest(RawCase):
         self.assertIn(b"Connection: close", answer)
 
 
+class HostCountTest(RawCase):
+    """Exactly one Host is routed, as in the relay; a second, or none, is 403."""
+
+    def test_a_second_host_after_this_servers_is_403_on_a_read_and_a_write(
+        self,
+    ) -> None:
+        # Each request is one this server answers 200 with its own Host alone; the second
+        # is foreign, or this server's own again, which the relay refuses as well.
+        token = f"Authorization: Token {self.token}"
+        length = f"Content-Length: {len(SAMPLE)}"
+        for second in ("Host: example.invalid", f"Host: 127.0.0.1:{self.port}"):
+            for method, path, extra, body in (
+                ("GET", store_server.VALIDATE_PATH, (), b""),
+                ("POST", store_server.SUBMIT_PATH, (length,), SAMPLE),
+            ):
+                with self.subTest(method=method, second=second):
+                    head = self.request(method, path, second, token, *extra)
+                    self.assertEqual(self.status_of(self.raw(head + body)), 403)
+
+    def test_no_host_is_403_on_either_version(self) -> None:
+        token = f"Authorization: Token {self.token}"
+        for version in ("HTTP/1.0", "HTTP/1.1"):
+            with self.subTest(version=version):
+                head = f"GET {store_server.VALIDATE_PATH} {version}\r\n{token}\r\n\r\n"
+                answer = self.raw(head.encode("latin-1"))
+                self.assertEqual(self.status_of(answer), 403)
+
+
 class TokenShapeTest(RawCase):
     """A body is read before the token check only under a token-shaped `Authorization`."""
 

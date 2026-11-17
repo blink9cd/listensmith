@@ -1,4 +1,4 @@
-"""`store_import`: link swaps, vanished entries and the bounded-call helper."""
+"""Link swaps and vanished entries in import and generation reads, and `run_bounded`."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _store_fixtures as fixtures  # noqa: E402 - the suite's bootstrap
 from _store_fixtures import PLAY_A  # noqa: E402
 import _store_export_fixtures as gen  # noqa: E402 - after the bootstrap
+import store_generation  # noqa: E402 - on sys.path once fixtures is imported
 import store_import  # noqa: E402 - on sys.path once fixtures is imported
 import store_layout  # noqa: E402 - on sys.path once fixtures is imported
 
@@ -25,7 +26,7 @@ def swap_for_link_before_open(target: Path, elsewhere: Path) -> Callable[..., by
 
     That is the race an `lstat` then open leaves: the file was regular when looked at.
     """
-    real = store_import.read_regular
+    real = store_generation.read_regular
 
     def swapping(path: Path, **kwargs: bool) -> bytes:
         if path == target:
@@ -44,8 +45,8 @@ class LinkSwapTest(unittest.TestCase):
         (folder / "real.json").write_bytes(b"{}")
         (folder / "link.json").symlink_to(folder / "real.json")
         with self.assertRaises(OSError):
-            store_import.read_regular(folder / "link.json", follow=False)
-        self.assertEqual(store_import.read_regular(folder / "link.json"), b"{}")
+            store_generation.read_regular(folder / "link.json", follow=False)
+        self.assertEqual(store_generation.read_regular(folder / "link.json"), b"{}")
 
     def test_a_folder_item_swapped_for_a_link_is_unreadable(self) -> None:
         folder = gen.temp_folder(self)
@@ -53,7 +54,7 @@ class LinkSwapTest(unittest.TestCase):
         outside.write_bytes(fixtures.record(fixtures.listen(play_id=PLAY_A)))
         (folder / "a.json").write_bytes(b"{}")
         swap = swap_for_link_before_open(folder / "a.json", outside)
-        with mock.patch.object(store_import, "read_regular", swap):
+        with mock.patch.object(store_generation, "read_regular", swap):
             [result] = gen.import_bounded(self, folder)
         self.assertEqual((result.kind, result.ok), ("unknown", False))
         self.assertTrue(result.detail.startswith(store_import.UNREADABLE))
@@ -63,7 +64,7 @@ class LinkSwapTest(unittest.TestCase):
         outside = gen.temp_folder(self) / "outside.json"
         outside.write_bytes((generation / FIRST).read_bytes())
         swap = swap_for_link_before_open(generation / FIRST, outside)
-        with mock.patch.object(store_import, "read_regular", swap):
+        with mock.patch.object(store_generation, "read_regular", swap):
             self.assertIn(FIRST, gen.refused_detail(self, generation))
 
 

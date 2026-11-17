@@ -45,6 +45,35 @@ class ServiceTargetTest(unittest.TestCase):
             launchd_agent.kickstart_argv(UID, LABEL),
         )
 
+    def test_a_label_that_could_name_another_target_is_refused(self) -> None:
+        # A slash would reach past the label into another path; a leading dash reads as an
+        # option; spaces and controls are no label launchd writes.
+        for label in ("", "../other", "local.a/b", "-local.a", "local a", "local\na"):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                launchd_agent.service_target(UID, label)
+
+    def test_every_verb_refuses_a_bad_label_before_launchctl_runs(self) -> None:
+        bad = "local.a/../b"
+        with tempfile.TemporaryDirectory() as tmp:
+            plist_path = Path(tmp) / "agent.plist"
+            fake = FakeLaunchctl(self)
+            with self.assertRaises(ValueError):
+                launchd_agent.install_agent(
+                    fake.ctl(), label=bad, plist_path=plist_path, plist=b"<plist/>"
+                )
+            self.assertFalse(plist_path.exists())
+            plist_path.write_bytes(b"<plist/>")
+            with self.assertRaises(ValueError):
+                launchd_agent.uninstall_agent(
+                    fake.ctl(), label=bad, plist_path=plist_path
+                )
+            self.assertTrue(plist_path.exists())
+        with self.assertRaises(ValueError):
+            launchd_agent.agent_state(fake.ctl(), bad)
+        with self.assertRaises(ValueError):
+            launchd_agent.kickstart_argv(UID, bad)
+        self.assertEqual([], fake.calls)
+
 
 class LibrarySearchTest(unittest.TestCase):
     """The upward search for the shared libraries."""

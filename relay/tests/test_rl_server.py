@@ -151,7 +151,7 @@ class PageTest(fx.ServerCase):
 
     def test_every_static_file_is_served_with_its_type(self) -> None:
         types = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
-        for name in rl_server.STATIC_FILES:
+        for name in rl_resources.STATIC_FILES:
             with self.subTest(name=name):
                 answer = self.read(f"/live/{name}")
                 self.assertEqual(answer.status, 200)
@@ -170,12 +170,12 @@ class PageTest(fx.ServerCase):
 
     def test_the_files_are_read_once_at_start(self) -> None:
         folder = fx._rl_fixtures.temp_home(self)
-        for name in rl_server.STATIC_FILES:
+        for name in rl_resources.STATIC_FILES:
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(
                 f"// invented {name}\n", encoding="utf-8", newline="\n"
             )
-        static = rl_resources.load_static(folder, rl_server.STATIC_FILES)
+        static = rl_resources.load_static(folder, rl_resources.STATIC_FILES)
         server = rl_server.make_server(
             port=0, bind=fx.LOOPBACK, token=self.token, relay=self.relay,
             local_name=fx.LOCAL, static=static, log=io.StringIO(),
@@ -187,7 +187,7 @@ class PageTest(fx.ServerCase):
     def test_a_missing_page_file_stops_the_read(self) -> None:
         with self.assertRaises(FileNotFoundError):
             rl_resources.load_static(
-                fx._rl_fixtures.temp_home(self), rl_server.STATIC_FILES
+                fx._rl_fixtures.temp_home(self), rl_resources.STATIC_FILES
             )
 
     def test_the_static_files_are_every_page_file_on_disk(self) -> None:
@@ -198,9 +198,11 @@ class PageTest(fx.ServerCase):
             path.relative_to(live).as_posix() for path in (live / "page").glob("*.js")
         }
         self.assertEqual(
-            set(rl_server.STATIC_FILES), {"index.html", "live.css"} | on_disk
+            set(rl_resources.STATIC_FILES), {"index.html", "live.css"} | on_disk
         )
-        self.assertEqual(len(rl_server.STATIC_FILES), len(set(rl_server.STATIC_FILES)))
+        self.assertEqual(
+            len(rl_resources.STATIC_FILES), len(set(rl_resources.STATIC_FILES))
+        )
 
     def test_a_query_is_ignored(self) -> None:
         self.assertEqual(self.read("/?v=2").status, 200)

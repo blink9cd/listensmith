@@ -13,6 +13,8 @@
           "duration_ms": 30000,
           "ls_source": "local_file",
           "ls_media_type": "music",
+          "ls_year": 2021,
+          "ls_music_favorited": true,
           "ls_file_path": "/sample-library/The Paper Lanterns/Saltwater Almanac/01 Harbor Lights at Noon.mp3",
           "ls_play_id": "00000000-0000-4000-8000-0000000000a1",
           "ls_position_seconds": 0,

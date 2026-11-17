@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _linernotes_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _ln_fixtures
+import ln_musicbrainz
 import ln_names
 import ln_overrides
 import ln_paths
@@ -264,6 +266,12 @@ class LoadTest(unittest.TestCase):
 class RefusalTest(unittest.TestCase):
     def test_both_mbid_and_no_match_names_the_entry(self) -> None:
         message = refusal(self, f'[artist."A"]\nmbid = "{MBID_1}"\nno_match = true\n')
+        self.assertIn('artist "A"', message)
+
+    def test_an_mbid_is_checked_by_the_one_musicbrainz_check(self) -> None:
+        # One MBID pattern, `ln_musicbrainz.valid_mbid`, for every reader.
+        with mock.patch.object(ln_musicbrainz, "valid_mbid", return_value=False):
+            message = refusal(self, f'[artist."A"]\nmbid = "{MBID_1}"\n')
         self.assertIn('artist "A"', message)
 
     def test_an_invalid_mbid_is_named_but_never_quoted(self) -> None:

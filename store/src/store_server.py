@@ -3,8 +3,8 @@
 Two paths only: `POST /1/submit-listens` stores a submission body through
 `store_ingest.ingest`, and `GET /1/validate-token` answers whether a token is the store's.
 The server binds 127.0.0.1 and nothing else, with no option to change it, and
-refuses any `Host` header but its own loopback origin, so a web page that rebinds a name
-to 127.0.0.1 cannot reach it. A request carries the store's write token as
+accepts exactly one `Host` header, its own loopback origin, so a web page that rebinds
+a name to 127.0.0.1 cannot reach it. A request carries the store's write token as
 `Authorization: Token <token>`, compared in constant time. At most `MAX_HANDLERS`
 requests are handled at once; a connection past that is answered 503 and closed before
 any of it is read, and logged as `busy 503`. A request line and its headers must arrive
@@ -29,7 +29,6 @@ from __future__ import annotations
 import hmac
 import json
 import re
-import signal
 import socket
 import sqlite3
 import sys
@@ -40,7 +39,6 @@ from contextlib import closing
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from types import FrameType
 from typing import Any, Final, TextIO, cast
 
 import store_libs  # noqa: F401 - puts the contract on sys.path
@@ -48,6 +46,7 @@ import contract  # on sys.path once store_libs is imported
 import store_db
 import store_deadline
 import store_ingest
+import store_serving
 import store_token
 
 LOOPBACK_HOST: Final = "127.0.0.1"
@@ -81,8 +80,6 @@ _LENGTH: Final = re.compile(r"[0-9]+")
 _MAX_LENGTH_DIGITS: Final = len(str(MAX_BODY_BYTES))
 #: How often `serve_forever` checks for a shutdown request.
 _POLL_INTERVAL_S: Final = 0.2
-#: The signals `serve_until_stopped` turns into a clean shutdown.
-_STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
 _JSON: Final = "application/json"
 _HTTP_0_9: Final = "HTTP/0.9"
 _HTTP_1_0: Final = "HTTP/1.0"
@@ -134,7 +131,6 @@ class StoreServer(ThreadingHTTPServer):
         self.log = log
         self.clock = clock
         self.registry = contract.load_registry()
-        self.log_lock = threading.Lock()
         self.handler_slots = threading.BoundedSemaphore(MAX_HANDLERS)
         super().__init__((LOOPBACK_HOST, port), StoreHandler)
 
@@ -164,7 +160,7 @@ class StoreServer(ThreadingHTTPServer):
             request.settimeout(_BUSY_SEND_TIMEOUT_S)
             request.sendall(_BUSY_ANSWER)
         except OSError as error:
-            self.write_log(error_line(error))
+            self.write_log(store_serving.error_line(error))
         else:
             self.write_log("busy 503")
         finally:
@@ -177,25 +173,11 @@ class StoreServer(ThreadingHTTPServer):
 
     def write_log(self, line: str) -> None:
         """One line on the log stream, whole, whichever request thread writes it."""
-        with self.log_lock:
-            self.log.write(line + "\n")
-            self.log.flush()
+        store_serving.write_line(self.log, line)
 
     def handle_error(self, request: object, client_address: object) -> None:
         """Log an unexpected exception's type name only; its message may carry content."""
-        self.write_log(error_line(sys.exc_info()[1]))
-
-
-def error_line(error: BaseException | None) -> str:
-    """The log line for an exception a request met: its type name only.
-
-    A client that went away (a reset, a broken pipe, an abort) is an expected event, not
-    a fault, so it reads `client gone <type>`, apart from every other `error <type>`. The
-    relay's `rl_serving.error_line` is a copy of this function, kept because the relay's
-    folder is not on the store's import path: change the two together.
-    """
-    kind = "client gone" if isinstance(error, ConnectionError) else "error"
-    return f"{kind} {type(error).__name__}"
+        self.write_log(store_serving.error_line(sys.exc_info()[1]))
 
 
 class StoreHandler(store_deadline.DeadlineHandler):
@@ -299,8 +281,9 @@ class StoreHandler(store_deadline.DeadlineHandler):
         self.send_json(status, {"code": int(status), "error": error}, close=close)
 
     def host_is_loopback(self) -> bool:
-        """True for this server's own origin; anything else answers 403 (DNS rebinding)."""
-        if self.headers.get("Host", "") in self.store().accepted_hosts():
+        """True for one Host, this server's own; none, two, or another is 403 (rebinding)."""
+        hosts = self.headers.get_all("Host") or []  # exactly one, as the relay requires
+        if len(hosts) == 1 and hosts[0] in self.store().accepted_hosts():
             return True
         self.answer_error(
             HTTPStatus.FORBIDDEN, "host is not this server's loopback origin"
@@ -470,31 +453,14 @@ def make_server(
     return StoreServer(port, token=token, database=database, log=log, clock=clock)
 
 
-def stop_on_signal(server: StoreServer) -> Callable[[int, FrameType | None], None]:
-    """A signal handler that shuts `server` down from a helper thread.
-
-    `shutdown` waits for `serve_forever` to return, and the handler runs on the thread
-    serving, so calling it there would wait forever.
-    """
-
-    def handler(_signum: int, _frame: FrameType | None) -> None:
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    return handler
-
-
 def serve_until_stopped(server: StoreServer, *, out: TextIO) -> int:
     """Serve until SIGTERM or SIGINT, then close the socket and restore the handlers."""
-    handler = stop_on_signal(server)
-    previous = {number: signal.signal(number, handler) for number in _STOP_SIGNALS}
-    try:
-        out.write(
-            f"listensmith store: listening on {LOOPBACK_HOST}:{server.server_address[1]}\n"
-        )
-        out.flush()
-        server.serve_forever(poll_interval=_POLL_INTERVAL_S)
-    finally:
-        server.server_close()
-        for number, old in previous.items():
-            signal.signal(number, old)
+    with store_serving.stopped_by_signals(server):
+        try:
+            address = f"{LOOPBACK_HOST}:{server.server_address[1]}"
+            out.write(f"listensmith store: listening on {address}\n")
+            out.flush()
+            server.serve_forever(poll_interval=_POLL_INTERVAL_S)
+        finally:
+            server.server_close()
     return 0

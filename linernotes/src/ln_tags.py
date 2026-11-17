@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import ln_libs  # noqa: F401 - puts the shared libraries on sys.path
+import ln_musicbrainz
 import mutagen
 from library_walk import album_dirs
 from mutagen.id3 import ID3
@@ -50,9 +51,6 @@ _ALBUM_KEYS: Final = ("TALB", "\xa9alb", "album")
 #: The album artist that means "no single artist": each track's own artist stands.
 _VARIOUS_ARTISTS: Final = "various artists"
 _MBID_SEPARATORS: Final = re.compile(r"[;/]")
-_MBID_PATTERN: Final = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-)
 
 
 @dataclass(frozen=True)
@@ -101,7 +99,7 @@ def _mbids(tags: Mapping[str, Any], keys: Iterable[str]) -> tuple[str, ...]:
     for text in _all_texts(tags, keys):
         for part in _MBID_SEPARATORS.split(text):
             candidate = part.strip().lower()
-            if _MBID_PATTERN.fullmatch(candidate) and candidate not in ids:
+            if ln_musicbrainz.valid_mbid(candidate) and candidate not in ids:
                 ids.append(candidate)
     return tuple(ids)
 

@@ -141,7 +141,15 @@ class ServicePrint:
 
 
 def service_target(uid: int, label: str) -> str:
-    """The agent's service target in *uid*'s GUI domain: ``gui/<uid>/<label>``."""
+    """The agent's service target in *uid*'s GUI domain: ``gui/<uid>/<label>``.
+
+    Raises ValueError for a label os_schedule_gen would refuse as a plist file name, the rule
+    :func:`build_keepalive_plist` applies: a ``/`` would name another target, and a leading
+    ``-`` would read as an option. Every verb here builds its target through this, so each
+    refuses such a label before launchctl runs.
+    """
+    # The plist path is computed only for the check it makes, as build_keepalive_plist does.
+    os_schedule_gen.launchd_plist_path(Path(), label)
     return f"{_domain(uid)}/{label}"
 
 
@@ -257,13 +265,13 @@ def install_agent(
 ) -> None:
     """Write *plist*, replace any loaded copy of *label*, and confirm launchd loaded it.
 
-    Raises OSError when the plist cannot be written (nothing is unloaded then), and
-    LaunchdError when launchd does not settle; the plist stays written, so re-running install
-    recovers.
+    Raises ValueError for a label :func:`service_target` refuses, before anything is written;
+    OSError when the plist cannot be written (nothing is unloaded then); and LaunchdError when
+    launchd does not settle, when the plist stays written, so re-running install recovers.
     """
+    target = service_target(ctl.uid, label)
     plist_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write.replace_bytes(plist_path, plist, mode=_PLIST_MODE)
-    target = service_target(ctl.uid, label)
     # A first install has nothing to boot out, so its exit is ignored.
     _run_unchecked(ctl, [LAUNCHCTL, "bootout", target], label=label)
     wait_for(ctl, label, AgentState.ABSENT, deadline_s)

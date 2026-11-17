@@ -5,10 +5,11 @@ it exits (L1); `daily_plist` runs `linernotes.py bulk` every day at `DAILY_TIME`
 into `<data_dir>/linernotes/logs`, which `install` makes because launchd does not, and both
 name the interpreter and script of the checkout `install` runs from.
 
-`install` describes the wanted state: it refuses a script in a linked git worktree (git can
-remove such a checkout while the agents still run from it, leaving them nothing to run),
-writes the albums folder to `linernotes.toml` when one is given, loads the watch agent, and
-loads the daily agent with `daily` or removes one left from an earlier install without it.
+`install` describes the wanted state: it refuses a script in a linked git worktree, through
+the store's `store_config.refuse_linked_worktree` (git can remove such a checkout while the
+agents still run from it, leaving them nothing to run), writes the albums folder to
+`linernotes.toml` when one is given, loads the watch agent, and loads the daily agent with
+`daily` or removes one left from an earlier install without it.
 Each load is confirmed by `launchd_agent.install_agent`'s read-back. `uninstall` removes
 the daily agent first, then the watch agent, and keeps the cache, the overrides and the
 config.
@@ -18,7 +19,6 @@ Entry point assumptions: imported only, with `src/` on `sys.path`.
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Final
 
@@ -39,10 +39,6 @@ DAILY_TIME: Final = "05:30"
 PATH_VALUE: Final = "/usr/bin:/bin"
 #: The log folder's name inside linernotes' data folder.
 LOGS_NAME: Final = "logs"
-#: The bound on one git call.
-GIT_TIMEOUT_S: Final = 5.0
-#: What `rev-parse` is asked, one answer line each, in this order.
-_DIR_QUESTIONS: Final = ("--git-dir", "--git-common-dir")
 
 
 class InstallError(Exception):
@@ -93,38 +89,6 @@ def daily_plist(host: Host, paths: Paths) -> bytes:
     )
 
 
-def refuse_linked_worktree(host: Host) -> None:
-    """InstallError when the script sits in a linked git worktree.
-
-    A linked worktree's `--git-dir` differs from its `--git-common-dir`. A folder outside
-    every repository (an exported copy), as git's own message says, may install; any other
-    git failure, an answer short of two lines, or a git that cannot answer refuses.
-    """
-    folder = host.script.parent
-    argv = ["git", "-C", str(folder), "rev-parse", *_DIR_QUESTIONS]
-    try:
-        done = host.run(argv, GIT_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise InstallError(
-            f"could not ask git whether {folder} is a linked worktree "
-            f"({type(error).__name__})"
-        ) from None
-    if done.returncode != 0 and store_config.outside_every_repository(done):
-        return
-    lines = done.stdout.splitlines()
-    if done.returncode != 0 or len(lines) < len(_DIR_QUESTIONS):
-        raise InstallError(
-            f"git could not say whether {folder} is a linked worktree "
-            f"(exit {done.returncode})"
-        )
-    git_dir, common_dir = ((folder / line).resolve() for line in lines[:2])
-    if git_dir != common_dir:
-        raise InstallError(
-            f"{folder} is in a linked git worktree, which git can remove while the "
-            "agent still runs from it; run install from a clone, not a linked git worktree"
-        )
-
-
 def _check_albums(host: Host, albums: Path | None, *, daily: bool) -> None:
     """Refuse a given folder that is missing, and a daily run with no folder at all."""
     if albums is not None and not albums.is_dir():
@@ -165,7 +129,7 @@ def absolute_albums(host: Host, albums: Path) -> Path:
 
 def install(host: Host, *, albums: Path | None, daily: bool) -> None:
     """Write the config, load the watch agent, and load or remove the daily agent."""
-    refuse_linked_worktree(host)
+    store_config.refuse_linked_worktree(host.script, host.run, InstallError)
     if albums is not None:
         albums = absolute_albums(host, albums)
     _check_albums(host, albums, daily=daily)

@@ -16,7 +16,6 @@ from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import rl_serving
-import store_server
 
 
 class FakeSocket:
@@ -86,31 +85,6 @@ class ServerBindTest(unittest.TestCase):
         self.assertEqual(server.address_family, socket.AF_INET)
 
 
-class ErrorLineTest(unittest.TestCase):
-    def test_the_relay_and_the_store_log_an_exception_alike(self) -> None:
-        # The store's `store_server.error_line` is a copy of the relay's, so the two
-        # servers' logs read alike; this holds the copies equal.
-        errors: list[BaseException | None] = [
-            None,
-            ValueError("invented"),
-            OSError(5, "invented"),
-            TimeoutError(),
-            ConnectionResetError(),
-            BrokenPipeError(),
-            ConnectionAbortedError(),
-            KeyboardInterrupt(),
-        ]
-        for error in errors:
-            with self.subTest(error=type(error).__name__):
-                self.assertEqual(
-                    rl_serving.error_line(error), store_server.error_line(error)
-                )
-        self.assertEqual(
-            rl_serving.error_line(BrokenPipeError()), "client gone BrokenPipeError"
-        )
-        self.assertEqual(rl_serving.error_line(None), "error NoneType")
-
-
 class OpenServerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.log = io.StringIO()
@@ -161,67 +135,6 @@ class OpenServerTest(unittest.TestCase):
         with self.assertRaises(OSError):
             rl_serving.open_server(self.builder(refuse), "", self.log, has_ipv6=True)
         self.assertEqual(self.binds, ["::"])
-
-
-class FakeConnection:
-    """A connection that records each timeout it is given and receives `data` once."""
-
-    def __init__(self, data: bytes) -> None:
-        self.data = data
-        self.timeouts: list[float | None] = []
-
-    def settimeout(self, timeout: float | None) -> None:
-        self.timeouts.append(timeout)
-
-    def recv_into(self, buffer: Any) -> int:
-        size = len(self.data)
-        buffer[:size] = self.data
-        self.data = b""
-        return size
-
-
-class DeadlineReaderTest(unittest.TestCase):
-    def reader(
-        self, timeout: float | None
-    ) -> tuple[rl_serving.DeadlineReader, FakeConnection]:
-        fake = FakeConnection(b"GET")
-        reader = rl_serving.DeadlineReader(fake, timeout)  # type: ignore[arg-type]  # a fake
-        return reader, fake
-
-    def test_with_no_deadline_each_read_waits_the_timeout(self) -> None:
-        reader, fake = self.reader(30.0)
-        self.assertTrue(reader.readable())
-        self.assertEqual(reader.read(8), b"GET")
-        self.assertEqual(fake.timeouts, [30.0])
-
-    def test_a_deadline_shortens_the_wait(self) -> None:
-        reader, fake = self.reader(30.0)
-        with mock.patch.object(rl_serving.time, "monotonic", return_value=100.0):
-            reader.deadline = 102.5
-            reader.read(8)
-        self.assertEqual(fake.timeouts, [2.5])
-
-    def test_a_deadline_bounds_a_read_with_no_timeout(self) -> None:
-        reader, fake = self.reader(None)
-        with mock.patch.object(rl_serving.time, "monotonic", return_value=100.0):
-            reader.deadline = 101.0
-            reader.read(8)
-        self.assertEqual(fake.timeouts, [1.0])
-
-    def test_a_read_past_the_deadline_raises_unread(self) -> None:
-        reader, fake = self.reader(30.0)
-        reader.deadline = 0.0
-        with self.assertRaises(TimeoutError):
-            reader.read(8)
-        self.assertEqual((fake.timeouts, fake.data), ([], b"GET"))
-
-    def test_lifting_restores_the_full_timeout(self) -> None:
-        reader, fake = self.reader(30.0)
-        reader.deadline = 0.0
-        reader.lift()
-        self.assertIsNone(reader.deadline)
-        self.assertEqual(fake.timeouts, [30.0])
-        self.assertEqual(reader.read(8), b"GET")
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

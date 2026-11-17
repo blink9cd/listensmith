@@ -1,5 +1,9 @@
-// The lyrics JSON /lyrics/<key> answers with, and the current line and word
-// of timed lyrics for a position.
+// The lyrics JSON /lyrics/<key> answers with, the current line and word of
+// timed lyrics for a position, and when the end mark after the last line
+// becomes current.
+
+/** The end mark's lead when a song has too few lines to measure a gap. */
+export const END_MARK_FALLBACK_MS = 4000;
 
 /**
  * @typedef {object} Word
@@ -49,4 +53,35 @@ export function currentLine(lines, ms) {
     return { line, word: -1 };
   }
   return { line, word: lastStarted(lines[line].words ?? [], ms) };
+}
+
+/**
+ * The median of `values`, which must not be empty; the mean of the middle two
+ * when their count is even.
+ * @param {number[]} values
+ * @returns {number}
+ */
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[middle];
+  }
+  return (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * When the end mark after the last line starts: the last line's start plus
+ * the median gap between consecutive line starts in the song, or plus
+ * END_MARK_FALLBACK_MS when there are fewer than two lines (0 when none).
+ * @param {Line[]} lines
+ * @returns {number} milliseconds
+ */
+export function endMarkMs(lines) {
+  const last = lines.at(-1)?.ms ?? 0;
+  if (lines.length < 2) {
+    return last + END_MARK_FALLBACK_MS;
+  }
+  const gaps = lines.slice(1).map((line, index) => line.ms - lines[index].ms);
+  return last + median(gaps);
 }

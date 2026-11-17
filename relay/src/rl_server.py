@@ -25,14 +25,13 @@ from __future__ import annotations
 import hmac
 import json
 import re
-import signal
 import sys
 import threading
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Final, TextIO, cast
 
-import rl_libs  # noqa: F401 - puts the contract and linernotes on sys.path
+import rl_libs  # noqa: F401 - puts the contract, linernotes and the store on sys.path
 import contract
 import rl_art
 import rl_events
@@ -40,6 +39,8 @@ import rl_net
 import rl_record
 import rl_relay
 import rl_serving
+import store_deadline
+import store_serving
 from rl_resources import CSP, artist_json
 from rl_relay import Relay
 from rl_routes import (
@@ -51,21 +52,8 @@ from rl_routes import (
     route_class,
 )
 from rl_tracks import Resolved
-from rl_serving import write_line
 from rl_types import view_json
 
-#: The page's files, relative to `live/`: the only ones served, read once at start.
-STATIC_FILES: Final = (
-    "index.html",
-    "live.css",
-    "page/position.js",
-    "page/lyrics.js",
-    "page/steps.js",
-    "page/scroll.js",
-    "page/render.js",
-    "page/stream.js",
-    "page/main.js",
-)
 #: An image names one track, so a page may keep it for a day.
 IMAGE_CACHE: Final = "private, max-age=86400"
 #: The most connections handled at once; one more is closed unanswered. Read when
@@ -86,7 +74,6 @@ _LENGTH: Final = re.compile(r"[0-9]+")
 _MAX_LENGTH_DIGITS: Final = len(str(contract.MAX_LISTEN_SIZE))
 _LOGGED_METHODS: Final = frozenset({"GET", "POST"})
 _POLL_INTERVAL_S: Final = 0.2
-_STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
 
 
 class RelayServer(rl_serving.BoundedServer):
@@ -124,12 +111,12 @@ class RelayServer(rl_serving.BoundedServer):
         return int(self.server_address[1])
 
     def handle_error(self, request: object, client_address: object) -> None:
-        """Log the exception by type name only, as `rl_serving.error_line` words it."""
-        write_line(self.log, rl_serving.error_line(sys.exc_info()[1]))
+        """Log the exception by type name only, as `store_serving.error_line` words it."""
+        store_serving.write_line(self.log, store_serving.error_line(sys.exc_info()[1]))
 
 
-class RelayHandler(rl_serving.DeadlineHandler):
-    """One request: check the target and who sent it, route it, answer it."""
+class RelayHandler(store_deadline.DeadlineHandler):
+    """One request, its headers under the store's deadline: check, route, answer it."""
 
     timeout = REQUEST_TIMEOUT_S
     server_version = "listensmith-relay"
@@ -156,7 +143,7 @@ class RelayHandler(rl_serving.DeadlineHandler):
         """The method class, the route class and the status; never the path itself."""
         command = getattr(self, "command", None)
         method = command if command in _LOGGED_METHODS else OTHER
-        write_line(
+        store_serving.write_line(
             self.relay_server().log, f"{method} {route_class(self.route())} {code}"
         )
 
@@ -482,19 +469,16 @@ def make_server(
 
 def serve_until_stopped(server: RelayServer, relay: Relay, *, out: TextIO) -> int:
     """Serve, ticking once a second, until SIGTERM or SIGINT; then end every stream."""
-    handler = rl_serving.stop_on_signal(server)
-    previous = {number: signal.signal(number, handler) for number in _STOP_SIGNALS}
-    stop = threading.Event()
-    ticks = rl_serving.start_ticks(relay, stop, server.log, interval_s=TICK_S)
-    try:
-        out.write(f"listensmith relay: listening on port {server.port}\n")
-        out.flush()
-        server.serve_forever(poll_interval=_POLL_INTERVAL_S)
-    finally:
-        stop.set()
-        relay.close()
-        server.server_close()
-        ticks.join(timeout=TICK_S + REQUEST_TIMEOUT_S)
-        for number, old in previous.items():
-            signal.signal(number, old)
+    with store_serving.stopped_by_signals(server):
+        stop = threading.Event()
+        ticks = rl_serving.start_ticks(relay, stop, server.log, interval_s=TICK_S)
+        try:
+            out.write(f"listensmith relay: listening on port {server.port}\n")
+            out.flush()
+            server.serve_forever(poll_interval=_POLL_INTERVAL_S)
+        finally:
+            stop.set()
+            relay.close()
+            server.server_close()
+            ticks.join(timeout=TICK_S + REQUEST_TIMEOUT_S)
     return 0

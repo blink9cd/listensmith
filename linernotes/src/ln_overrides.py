@@ -18,7 +18,6 @@ Entry point assumptions: imported only; every function takes the `Paths` explici
 from __future__ import annotations
 
 import json
-import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -26,6 +25,7 @@ from typing import Final
 
 import ln_libs  # noqa: F401 - puts the store and the shared libraries on sys.path
 import atomic_write
+import ln_musicbrainz
 import ln_names
 import store_config
 from ln_http import is_image
@@ -46,9 +46,6 @@ _ARTIST_FIELDS: Final = frozenset(
 _ALBUM_KEY_PREFIX: Final = "album-"
 #: The fields a `[cover."<key>"]` table may hold.
 _COVER_FIELDS: Final = frozenset({"image"})
-_MBID: Final = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-)
 #: Characters a bare file name may not hold: the path separators (`is_bare_name` refuses
 #: NUL and the other control characters separately).
 _NAME_FORBIDDEN: Final = ("/", "\\")
@@ -101,7 +98,7 @@ def _check_artist(override: ArtistOverride) -> str:
         raise OverrideError(f"{entry}: the name is blank")
     if override.mbid is not None and override.no_match:
         raise OverrideError(f"{entry}: has both mbid and no_match")
-    if override.mbid is not None and not _MBID.fullmatch(override.mbid):
+    if override.mbid is not None and not ln_musicbrainz.valid_mbid(override.mbid):
         raise OverrideError(f"{entry}: mbid is not a lower-case UUID")
     if override.photo is not None:
         _check_bare(entry, "photo", override.photo)
@@ -149,8 +146,8 @@ def validate(overrides: Overrides) -> None:
     """Refuse any `Overrides` that `load` would refuse or read back changed.
 
     Checks each artist like `with_artist` does, that each dict key is the artist key of its
-    entry, that an MBID is already lower-case (guaranteed by the pattern), each cover, and
-    that every string encodes as UTF-8. The message names the entry, never the value.
+    entry, that an MBID is already lower-case (`valid_mbid` admits no other), each cover,
+    and that every string encodes as UTF-8. The message names the entry, never the value.
     """
     for key, override in overrides.artists.items():
         entry = _entry("artist", override.name)
@@ -320,14 +317,25 @@ def cover_image(
 ) -> str | None:
     """The override image for the cover `key`, or None.
 
-    An album key also answers to the key schema 1 gave the same names
-    (`ln_names.legacy_album_cover_key`): the overrides file is never rewritten by an
-    upgrade, so a cover ruled on before it is still found.
+    An album key also answers to the keys schemas 3, 2 and 1 gave the same names, newest
+    first (`ln_names.schema_3_album_cover_key`, `schema_2_album_cover_key`, then
+    `legacy_album_cover_key`): the overrides file is never rewritten by an upgrade, so a
+    cover ruled on before it is still found.
     """
     image = covers.get(key)
-    if image is None and key.startswith(_ALBUM_KEY_PREFIX) and artist and album:
-        image = covers.get(ln_names.legacy_album_cover_key(artist, album))
-    return image
+    if image is not None or not (
+        key.startswith(_ALBUM_KEY_PREFIX) and artist and album
+    ):
+        return image
+    for older in (
+        ln_names.schema_3_album_cover_key,
+        ln_names.schema_2_album_cover_key,
+        ln_names.legacy_album_cover_key,
+    ):
+        image = covers.get(older(artist, album))
+        if image is not None:
+            return image
+    return None
 
 
 def _read_bounded(source: Path, limit: int, what: str) -> bytes:

@@ -41,11 +41,6 @@ NOW_EPOCH: int = int(NOW.timestamp())
 PYTHON = "/usr/local/invented/bin/python3"
 #: launchctl print's answer for a label it does not hold.
 ABSENT_RC = launchd_agent.PRINT_ABSENT_RC
-#: git's exit and stderr for a folder outside every repository.
-NOT_A_REPO_RC = 128
-NOT_A_REPO_ERR = (
-    "fatal: not a git repository (or any of the parent directories): .git\n"
-)
 
 
 def done(

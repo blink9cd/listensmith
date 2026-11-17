@@ -6,7 +6,7 @@ Else None. A timed `.lrc` beats SYLT even where both exist (H8), because the `.l
 carry word stamps and SYLT never does.
 
 The `.lrc` is read by `rl_lrc.read_lrc` and the `.txt` by `read_sidecar`, both through
-`rl_files.read_regular_capped`: opened once without following a symlink and without
+`rl_files.read_text_capped`: opened once without following a symlink and without
 blocking, checked as a regular file through that descriptor, and read at most one byte
 past the 1 MiB cap, then decoded as UTF-8 with a BOM dropped. So a sidecar that is a
 symlink (which could point out of the music roots, so it is never followed, as with
@@ -43,16 +43,10 @@ TXT_UNREADABLE: Final = "txt_unreadable"
 def read_sidecar(path: Path) -> str | None:
     """The UTF-8 text of the regular file at `path`, a BOM dropped; None when unreadable.
 
-    None whenever `rl_files.read_regular_capped` refuses the file at `MAX_SIDECAR_BYTES`,
-    or its bytes are not UTF-8.
+    None whenever `rl_files.read_text_capped` refuses the file at `MAX_SIDECAR_BYTES`:
+    unreadable, not a regular file, over the cap, or not UTF-8.
     """
-    data = rl_files.read_regular_capped(path, MAX_SIDECAR_BYTES)
-    if data is None:
-        return None
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
+    return rl_files.read_text_capped(path, MAX_SIDECAR_BYTES)
 
 
 def _present(audio: Path, suffix: str) -> Path | None:

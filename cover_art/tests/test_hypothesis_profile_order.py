@@ -388,6 +388,11 @@ class ProfileDeadlineTest(unittest.TestCase):
         profile = settings.get_profile("artwork_match_scripts_properties")
         self.assertIsNone(profile.deadline)
 
+    def test_the_symbol_property_profile_carries_no_deadline(self) -> None:
+        # test_artwork_match_symbols.py's profile.
+        profile = settings.get_profile("artwork_match_symbols_properties")
+        self.assertIsNone(profile.deadline)
+
 
 if __name__ == "__main__":
     unittest.main()

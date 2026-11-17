@@ -5,9 +5,13 @@ after the role goes untouched to that role's main(), whose own parser and compan
 stay the authority on its options. Each role still runs alone as `<role>/<role>.py`, which
 is how launchd runs each role. Only the chosen role is imported.
 
-Importing it puts the two shared libraries the parser needs on `sys.path`, each the
-folder of that name beside this file at the repository root, so it keeps working
-wherever the repository is moved.
+Importing it puts the two shared libraries the parser needs on `sys.path`, each found by
+the store's one library lookup in `store/src/store_libs.py`, the folder of that name
+beside this file at the repository root, so it keeps working wherever the repository is
+moved.
+
+It also puts the project's `contract/` folder, beside this file, on `sys.path`: the
+contract's `project_version` is the one reader of the version --version prints.
 
 Entry point assumptions: run as a script, or imported by its suite.
 """
@@ -17,7 +21,6 @@ from __future__ import annotations
 import argparse
 import importlib
 import sys
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -28,18 +31,23 @@ _HERE = Path(__file__).resolve().parent
 _LIBRARIES: Final = ("stdio_utf8", "help_formatter")
 
 
-def _sibling_library(name: str, start: Path) -> Path:
-    """The `<name>` folder beside `start`, at the repository root, holding `<name>.py`."""
-    folder = start.parent / name
-    if (folder / f"{name}.py").is_file():
-        return folder
-    raise ImportError(f"listensmith: shared library {name} not found beside {start}")
+# store/src/, below this folder, holds the one library lookup every role shares.
+sys.path.append(str(_HERE / "store" / "src"))
+import store_libs  # noqa: E402 - import follows the sys.path line above
 
-
+# Searched from store_libs' own file rather than this one, so the dispatcher's libraries
+# are found from where every role's are.
 sys.path += [
-    str(_sibling_library(name, Path(__file__).resolve())) for name in _LIBRARIES
+    str(folder)
+    for folder in store_libs.library_folders(
+        _LIBRARIES, Path(store_libs.__file__).resolve()
+    )
 ]
 
+# The project's contract, beside this file, holds the one reader of the project version.
+sys.path.append(str(_HERE / "contract"))
+
+import contract  # noqa: E402 - import follows the sys.path bootstrap above
 import help_formatter  # noqa: E402 - import follows the sys.path bootstrap above
 import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 
@@ -59,10 +67,6 @@ _SUMMARIES: Final[Mapping[str, str]] = MappingProxyType(
 #: types from the clone's root, since installing the project installs no command. Each
 #: role's usage line, and every command it prints for its reader to run, starts with it.
 _PROG: Final = f"python {Path(__file__).name}"
-#: The project manifest, whose [project].version --version prints.
-PYPROJECT: Final = _HERE / "pyproject.toml"
-#: What --version prints when the manifest cannot be read.
-UNKNOWN_VERSION: Final = "unknown"
 
 
 class ToolMain(Protocol):
@@ -72,17 +76,6 @@ class ToolMain(Protocol):
         self, argv: Sequence[str] | None = ..., *, prog: str | None = ...
     ) -> int:
         """Run the role with *argv*, naming itself *prog*; return the exit code."""
-
-
-def project_version(path: Path = PYPROJECT) -> str:
-    """The manifest's `[project].version`, or `UNKNOWN_VERSION` when it cannot be read."""
-    try:
-        document = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return UNKNOWN_VERSION
-    project = document.get("project")
-    version = project.get("version") if isinstance(project, dict) else None
-    return version if isinstance(version, str) else UNKNOWN_VERSION
 
 
 def _load_main(command: str) -> ToolMain:
@@ -108,12 +101,13 @@ def _parser() -> argparse.ArgumentParser:
         epilog=(
             "Run `%(prog)s ROLE --help` for a role's own options. Prerequisites: the "
             "Python release that requires-python names in the pyproject.toml beside "
-            "this file; a role's own --help names anything more it needs."
+            "this file, with the dependencies it pins installed; a role's own --help "
+            "names anything more it needs."
         ),
         formatter_class=help_formatter.ReqAwareDefaultsFormatter,
     )
     parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {project_version()}"
+        "--version", action="version", version=f"%(prog)s {contract.project_version()}"
     )
     # A subcommand rather than a positional argument: the role names a tool, the way
     # `git log` does. Each sub-parser has no options and no --help, so nothing after the

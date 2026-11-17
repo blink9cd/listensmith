@@ -5,9 +5,9 @@ one byte per timeout would hold one of the server's `MAX_HANDLERS` slots for goo
 `DeadlineHandler` starts `HEADER_DEADLINE_S` as a request starts and lifts it once the
 headers are parsed, so the body read keeps the full per-read timeout.
 
-The relay carries its own copy of these two classes (`rl_serving.DeadlineReader` and
-`DeadlineHandler`), because neither folder is on the other's import path. Change the two
-together.
+This is the one copy: the relay's `rl_server.RelayHandler` subclasses `DeadlineHandler`,
+reaching this folder through the import path its `rl_libs` sets up, so a change here
+changes both servers.
 
 Entry point assumptions: imported only.
 """
@@ -63,7 +63,12 @@ class DeadlineReader(io.RawIOBase):
 
 
 class DeadlineHandler(BaseHTTPRequestHandler):
-    """A request handler whose request line and headers share `HEADER_DEADLINE_S`."""
+    """A request handler whose request line and headers share `HEADER_DEADLINE_S`.
+
+    The deadline starts as each request on the connection does, so on a kept connection
+    it also bounds the wait for the next request, and lifts once the headers are parsed,
+    so a body read or a long stream keeps the full per-read timeout.
+    """
 
     def setup(self) -> None:
         """The base setup, with `rfile` read through a `DeadlineReader`."""
@@ -80,7 +85,7 @@ class DeadlineHandler(BaseHTTPRequestHandler):
         super().handle_one_request()
 
     def parse_request(self) -> bool:
-        """The base class's parse, then the deadline lifted: the headers are in."""
+        """The base class's parse, then the deadline lifted, even when the parse raised."""
         try:
             return super().parse_request()
         finally:

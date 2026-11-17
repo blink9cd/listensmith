@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-import rl_libs  # noqa: F401 - puts launchd_agent and bounded_run on sys.path
+import rl_libs  # noqa: F401 - puts launchd_agent, bounded_run and the store on sys.path
 
 import launchd_agent
+import store_config
 from bounded_run import run_bounded
 
 if sys.platform == "win32":
@@ -54,8 +55,8 @@ class Host:
 def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
     """The Host of this process, whose entry script is `script`.
 
-    git runs with `LC_ALL=C`, because `store_config` reads its "not a git repository"
-    message as text.
+    git runs under `store_config.untranslated`, because `store_config` reads its "not a
+    git repository" message as text.
     """
     return Host(
         home=Path.home(),
@@ -65,7 +66,7 @@ def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
         clock=time.time,
         launchctl=launchd_agent.real_launchctl(),
         run=lambda argv, timeout: run_bounded(
-            argv, timeout=timeout, env={**os.environ, "LC_ALL": "C"}
+            argv, timeout=timeout, env=store_config.untranslated(os.environ)
         ),
         out=sys.stdout,
         err=sys.stderr,

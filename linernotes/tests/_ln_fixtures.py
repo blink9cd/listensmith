@@ -1,4 +1,4 @@
-"""The fixtures every linernotes suite is built on: a network tripwire, a temp home, a fake fetch.
+"""The fixtures every linernotes suite is built on: a network tripwire, a temp home, fakes.
 
 Importing this module puts the role's `src/` on `sys.path`, imports `ln_libs` (which adds
 the shared libraries, the store and `cover_art`), and installs a tripwire that makes any
@@ -113,6 +113,23 @@ def temp_home(test: unittest.TestCase) -> Path:
     folder = tempfile.TemporaryDirectory()
     test.addCleanup(folder.cleanup)
     return Path(folder.name)
+
+
+class MemoryRecord:
+    """A `LastSent` held in memory: the text last written, or None before any write."""
+
+    def __init__(self, text: str | None = None) -> None:
+        self.text = text
+        self.writes: list[str] = []
+
+    def read(self) -> str | None:
+        """The text last written, or the starting text."""
+        return self.text
+
+    def write(self, text: str) -> None:
+        """Keep `text` as the record, and note the write."""
+        self.text = text
+        self.writes.append(text)
 
 
 class FakeFetch:

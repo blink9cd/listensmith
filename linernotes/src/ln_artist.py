@@ -27,12 +27,11 @@ import ln_http
 import ln_match
 import ln_musicbrainz
 import ln_wiki
+import store_config
 from ln_names import artist_key
 from ln_types import ArtistSeed, Context, Outcome, PageInfo
 
 _HASH_DIGITS: Final = 16
-_FOLDER_MODE: Final = 0o700
-_FILE_MODE: Final = 0o600
 _DEFAULT_EXT: Final = "jpg"
 _EXTENSIONS: Final = {"jpg": "jpg", "jpeg": "jpg", "png": "png", "webp": "webp"}
 
@@ -47,9 +46,8 @@ def photo_name(key: str, image_url: str) -> str:
 def _write_photo(ctx: Context, name: str, data: bytes) -> None:
     """Write `data` as photos/`name`, the folder owner-only and the file private."""
     folder = ctx.paths.photos
-    folder.mkdir(mode=_FOLDER_MODE, parents=True, exist_ok=True)
-    folder.chmod(_FOLDER_MODE)
-    atomic_write.replace_bytes(folder / name, data, mode=_FILE_MODE)
+    store_config.make_private_folder(folder)
+    atomic_write.replace_bytes(folder / name, data, mode=store_config.FILE_MODE)
 
 
 def _photo_fields(ctx: Context, key: str, page: PageInfo) -> dict[str, object]:

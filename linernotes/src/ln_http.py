@@ -3,7 +3,14 @@
 Every network call linernotes makes goes through a `Fetcher` (`(url, timeout) -> bytes`),
 so a test injects a fake and no test reaches a host. `real_fetcher` is the one real seam,
 three lines over `bounded_fetch.fetch_url`. `paced` holds MusicBrainz to one request per
-second. `get_bytes` and `get_json` turn every way a request can fail into one
+second across processes: before each MusicBrainz request it reads the last one's wall-clock
+send time from a `LastSent` record, waits out what is left of `MUSICBRAINZ_INTERVAL_S`, and
+records its own send time. `PaceFile` is that record as a file; its callers read and write
+it while holding the run lock, so the processes that take the lock in turn share one clock.
+A missing record means no wait; an unreadable or malformed one, or one dated in the future
+(a clock stepped back), means one whole interval and never longer.
+
+`get_bytes` and `get_json` turn every way a request can fail into one
 `FetchFailed`, whose reason names the host and path but never the query string, which may
 carry an artist name. The host and path are reduced to printable ASCII and capped at
 `REASON_MAX` (`printable`), so a hostile URL cannot put a terminal escape into a log, a
@@ -11,36 +18,51 @@ status line or a `--session-check` line. `remote_text` strips the control and fo
 characters (Unicode categories Cc and Cf) from text a service sent, before it is stored or
 shown.
 `https_host` is the one host test for a URL linernotes keeps or downloads from.
+`user_agent` takes the version from the contract's `project_version`, so a pyproject it
+cannot read gives `listensmith-linernotes/unknown` rather than an exception.
 
 Entry point assumptions: imported only; `ln_libs` is imported first by the caller so
-`bounded_fetch` is on `sys.path`.
+`bounded_fetch` and the contract are on `sys.path`.
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import math
+import os
 import re
-import tomllib
+import stat
 import unicodedata
 import urllib.error
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 import ln_libs  # noqa: F401 - puts bounded_fetch on sys.path
 
+import atomic_write
 import bounded_fetch
+import contract
+import store_config
 
 #: (url, timeout_seconds) -> response body; identical in shape to cover_art.Fetcher.
 Fetcher = Callable[[str, float], bytes]
 
-#: The project manifest whose version the User-Agent carries (ruling L4).
-PYPROJECT: Final = Path(__file__).resolve().parents[2] / "pyproject.toml"
 TIMEOUT_S: Final = 15.0
 MUSICBRAINZ_HOST: Final = "musicbrainz.org"
 MUSICBRAINZ_INTERVAL_S: Final = 1.0
+#: The most of a pace record `PaceFile` reads; a send time is a few dozen bytes.
+PACE_MAX_BYTES: Final = 64
+#: What `PaceFile.read` answers for a record it cannot read: malformed, so `paced` waits.
+UNREADABLE_RECORD: Final = ""
+#: How `PaceFile` opens its record: read only, never through a symlink, and never blocking
+#: on a FIFO planted at the path (the regular-file check comes after the open). A platform
+#: without either flag leaves it out.
+_PACE_OPEN_FLAGS: Final = (
+    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+)
 #: HTTP statuses a service uses to say "go away" or "slow down" (ruling L4).
 REFUSAL_STATUSES: Final = frozenset({403, 429, 503})
 #: Hosts whose refusal suggests a contact belongs in the User-Agent (ruling L4).
@@ -80,10 +102,13 @@ class FetchFailed(Exception):
         self.refused = refused
 
 
-def user_agent(pyproject: Path) -> str:
-    """`listensmith-linernotes/<version>`, the version read from `pyproject`."""
-    document = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    return f"listensmith-linernotes/{document['project']['version']}"
+def user_agent(pyproject: Path = contract.PYPROJECT) -> str:
+    """`listensmith-linernotes/<version>` (ruling L4), the version read from `pyproject`.
+
+    A manifest that cannot be read gives `listensmith-linernotes/unknown`, so a broken
+    pyproject costs the User-Agent its version rather than stopping the fetch.
+    """
+    return f"listensmith-linernotes/{contract.project_version(pyproject)}"
 
 
 def real_fetcher(agent: str) -> Fetcher:  # pragma: no cover - real network seam
@@ -96,19 +121,106 @@ def _is_musicbrainz(url: str) -> bool:
     return urllib.parse.urlsplit(url).hostname == MUSICBRAINZ_HOST
 
 
+class LastSent(Protocol):
+    """The time of the last MusicBrainz request, as text, shared by every process that paces.
+
+    `read` answers None when nothing has been recorded; `write` must not raise.
+    """
+
+    def read(self) -> str | None:
+        """The recorded send time as text, or None when there is no record."""
+
+    def write(self, text: str) -> None:
+        """Record `text` as the last send time; a failure is dropped, never raised."""
+
+
+class PaceFile:
+    """A `LastSent` kept in one owner-only file, located only when a request needs it.
+
+    The location is a function, so building a fetcher reads no config and touches no file.
+    """
+
+    def __init__(self, locate: Callable[[], Path]) -> None:
+        """Keep `locate`, which answers the file's path."""
+        self._locate = locate
+
+    def read(self) -> str | None:
+        """The file's text; None when it is missing, `UNREADABLE_RECORD` when it cannot be read.
+
+        Anything but a regular file at the path (a symlink, a folder, a FIFO) cannot be read.
+        """
+        try:
+            with os.fdopen(os.open(self._locate(), _PACE_OPEN_FLAGS), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return UNREADABLE_RECORD
+                data = handle.read(PACE_MAX_BYTES + 1)
+            if len(data) > PACE_MAX_BYTES:
+                return UNREADABLE_RECORD
+            return data.decode("ascii")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, store_config.ConfigError):
+            # ValueError is the UnicodeDecodeError of a damaged file. An unreadable record
+            # must neither stop the fetch nor skip the wait, so `paced` waits a full interval.
+            return UNREADABLE_RECORD
+
+    def write(self, text: str) -> None:
+        """Replace the file with `text`, atomically and owner-only; a failure is dropped."""
+        try:
+            path = self._locate()
+            atomic_write.replace_bytes(
+                path, text.encode("ascii"), mode=store_config.FILE_MODE
+            )
+        except (OSError, store_config.ConfigError):
+            # The request goes ahead regardless: this process still paces itself from
+            # memory (`paced`), and the next request that writes repairs the record.
+            return
+
+
+def _wait_since(last: float, now: float) -> float:
+    """What is left of the interval since `last`, never below 0 nor above one interval."""
+    return min(MUSICBRAINZ_INTERVAL_S, max(0.0, MUSICBRAINZ_INTERVAL_S - (now - last)))
+
+
+def pace_wait(record: str | None, now: float) -> float:
+    """The wait before a MusicBrainz request at `now`, given the last send's `record`."""
+    if record is None:
+        return 0.0
+    try:
+        last = float(record)
+    except ValueError:
+        return MUSICBRAINZ_INTERVAL_S
+    if not math.isfinite(last):
+        return MUSICBRAINZ_INTERVAL_S
+    return _wait_since(last, now)
+
+
 def paced(
-    fetch: Fetcher, *, clock: Callable[[], float], sleep: Callable[[float], None]
+    fetch: Fetcher,
+    *,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    last_sent: LastSent,
 ) -> Fetcher:
-    """`fetch`, but a MusicBrainz call waits until a second has passed since the last."""
-    last: list[float | None] = [None]
+    """`fetch`, but a MusicBrainz call waits until an interval has passed since the last.
+
+    `clock` is wall-clock epoch seconds, since `last_sent` is read by other processes. The
+    send time is recorded before the request goes out, so a run killed mid-request still
+    leaves it for the next. This process's own last send is kept too, so it stays paced
+    when the record cannot be written.
+    """
+    mine: list[float | None] = [None]
 
     def paced_fetch(url: str, timeout: float) -> bytes:
         if _is_musicbrainz(url):
-            if last[0] is not None:
-                wait = MUSICBRAINZ_INTERVAL_S - (clock() - last[0])
-                if wait > 0:
-                    sleep(wait)
-            last[0] = clock()
+            now = clock()
+            wait = pace_wait(last_sent.read(), now)
+            if mine[0] is not None:
+                wait = max(wait, _wait_since(mine[0], now))
+            if wait > 0:
+                sleep(wait)
+            mine[0] = clock()
+            last_sent.write(repr(mine[0]))
         return fetch(url, timeout)
 
     return paced_fetch

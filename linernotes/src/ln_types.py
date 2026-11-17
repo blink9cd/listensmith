@@ -125,6 +125,7 @@ class Paths:
     overrides_file: Path  # root / "overrides.toml"
     overrides_dir: Path  # root / "overrides"
     lock: Path  # root / "run.lock"
+    pace: Path  # root / "musicbrainz.last", the last MusicBrainz send time
     store_db: Path  # the store's listens.sqlite3
 
 

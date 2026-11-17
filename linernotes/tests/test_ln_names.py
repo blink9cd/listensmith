@@ -6,11 +6,12 @@ import time
 import unittest
 from typing import Literal
 
+import _linernotes_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _ln_fixtures
 import cover_art  # noqa: F401 - its import puts artwork_match on sys.path
 import ln_names
 import stdio_utf8
-from hypothesis import given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 #: A name far past the bound, and how many key calls on one must finish in the budget: the
@@ -20,6 +21,23 @@ _LONG_NAME_CALLS = 20
 _LONG_NAME_BUDGET_S = 1.0
 #: The Unicode category of every combining mark, typed as the strategy takes it.
 _MARKS: tuple[Literal["M"], ...] = ("M",)
+#: A variation selector from each end of both ranges: emoji/text, then ideographic.
+_SELECTORS = ("\ufe00", "\ufe0e", "\ufe0f", "\U000e0100", "\U000e01ef")
+#: Letters that casefold into a base and separate marks (or an iota) that NFKC composes
+#: again: Latin, Greek with dialytika, and polytonic Greek with an ypogegrammeni. A plain
+#: text strategy rarely draws one before a mark, so the property draws them on purpose.
+_CASEFOLD_DECOMPOSES = (
+    "\u01f0", "\u1e96", "\u0390", "\u03b0", "\u1f50", "\u1fb7", "\u1f82", "\u1ff7",
+)  # fmt: skip
+#: The marks that compose with what casefold split off: grave, acute, diaeresis, caron,
+#: psili and perispomeni. Drawn among every mark they are too rare, and the other marks
+#: stand between a letter and its own, so the property draws from these alone.
+_COMPOSING_MARKS = ("\u0300", "\u0301", "\u0308", "\u030c", "\u0313", "\u0342")
+#: The apostrophes the spelling folds delete, which can leave a letter beside a mark.
+_APOSTROPHES = ("'", "’", "ʼ")
+#: The property's whole alphabet: casefold's splitting letters, the marks they meet, a
+#: plain letter, and the apostrophes that can stand between a letter and its mark.
+_CASEFOLD_ALPHABET = _CASEFOLD_DECOMPOSES + _COMPOSING_MARKS + ("r",) + _APOSTROPHES
 
 
 class ArtistKeyTest(unittest.TestCase):
@@ -154,6 +172,33 @@ class ArtistKeyIdempotenceTest(unittest.TestCase):
         key = ln_names.artist_key(name)
         self.assertEqual(ln_names.artist_key(key), key)
 
+    @given(st.text(st.characters() | st.sampled_from(_SELECTORS), max_size=60))
+    def test_a_key_of_a_name_with_selectors_keys_to_itself(self, name: str) -> None:
+        key = ln_names.artist_key(name)
+        self.assertEqual(ln_names.artist_key(key), key)
+
+    @given(st.text(st.sampled_from(_CASEFOLD_ALPHABET), max_size=20))
+    def test_a_key_of_letters_casefold_splits_keys_to_itself(self, name: str) -> None:
+        key = ln_names.artist_key(name)
+        self.assertEqual(ln_names.artist_key(key), key)
+
+    def test_a_stacked_iota_and_acute_keys_composed(self) -> None:
+        # Casefold splits the iota off U+1F82, and the acute then composes with it.
+        self.assertEqual(ln_names.artist_key("ᾂ́"), "ἂί")
+        self.assertEqual(ln_names.artist_key("ἂί"), "ἂί")
+
+    def test_an_accent_left_beside_a_letter_by_a_deleted_apostrophe_composes(
+        self,
+    ) -> None:
+        # Deleting the apostrophe puts the acute after the "r"; the key composes them.
+        self.assertEqual(ln_names.artist_key("Writer’́s"), "writeŕs")
+        self.assertEqual(ln_names.artist_key("writeŕs"), "writeŕs")
+
+    def test_a_letter_casefold_decomposes_keys_as_its_composed_self(self) -> None:
+        for name in ("ΐ", "ǰ", "ẖ"):
+            with self.subTest(name=ascii(name)):
+                self.assertEqual(ln_names.artist_key(name), name)
+
     def test_the_key_of_a_worded_name_with_controls_holds_none(self) -> None:
         for name in ("Velvet\x1b]8;; Orchard\u202e", "Shir\u200f Hadash"):
             with self.subTest(name=name):
@@ -246,6 +291,119 @@ class LegacyKeyFreezeTest(unittest.TestCase):
                 )
 
 
+class VariationSelectorTest(unittest.TestCase):
+    """A selector chooses how a character is drawn, never which name it spells."""
+
+    def test_two_emoji_only_names_stay_apart(self) -> None:
+        self.assertNotEqual(
+            ln_names.artist_key("\u2764\ufe0f"), ln_names.artist_key("\u2b50\ufe0f")
+        )
+        self.assertNotEqual(
+            ln_names.album_cover_key("\u2764\ufe0f", "A"),
+            ln_names.album_cover_key("\u2b50\ufe0f", "A"),
+        )
+
+    def test_a_name_keys_the_same_with_and_without_a_selector(self) -> None:
+        self.assertEqual(ln_names.artist_key("I \u2764\ufe0f NY"), "i ny")
+        self.assertEqual(ln_names.artist_key("I \u2764 NY"), "i ny")
+        self.assertEqual(
+            ln_names.album_cover_key("I \u2764\ufe0f NY", "Harbor Lights"),
+            ln_names.album_cover_key("I \u2764 NY", "Harbor Lights"),
+        )
+
+    def test_an_emoji_only_name_keys_by_its_text_without_the_selector(self) -> None:
+        # The selector is deleted before the punctuation-only fallback is judged, so
+        # the emoji with its selector and without it are one artist.
+        self.assertEqual(ln_names.artist_key("\u2764\ufe0f"), "\u2764")
+        self.assertEqual(ln_names.artist_key("\u2764"), "\u2764")
+
+    def test_every_selector_of_both_ranges_is_deleted(self) -> None:
+        for selector in _SELECTORS:
+            with self.subTest(selector=ascii(selector)):
+                self.assertEqual(
+                    ln_names.artist_key(f"\u6f22{selector}\u5b57"), "\u6f22\u5b57"
+                )
+
+    def test_a_name_of_selectors_alone_keys_empty(self) -> None:
+        self.assertEqual(ln_names.artist_key("".join(_SELECTORS)), "")
+
+    def test_selectors_do_not_count_against_the_bound(self) -> None:
+        # Deleted before the name is cut, as cover_art's matcher does.
+        base = "a" * ln_names.NAME_MAX_CHARS
+        self.assertEqual(
+            ln_names.artist_key("\ufe0f" * 8 + base + "b"), ln_names.artist_key(base)
+        )
+
+
+#: Key schema 2 is stored on disk as overrides-file cover keys, so its album keys are
+#: frozen. Each value was recorded from `album_cover_key` before it deleted variation
+#: selectors; the names are invented.
+_SCHEMA_2_KEYS = (
+    (("I \u2764\ufe0f NY", "Harbor Lights"), "album-f041a4755b76a74b"),
+    (("\u2764\ufe0f", "\u2b50\ufe0f"), "album-b2f397fe1f8d5edb"),
+    (("A", "\u6f22\U000e0100\u5b57"), "album-cca16bdba62287b3"),
+    (("The Paper Lanterns", "Night Ferry"), "album-b029468dfbf72450"),
+    (("Caf\u00e9 Lantern", "Harbor Lights (Teal)"), "album-92884fac5d2e7ad6"),
+)  # fmt: skip
+
+
+class Schema2KeyFreezeTest(unittest.TestCase):
+    def test_the_schema_2_keys_are_the_ones_recorded(self) -> None:
+        for (artist, album), expected in _SCHEMA_2_KEYS:
+            with self.subTest(artist=ascii(artist), album=ascii(album)):
+                self.assertEqual(
+                    ln_names.schema_2_album_cover_key(artist, album), expected
+                )
+
+    def test_the_schema_2_name_kept_the_selector(self) -> None:
+        name = ln_names._schema_2_name  # noqa: SLF001 - the frozen rule has no public name
+        self.assertEqual(name("I \u2764\ufe0f NY"), "i \ufe0f ny")
+        self.assertEqual(name("\u2764\ufe0f"), "\ufe0f")
+        self.assertEqual(name("!!!"), "!!!")
+
+    def test_the_schema_2_key_is_bounded(self) -> None:
+        bound = ln_names.NAME_MAX_CHARS
+        self.assertEqual(
+            ln_names.schema_2_album_cover_key("A", "a" * bound + "b"),
+            ln_names.schema_2_album_cover_key("A", "a" * bound),
+        )
+
+
+#: Key schema 3 is stored on disk as overrides-file cover keys, so its album keys are
+#: frozen. Each value was recorded from `album_cover_key` before it applied NFKC again
+#: after casefold; the names are invented.
+_SCHEMA_3_KEYS = (
+    (("Ζωΐ Lantern", "Harbor Lights"), "album-5b64d4be473369d2"),
+    (("A", "ᾂ́"), "album-1e92d6b9b8924104"),
+    (("ǰ", "Night Ferry"), "album-3ac6d9aa38bd7637"),
+    (("I ❤️ NY", "Harbor Lights"), "album-4f69ec6be32e48f3"),
+    (("The Paper Lanterns", "Night Ferry"), "album-b029468dfbf72450"),
+)  # fmt: skip
+
+
+class Schema3KeyFreezeTest(unittest.TestCase):
+    def test_the_schema_3_keys_are_the_ones_recorded(self) -> None:
+        for (artist, album), expected in _SCHEMA_3_KEYS:
+            with self.subTest(artist=ascii(artist), album=ascii(album)):
+                self.assertEqual(
+                    ln_names.schema_3_album_cover_key(artist, album), expected
+                )
+
+    def test_the_schema_3_name_left_what_casefold_split_apart(self) -> None:
+        name = ln_names._schema_3_name  # noqa: SLF001 - the frozen rule has no public name
+        self.assertEqual(name("ᾂ́"), "ἂί")
+        self.assertEqual(name("ǰ"), "ǰ")
+        self.assertEqual(name("I ❤️ NY"), "i ny")
+        self.assertEqual(name("❤️"), "❤")
+
+    def test_the_schema_3_key_is_bounded(self) -> None:
+        bound = ln_names.NAME_MAX_CHARS
+        self.assertEqual(
+            ln_names.schema_3_album_cover_key("A", "a" * bound + "b"),
+            ln_names.schema_3_album_cover_key("A", "a" * bound),
+        )
+
+
 class OneCharacterRuleTest(unittest.TestCase):
     """The key and `cover_art`'s matcher judge a word character by one rule."""
 
@@ -259,6 +417,56 @@ class OneCharacterRuleTest(unittest.TestCase):
             ln_names._is_word_character(char),  # noqa: SLF001 - pins the copy
             artwork_match._is_word_character(char),  # noqa: SLF001 - to its source
         )
+
+    def test_both_delete_the_same_selectors(self) -> None:
+        import artwork_match
+
+        self.assertEqual(
+            ln_names._VARIATION_SELECTORS,  # noqa: SLF001 - pins the copy
+            artwork_match._VARIATION_SELECTORS,  # noqa: SLF001 - to its source
+        )
+
+    @given(st.text(st.characters() | st.sampled_from(_SELECTORS), max_size=20))
+    def test_both_delete_selectors_from_any_text_alike(self, text: str) -> None:
+        import artwork_match
+
+        self.assertEqual(
+            ln_names._without_variation_selectors(text),  # noqa: SLF001 - pins the copy
+            artwork_match._without_variation_selectors(text),  # noqa: SLF001 - its source
+        )
+
+    # The two fold steps a worded name takes in both: casefold with NFKC again after
+    # it, and the words joined with NFKC once more. Drawn from any text and casefold's
+    # splitting letters, their marks and the apostrophes, which a plain draw rarely meets.
+    @given(st.text(st.characters() | st.sampled_from(_CASEFOLD_ALPHABET), max_size=20))
+    def test_both_fold_case_alike_on_any_text(self, text: str) -> None:
+        import artwork_match
+
+        self.assertEqual(
+            ln_names._fold_case(text),  # noqa: SLF001 - pins the copy
+            artwork_match._fold_case(text),  # noqa: SLF001 - to its source
+        )
+
+    @given(st.text(st.characters() | st.sampled_from(_CASEFOLD_ALPHABET), max_size=20))
+    def test_both_join_words_alike_on_any_text(self, text: str) -> None:
+        import artwork_match
+
+        self.assertEqual(
+            ln_names._join_words(text),  # noqa: SLF001 - pins the copy
+            artwork_match._join_words(text),  # noqa: SLF001 - to its source
+        )
+
+    # Where the two are meant to agree: a name with a letter or mark the folds keep,
+    # and no bracket, so the matcher strips no qualifier. A name of apostrophes alone
+    # differs by design: the matcher keeps a modifier apostrophe's own text.
+    @given(st.text(st.sampled_from(_CASEFOLD_ALPHABET), max_size=20))
+    @example("\u1f82\u0301")
+    @example("Writer\u2019\u0301s")
+    def test_a_worded_name_keys_as_the_matcher_reads_it(self, name: str) -> None:
+        import artwork_match
+
+        assume(any(c not in _APOSTROPHES for c in name))
+        self.assertEqual(ln_names.name_key(name), artwork_match.normalize(name))
 
 
 class IsCoverKeyTest(unittest.TestCase):

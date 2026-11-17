@@ -1,5 +1,5 @@
-// stream.js with its browser seams faked: EventSource, fetch, and setTimeout
-// (node's mock timers). Nothing here opens a socket.
+// stream.js with its browser seams faked: EventSource, fetch, setTimeout
+// (node's mock timers), and the Wake Lock. Nothing here opens a socket.
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 
@@ -8,6 +8,7 @@ import {
   RECONNECT_SCHEDULE_MS,
   connect,
   fetchOnce,
+  keepAwake,
 } from "./stream.js";
 
 /** A stand-in EventSource recording every instance and its listeners. */
@@ -149,4 +150,191 @@ test("past the cap the oldest cached record is dropped", async (t) => {
   await fetchOnce(keys[0], wants);
   assert.equal(calls.length, CACHE_CAP + 2);
   assert.equal(calls.at(-1), "/lyrics/k_cap0");
+});
+
+/** A stand-in WakeLockSentinel: release() fires its release listeners. */
+class FakeSentinel {
+  constructor() {
+    this.released = false;
+    this.listeners = [];
+  }
+
+  addEventListener(type, listener) {
+    assert.equal(type, "release");
+    this.listeners.push(listener);
+  }
+
+  /** What the browser does when it drops the lock itself (the page hid). */
+  drop() {
+    this.released = true;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  async release() {
+    this.drop();
+  }
+}
+
+/** A refusal shaped like the browser's, a DOMException's name and all. */
+function refusal() {
+  return Object.assign(new Error("refused"), { name: "NotAllowedError" });
+}
+
+/**
+ * Run `body` with a fake navigator.wakeLock and document installed. The
+ * fake's `requests` holds a grant and a refuse for each request, so a test
+ * settles them when it wants; `sentinels` holds each lock granted.
+ */
+async function withWakeLock(body, { supported = true } = {}) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const fake = { requests: [], sentinels: [], listeners: new Map() };
+  const wakeLock = {
+    request: (type) => {
+      assert.equal(type, "screen");
+      return new Promise((resolve, reject) => {
+        const grant = () => {
+          const sentinel = new FakeSentinel();
+          fake.sentinels.push(sentinel);
+          resolve(sentinel);
+        };
+        fake.requests.push({ grant, refuse: () => reject(refusal()) });
+      });
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: supported ? { wakeLock } : {},
+  });
+  globalThis.document = {
+    visibilityState: "visible",
+    addEventListener: (type, listener) => fake.listeners.set(type, listener),
+  };
+  fake.show = (state) => {
+    globalThis.document.visibilityState = state;
+    fake.listeners.get("visibilitychange")();
+  };
+  try {
+    await body(fake);
+  } finally {
+    Object.defineProperty(globalThis, "navigator", saved);
+    delete globalThis.document;
+  }
+}
+
+/** Let every settled promise's callbacks run. */
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("with no Wake Lock in the browser, wanting it does nothing", async () => {
+  await withWakeLock(
+    async (fake) => {
+      const setAwake = keepAwake();
+      setAwake(true);
+      setAwake(false);
+      assert.equal(fake.listeners.size, 0);
+    },
+    { supported: false },
+  );
+});
+
+test("wanted, the lock is asked for once and held", async () => {
+  await withWakeLock(async (fake) => {
+    const setAwake = keepAwake();
+    assert.equal(fake.requests.length, 0);
+    setAwake(true);
+    setAwake(true); // still pending: no second request
+    fake.requests[0].grant();
+    await flush();
+    setAwake(true); // held: no second request
+    assert.equal(fake.requests.length, 1);
+  });
+});
+
+test("a release that fails is logged, never left unhandled", async (t) => {
+  await withWakeLock(async (fake) => {
+    const info = t.mock.method(console, "info", () => {});
+    const setAwake = keepAwake();
+    setAwake(true);
+    fake.requests[0].grant();
+    await flush();
+    fake.sentinels[0].release = async () => {
+      throw refusal();
+    };
+    setAwake(false);
+    await flush();
+    assert.equal(info.mock.callCount(), 1);
+    assert.match(info.mock.calls[0].arguments[0], /release/);
+  });
+});
+
+test("unwanted, the held lock is released, and asked for again later", async () => {
+  await withWakeLock(async (fake) => {
+    const setAwake = keepAwake();
+    setAwake(true);
+    fake.requests[0].grant();
+    await flush();
+    setAwake(false);
+    assert.equal(fake.sentinels[0].released, true);
+    setAwake(false); // nothing held: nothing to release
+    setAwake(true);
+    assert.equal(fake.requests.length, 2);
+  });
+});
+
+test("a lock granted after it stopped being wanted is released at once", async () => {
+  await withWakeLock(async (fake) => {
+    const setAwake = keepAwake();
+    setAwake(true);
+    setAwake(false);
+    fake.requests[0].grant();
+    await flush();
+    assert.equal(fake.sentinels[0].released, true);
+  });
+});
+
+test("hidden, nothing is asked until the page is visible and wants it", async () => {
+  await withWakeLock(async (fake) => {
+    const setAwake = keepAwake();
+    fake.show("hidden");
+    setAwake(true);
+    assert.equal(fake.requests.length, 0);
+    fake.show("visible");
+    assert.equal(fake.requests.length, 1);
+  });
+});
+
+test("visible again while unwanted, nothing is asked", async () => {
+  await withWakeLock(async (fake) => {
+    keepAwake();
+    fake.show("hidden");
+    fake.show("visible");
+    assert.equal(fake.requests.length, 0);
+  });
+});
+
+test("a lock the browser dropped on hiding is asked again on showing", async () => {
+  await withWakeLock(async (fake) => {
+    const setAwake = keepAwake();
+    setAwake(true);
+    fake.requests[0].grant();
+    await flush();
+    fake.sentinels[0].drop();
+    fake.show("visible");
+    assert.equal(fake.requests.length, 2);
+  });
+});
+
+test("a refused request is logged, and the next want asks again", async (t) => {
+  await withWakeLock(async (fake) => {
+    const info = t.mock.method(console, "info", () => {});
+    const setAwake = keepAwake();
+    setAwake(true);
+    fake.requests[0].refuse();
+    await flush();
+    assert.equal(info.mock.callCount(), 1);
+    assert.match(info.mock.calls[0].arguments[0], /NotAllowedError/);
+    setAwake(true);
+    assert.equal(fake.requests.length, 2);
+  });
 });

@@ -8,14 +8,18 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Final
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _store_fuzz_profile  # noqa: E402, F401 - loads the deterministic profile before any @given
 import _store_fixtures as fixtures  # noqa: E402 - the suite's bootstrap
 from _store_fixtures import NOW, PLAY_A, PLAY_B, PLAY_C  # noqa: E402
 import contract  # noqa: E402 - on sys.path once fixtures is imported
 import store_db  # noqa: E402 - on sys.path once fixtures is imported
 import store_ingest  # noqa: E402 - on sys.path once fixtures is imported
+import store_layout  # noqa: E402 - on sys.path once fixtures is imported
 from hypothesis import given, settings  # noqa: E402 - after the bootstrap
 from hypothesis import strategies as st  # noqa: E402 - after the bootstrap
 
@@ -327,6 +331,41 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(count(conn, "submissions"), 0)
 
 
+#: Bodies that are not standard UTF-8 JSON, one per way of failing to decode.
+NOT_JSON_BODIES: Final = {
+    "invalid UTF-8": b"\xff\xfe{}",
+    "bad JSON": b'{"listen_type": ',
+    "NaN": b'{"listen_type": NaN}',
+    "Infinity": b'{"listen_type": Infinity}',
+    "-Infinity": b'{"listen_type": -Infinity}',
+    # Balanced, so only the depth fails: past the json scanner's recursion limit.
+    "deep nesting": b"[" * 1_000_000 + b"]" * 1_000_000,
+}
+
+
+class SharedDecodeTests(unittest.TestCase):
+    """Ingest refuses exactly what the export layout's `decode` refuses, by calling it."""
+
+    def test_each_body_layout_refuses_ingest_refuses_as_not_json(self) -> None:
+        for name, body in NOT_JSON_BODIES.items():
+            with self.subTest(name):
+                self.assertIs(store_layout.decode(body), store_layout.NOT_JSON)
+                result = ingest(fixtures.temp_store(self), body)
+                expected = (contract.Finding("", store_ingest.NOT_JSON_MESSAGE),)
+                self.assertEqual(result.findings, expected)
+
+    def test_ingest_decodes_through_the_layout(self) -> None:
+        # A body any decoder would read, refused because the shared decoder says so.
+        body = fixtures.record(fixtures.listen(play_id=PLAY_A))
+        refuse = mock.patch.object(
+            store_layout, "decode", return_value=store_layout.NOT_JSON
+        )
+        with refuse:
+            result = ingest(fixtures.temp_store(self), body)
+        expected = (contract.Finding("", store_ingest.NOT_JSON_MESSAGE),)
+        self.assertEqual(result.findings, expected)
+
+
 class RangeGuardTests(unittest.TestCase):
     """The store's own 64-bit guard, fed what a contract-skipping client sends.
 
@@ -363,21 +402,21 @@ class RangeGuardTests(unittest.TestCase):
         self.assert_out_of_range(ms_listen(2**63), f"{GUARD_INFO}/duration_played_ms")
 
     def test_the_largest_scaled_value_passes(self) -> None:
-        heard = store_ingest.INT64_MAX // store_db.MS_PER_SECOND
+        heard = store_db.INT64_MAX // store_db.MS_PER_SECOND
         entry = fixtures.listen(play_id=PLAY_A, heard=heard)
         self.assertEqual(store_ingest.range_findings([entry]), [])
 
     def test_the_largest_64_bit_value_passes(self) -> None:
-        entry = ms_listen(store_ingest.INT64_MAX)
+        entry = ms_listen(store_db.INT64_MAX)
         self.assertEqual(store_ingest.range_findings([entry]), [])
 
     def test_the_smallest_64_bit_value_passes_and_one_below_it_does_not(self) -> None:
         # Only a client that skipped the contract sends a negative, so only the guard sees it.
         self.assertEqual(
-            store_ingest.range_findings([ms_listen(store_ingest.INT64_MIN)]), []
+            store_ingest.range_findings([ms_listen(store_db.INT64_MIN)]), []
         )
         self.assert_out_of_range(
-            ms_listen(store_ingest.INT64_MIN - 1), f"{GUARD_INFO}/duration_played_ms"
+            ms_listen(store_db.INT64_MIN - 1), f"{GUARD_INFO}/duration_played_ms"
         )
 
     def test_an_integral_float_within_64_bits_is_out_of_range(self) -> None:
@@ -386,7 +425,7 @@ class RangeGuardTests(unittest.TestCase):
         self.assert_out_of_range(entry, "listened_at")
 
     def test_one_second_past_the_largest_scaled_value_is_out_of_range(self) -> None:
-        heard = store_ingest.INT64_MAX // store_db.MS_PER_SECOND + 1
+        heard = store_db.INT64_MAX // store_db.MS_PER_SECOND + 1
         entry = fixtures.listen(play_id=PLAY_A, heard=heard)
         self.assert_out_of_range(entry, f"{GUARD_INFO}/duration_played")
 

@@ -27,6 +27,7 @@ import ln_paths
 import ln_read
 import ln_run
 import ln_status
+import ln_store_read
 from ln_host import Host
 from ln_names import artist_key
 from ln_types import ArtistSeed, Context, Overrides, Paths
@@ -196,7 +197,7 @@ def run_review(host: Host, args: argparse.Namespace) -> int:
     """
     paths = paths_of(host)
     overrides = ln_overrides.load(paths)
-    conn = ln_read.open_readonly(paths.cache_db)
+    conn = ln_store_read.open_readonly(paths.cache_db, timeout=ln_read.READ_TIMEOUT_S)
     lines: list[str] = []
     if conn is not None:
         try:

@@ -82,7 +82,7 @@ class OrderTest(LyricsCase):
         self.assertEqual(self.problems, [])
 
     def test_a_txt_bom_is_dropped(self) -> None:
-        self.put(".txt", "﻿" + TXT)
+        self.put(".txt", "\ufeff" + TXT)
         self.assertEqual(self.lyrics(EMPTY), UntimedLyrics(TXT))
 
     def test_blank_sidecars_are_skipped(self) -> None:

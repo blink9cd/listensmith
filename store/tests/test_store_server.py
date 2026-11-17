@@ -357,30 +357,6 @@ class RoutingTest(ServerCase):
         )
 
 
-class ErrorLineTest(unittest.TestCase):
-    """`error_line`: a client that went away is apart from a fault, as in the relay."""
-
-    def test_every_connection_error_reads_client_gone(self) -> None:
-        for error in (
-            ConnectionResetError(),
-            BrokenPipeError(),
-            ConnectionAbortedError(),
-            ConnectionError(),
-        ):
-            with self.subTest(error=type(error).__name__):
-                self.assertEqual(
-                    store_server.error_line(error),
-                    f"client gone {type(error).__name__}",
-                )
-
-    def test_any_other_exception_reads_error(self) -> None:
-        self.assertEqual(store_server.error_line(OSError()), "error OSError")
-        self.assertEqual(store_server.error_line(ValueError()), "error ValueError")
-
-    def test_no_exception_reads_error(self) -> None:
-        self.assertEqual(store_server.error_line(None), "error NoneType")
-
-
 class LimitsTest(unittest.TestCase):
     """The pinned limits."""
 

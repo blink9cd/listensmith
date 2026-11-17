@@ -1,4 +1,4 @@
-"""`store_libs`: each shared library at the root and the contract, or an ImportError."""
+"""`store_libs`: the one library lookup and the contract, or an ImportError naming them."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -32,27 +33,34 @@ class LibsTests(unittest.TestCase):
     def test_every_library_is_on_the_path(self) -> None:
         for name in store_libs.LIBRARIES:
             with self.subTest(library=name):
-                folder = store_libs.nearest_library(name, Path(store_libs.__file__))
+                folder = store_libs.root_library(name, Path(store_libs.__file__))
                 self.assertIn(str(folder), sys.path)
 
     def test_only_the_folder_at_the_root_is_taken(self) -> None:
         planted = self.root / "widget"
         planted.mkdir()
         (planted / "widget.py").touch()
-        self.assertIsNone(store_libs.nearest_library("widget", self.start))
+        with self.assertRaises(ImportError):
+            store_libs.root_library("widget", self.start)
         beside = self.root / "project" / "widget"
         beside.mkdir()
         (beside / "widget.py").touch()
-        self.assertEqual(store_libs.nearest_library("widget", self.start), beside)
+        self.assertEqual(store_libs.root_library("widget", self.start), beside)
 
-    def test_a_missing_library_raises_import_error(self) -> None:
+    def test_a_missing_library_names_where_it_was_looked_for(self) -> None:
         with self.assertRaises(ImportError) as caught:
-            store_libs.library_folders(["absent_widget"], self.start)
-        self.assertEqual(
+            store_libs.root_library("absent_widget", self.start)
+        self.assertIn(
+            "listensmith: shared library absent_widget not found at",
             str(caught.exception),
-            "listensmith store: shared library absent_widget not found above "
-            f"{self.start}",
         )
+
+    def test_library_folders_take_each_folder_from_root_library(self) -> None:
+        with mock.patch.object(
+            store_libs, "root_library", side_effect=lambda name, _: Path("seen") / name
+        ):
+            found = store_libs.library_folders(["one", "two"], self.start)
+        self.assertEqual(found, [Path("seen") / "one", Path("seen") / "two"])
 
     def test_the_contract_folder_is_two_levels_up(self) -> None:
         contract = self.root / "project" / "contract"

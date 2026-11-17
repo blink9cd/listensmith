@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _store_fuzz_profile  # noqa: E402, F401 - loads the deterministic profile before any @given
 import _store_fixtures as fixtures  # noqa: E402 - the suite's bootstrap
 from _store_fixtures import NOW, PLAY_A, PLAY_B  # noqa: E402
 import store_correct  # noqa: E402 - on sys.path once fixtures is imported

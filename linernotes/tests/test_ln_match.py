@@ -164,6 +164,14 @@ class DecideTest(unittest.TestCase):
         cand = Candidate(MBID_1, "Paper and Lanterns", "")
         self.assertTrue(ln_match._names_seed(seed, cand))  # noqa: SLF001 - the rule itself
 
+    def test_two_emoji_only_names_do_not_meet(self) -> None:
+        # Both keyed as the variation selector alone before keys deleted it.
+        seed = ArtistSeed("\u2764\ufe0f", ALBUMS)
+        star = Candidate(MBID_1, "\u2b50\ufe0f", "")
+        heart = Candidate(MBID_1, "\u2764", "")
+        self.assertFalse(ln_match._names_seed(seed, star))  # noqa: SLF001 - the rule itself
+        self.assertTrue(ln_match._names_seed(seed, heart))  # noqa: SLF001 - as above
+
     def test_a_huge_candidate_name_is_judged_in_time(self) -> None:
         cand = Candidate(MBID_1, "(" * _HUGE_NAME, "", ("[" * _HUGE_NAME,))
         started = time.perf_counter()

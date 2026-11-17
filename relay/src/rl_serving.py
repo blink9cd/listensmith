@@ -1,17 +1,17 @@
-"""What runs beside the relay's server: its log line writer, the tick thread, the stop signal.
+"""What runs beside the relay's server: its problem logger, the tick thread, the binding.
 
-`write_line` puts one whole line on the log stream under one process-wide lock, so a
-request thread, the tick thread and the fetch worker never interleave. `problem_logger`
-is the `on_problem` the `serve` command hands the track table and the fetch worker: each
-problem is logged as `problem <class>`, never with a path or a name.
+Every log line is written by the store's `store_serving.write_line`, under one
+process-wide lock, so a request thread, the tick thread, and the fetch worker never
+interleave. `problem_logger` is the `on_problem` the `serve` command hands the track table
+and the fetch worker: each problem is logged as `problem <class>`, never with a path or a
+name.
 `BoundedServer` caps how many connections are handled at once and how many one peer
 holds, keeps `LOOPBACK_SLOTS` of them for this Mac, takes its address family from its bind
-address, and binds without `HTTPServer`'s name lookup. `DeadlineHandler` gives a request
-line and its headers one deadline in all, so a client dripping bytes cannot hold a slot.
+address, and binds without `HTTPServer`'s name lookup. The header deadline a request
+handler needs is the store's `store_deadline.DeadlineHandler`, which `rl_server` subclasses.
 `open_server` turns the every-interface bind into one dual-stack IPv6 socket that also
 takes IPv4 peers, falling back to IPv4 alone on a host without IPv6. `start_ticks`
-runs the relay's once-a-second `tick`, and `stop_on_signal` turns SIGTERM or SIGINT into a
-clean shutdown.
+runs the relay's once-a-second `tick`.
 
 Entry point assumptions: imported only; no side effects until a function is called.
 """
@@ -19,21 +19,17 @@ Entry point assumptions: imported only; no side effects until a function is call
 from __future__ import annotations
 
 import errno
-import io
 import socket
 import socketserver
 import threading
-import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from socketserver import BaseServer
-from types import FrameType
 from typing import Any, Final, Protocol, TextIO, TypeVar
 
+import rl_libs  # noqa: F401 - puts the store on sys.path
 import rl_net
+import store_serving
 
-#: One lock for every log line, whichever thread or module writes it.
-_LOG_LOCK: Final = threading.Lock()
 #: The bind that means every interface: IPv4's, and the one `open_server` makes dual-stack.
 EVERY_INTERFACE: Final = ""
 #: IPv6's every-interface address; with IPV6_V6ONLY off it takes IPv4 peers too, as
@@ -47,10 +43,6 @@ MAX_PER_PEER: Final = 8
 #: How many of a server's connections only a loopback peer may take, so a flood from the
 #: home network cannot block the scrobbler's write; read when a server is built.
 LOOPBACK_SLOTS: Final = 4
-#: The most seconds a request line and its headers may take in all. Each read alone
-#: waits at most the handler's timeout, so without this one byte per timeout would hold
-#: a slot for good; read as each request starts, so a test can change it.
-HEADER_DEADLINE_S: Final = 10.0
 
 _Server = TypeVar("_Server")
 
@@ -163,72 +155,6 @@ class BoundedServer(ThreadingHTTPServer):
             self.give(str(client_address[0]))
 
 
-class DeadlineReader(io.RawIOBase):
-    """A connection's reads, each bounded by its timeout and, while set, by a deadline.
-
-    `BufferedReader` makes several reads for one line, and each would wait the full
-    timeout anew; with `deadline` set (a `time.monotonic` value) each waits only what is
-    left of it, and one past it raises `TimeoutError` unread, which the base handler
-    answers by closing the connection.
-    """
-
-    def __init__(self, connection: socket.socket, timeout: float | None) -> None:
-        """Read from `connection`, each read waiting at most `timeout` seconds."""
-        super().__init__()
-        self._connection = connection
-        self._timeout = timeout
-        self.deadline: float | None = None
-
-    def readable(self) -> bool:
-        """Always: this is the reading half of a connection."""
-        return True
-
-    def readinto(self, buffer: Any) -> int:
-        """Fill `buffer` from one receive, waiting no longer than the deadline allows."""
-        wait = self._timeout
-        if self.deadline is not None:
-            left = self.deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError("the request's headers took too long")
-            wait = left if wait is None else min(wait, left)
-        self._connection.settimeout(wait)
-        return self._connection.recv_into(buffer)
-
-    def lift(self) -> None:
-        """Drop the deadline, and give the connection back its full timeout for writes."""
-        self.deadline = None
-        self._connection.settimeout(self._timeout)
-
-
-class DeadlineHandler(BaseHTTPRequestHandler):
-    """A request handler whose request line and headers share `HEADER_DEADLINE_S`.
-
-    The deadline starts as each request on the connection does, so on a kept connection
-    it also bounds the wait for the next request, and lifts once the headers are parsed,
-    so a body read or a long stream keeps the full per-read timeout.
-    """
-
-    def setup(self) -> None:
-        """The base setup, with `rfile` read through a `DeadlineReader`."""
-        super().setup()
-        # The base made its own file over the socket; closing it drops its hold on the
-        # socket, which would otherwise keep the connection open past its close.
-        self.rfile.close()
-        self.reader = DeadlineReader(self.connection, self.timeout)
-        self.rfile = io.BufferedReader(self.reader)
-
-    def handle_one_request(self) -> None:
-        """Start the header deadline, then handle one request as the base class does."""
-        self.reader.deadline = time.monotonic() + HEADER_DEADLINE_S
-        super().handle_one_request()
-
-    def parse_request(self) -> bool:
-        """The base class's parse, then the deadline lifted: the headers are in."""
-        parsed = super().parse_request()
-        self.reader.lift()
-        return parsed
-
-
 def open_server(
     build: Callable[[str], _Server], bind: str, log: TextIO, *, has_ipv6: bool
 ) -> _Server:
@@ -241,40 +167,20 @@ def open_server(
     if bind != EVERY_INTERFACE:
         return build(bind)
     if not has_ipv6:
-        write_line(log, "bind ipv4 only: no IPv6")
+        store_serving.write_line(log, "bind ipv4 only: no IPv6")
         return build(EVERY_INTERFACE)
     try:
         return build(DUAL_STACK_BIND)
     except OSError as error:
         if error.errno not in NO_IPV6_ERRNOS:
             raise
-        write_line(log, f"bind ipv4 only: {type(error).__name__}")
+        store_serving.write_line(log, f"bind ipv4 only: {type(error).__name__}")
     return build(EVERY_INTERFACE)
-
-
-def write_line(log: TextIO, line: str) -> None:
-    """One whole line on `log`, whichever thread writes it."""
-    with _LOG_LOCK:
-        log.write(line + "\n")
-        log.flush()
-
-
-def error_line(error: BaseException | None) -> str:
-    """The log line for an exception a request met: its type name only.
-
-    Its message may carry content, so it is never written. A client that went away (a
-    reset, a broken pipe, an abort) is an expected event, not a fault, so it reads
-    `client gone <type>`, apart from every other `error <type>`. The store's
-    `store_server.error_line` is a copy of this one: change both together;
-    `test_rl_serving.ErrorLineTest` holds the two equal.
-    """
-    kind = "client gone" if isinstance(error, ConnectionError) else "error"
-    return f"{kind} {type(error).__name__}"
 
 
 def problem_logger(log: TextIO) -> Callable[[str], None]:
     """An `on_problem` for `Tracks` and `FetchWorker` that logs each class on `log`."""
-    return lambda name: write_line(log, f"problem {name}")
+    return lambda name: store_serving.write_line(log, f"problem {name}")
 
 
 def start_ticks(
@@ -289,21 +195,8 @@ def start_ticks(
             except Exception as error:  # noqa: BLE001 - one bad tick must not end the ticks
                 # An escape would end the thread, and every page would freeze on its last
                 # view; the class is logged as every other failure is.
-                write_line(log, f"error {type(error).__name__}")
+                store_serving.write_line(log, f"error {type(error).__name__}")
 
     thread = threading.Thread(target=run, name="listensmith-relay-tick", daemon=True)
     thread.start()
     return thread
-
-
-def stop_on_signal(server: BaseServer) -> Callable[[int, FrameType | None], None]:
-    """A signal handler that shuts `server` down from a helper thread.
-
-    `shutdown` waits for `serve_forever` to return, and the handler runs on the thread
-    serving, so calling it there would wait forever.
-    """
-
-    def handler(_signum: int, _frame: FrameType | None) -> None:
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    return handler

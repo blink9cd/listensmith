@@ -1,8 +1,9 @@
 # The live page
 
-The page the listensmith relay serves to a landscape tablet: the album art on the left at
-full height, the song's lyrics on the right with the current line centered and
-highlighted, word by word where the lyrics are stamped. It is static HTML, one
+The page the listensmith relay serves to a landscape tablet: the album art on the left
+with the track's caption under it, the song's lyrics on the right with the current line
+held a third of the way down and highlighted, word by word where the lyrics are stamped.
+It is static HTML, one
 stylesheet, and plain ES modules annotated with JSDoc (a `tsconfig.json` for `checkJs`
 ships, unrun): no framework, no build step, and no runtime npm dependency. The npm
 packages in `package.json` are dev-only, for the linters and the tests. The relay
@@ -26,23 +27,31 @@ The relay answers exactly these files, under `/live/<file>`, and `index.html` at
 `index.html` names its stylesheet and entry module by absolute `/live/` paths, so the page
 loads the same from either address.
 
-| File               | Role                                                                |
-| ------------------ | ------------------------------------------------------------------- |
-| `index.html`       | the shell: the file note and the `<main class="layout-split">` root |
-| `live.css`         | the one layout, every size a `clamp()` of the viewport              |
-| `page/position.js` | `livePosition`: the position now, from the event and its arrival    |
-| `page/lyrics.js`   | `currentLine`: the current line and word for a position             |
-| `page/steps.js`    | `fallbackStep`: which step a view draws                             |
-| `page/scroll.js`   | `untimedFraction`: how far untimed lyrics have scrolled             |
-| `page/render.js`   | `draw`: DOM work only, no timers and no fetches                     |
-| `page/stream.js`   | the event stream, the once-per-key fetches, the Wake Lock           |
-| `page/main.js`     | the wiring and the animation-frame loop                             |
+| File                    | Role                                                                     |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `index.html`            | the shell: the file note and the `<main class="layout-split">` root      |
+| `live.css`              | the one layout, every size a `clamp()` of the viewport                   |
+| `page/position.js`      | `livePosition`: the position now, from the event and its arrival         |
+| `page/lyrics.js`        | `currentLine` and `endMarkMs`: the current line and word, the end mark   |
+| `page/steps.js`         | `fallbackStep`: which step a view draws                                  |
+| `page/scroll.js`        | `untimedFraction`: how far untimed lyrics have scrolled                  |
+| `page/clock.js`         | `timeHeader`: the time header's text and its bar's share                 |
+| `page/idle_grace.js`    | `receiveView`: the view shown, holding a track through a brief idle      |
+| `page/manual_scroll.js` | the drag and wheel state machine and its snap-back                       |
+| `page/awake.js`         | `wakeMode` and `wantsWakeLock`: when the page holds the Wake Lock        |
+| `page/panes.js`         | the art, caption, and artist panes, built once each                      |
+| `page/lyrics_pane.js`   | the lyrics pane, updated each frame for as little as possible            |
+| `page/render.js`        | `draw`: DOM work only, rebuilding a pane only when its own inputs change |
+| `page/stream.js`        | the event stream, the once-per-key fetches, the Wake Lock                |
+| `page/frame_loop.js`    | `frameLoop`: redraw each frame while playing, armed before each draw     |
+| `page/main.js`          | the wiring, the grace timer, and the browser's clock and frames          |
 
 The relay's policy, `rl_resources.CSP`, is `default-src 'self'; img-src 'self';
 connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, so
-nothing is inline: no script body, no `<style>`, no `style` attribute. `render.js` moves
-the lyrics through two CSS custom properties set with the CSSOM (`style.setProperty`),
-which that policy allows, since it governs markup, not script-set properties.
+nothing is inline: no script body, no `<style>`, no `style` attribute. The page moves
+the lyrics and the time bar through two CSS custom properties set with the CSSOM
+(`style.setProperty`), which that policy allows, since it governs markup, not script-set
+properties.
 
 Opened from a file, the module never loads (its `/live/` path resolves nowhere on disk), so
 the page shows only its one static line, "This page only works when served by listensmith
@@ -59,6 +68,19 @@ at the event's `rate`, only while `state` is `playing`; it never compares its cl
 Mac's. The relay sends the current view on every connect, and an event whose data is not
 JSON is skipped with a console warning.
 
+The track's fields, all from `Track` in `steps.js`: `artist` and `title` always;
+`album`, `duration_seconds`, and `media_type` when known; and `year` (an integer) and
+`favorited` (a boolean) when known, absent otherwise. The caption reads these.
+
+#### The idle grace
+
+Music often reports `stopped` for a moment between tracks, so the relay sends
+`{"state": "idle"}` there. Drawn at once, that would blank the page between every two
+songs. Instead, an idle view arriving while a track is shown holds that track still, as
+if paused where it had reached, for `IDLE_GRACE_MS` (5 seconds, in `idle_grace.js`). A
+track arriving within the window replaces it directly; when the window runs out, the page
+goes idle. A second idle view during the window does not extend it.
+
 A dropped stream is `EventSource`'s own retry. A refused one (a 503 or a 403) the browser
 closes for good, so when the stream reaches `CLOSED` the page opens a new one itself, after
 5, 10, 30, and then every 60 seconds (`RECONNECT_SCHEDULE_MS` in `stream.js`). A successful
@@ -66,12 +88,12 @@ open starts that schedule again from 5 seconds.
 
 ### The records, fetched once per key
 
-| Route                 | Fetched when                                       | Shape                                                 |
-| --------------------- | -------------------------------------------------- | ----------------------------------------------------- |
-| `/lyrics/<key>`       | the view's `lyrics` is not `none`                  | the lyrics JSON (`LyricsDoc` in `lyrics.js`)          |
-| `/artist/<key>`       | the view's `artist_panel` is true                  | the artist record below (`ArtistInfo` in `render.js`) |
-| `/art/<key>`          | the view's `art` is true, as an `<img>`            | JPEG or PNG                                           |
-| `/artist-photo/<key>` | the artist record's `photo` is true, as an `<img>` | JPEG or PNG                                           |
+| Route                 | Fetched when                                       | Shape                                                |
+| --------------------- | -------------------------------------------------- | ---------------------------------------------------- |
+| `/lyrics/<key>`       | the view's `lyrics` is not `none`                  | the lyrics JSON (`LyricsDoc` in `lyrics.js`)         |
+| `/artist/<key>`       | the view's `artist_panel` is true                  | the artist record below (`ArtistInfo` in `panes.js`) |
+| `/art/<key>`          | the view's `art` is true, as an `<img>`            | JPEG or PNG                                          |
+| `/artist-photo/<key>` | the artist record's `photo` is true, as an `<img>` | JPEG or PNG                                          |
 
 A fetched record is kept, since a key names one track, until newer ones push it out: the
 cache holds twice the relay's table in paths, the two routes of each key the relay's
@@ -124,13 +146,13 @@ Both links open in a new tab, so the page keeps playing.
 `fallbackStep` picks the first that applies, and the root element carries it as
 `step-<name>`, beside `state-<state>` and the layout class:
 
-| Step      | When                                           | Drawn                                                                                                          |
-| --------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `timed`   | `lyrics` is `timed`                            | art left; the lines right, the current one centered and highlighted, its current word emphasized where stamped |
-| `untimed` | `lyrics` is `untimed`                          | art left; the text right, scrolled by `position / duration` of its height                                      |
-| `artist`  | `artist_panel` is true                         | art left; the photo, summary, credit line, and Read more link right                                            |
-| `art`     | otherwise, or an artist record not yet fetched | the art centered large                                                                                         |
-| `idle`    | `state` is `idle`, or no track                 | a plain dark screen                                                                                            |
+| Step      | When                                           | Drawn                                                                                                           |
+| --------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `timed`   | `lyrics` is `timed`                            | art and caption left; the time header, then the lines right, the current one at the anchor, its word emphasized |
+| `untimed` | `lyrics` is `untimed`                          | art and caption left; the time header, then the text right, climbing `position / duration` of its height        |
+| `artist`  | `artist_panel` is true                         | art and caption left; the photo, summary, credit line, and Read more link right                                 |
+| `art`     | otherwise, or an artist record not yet fetched | the art centered large, the caption under it                                                                    |
+| `idle`    | `state` is `idle`, or no track                 | a plain dark screen                                                                                             |
 
 A view in state `stale` dims the page and freezes the lyrics where they were, because the
 animation-frame loop runs only while `playing`. Missing art, in any step, is a plain dark
@@ -138,14 +160,71 @@ square tile with no text and no glyph. The layout is a class on the
 root (`layout-split`), so the second layout (full-screen art behind the lyrics) is a
 stylesheet and a toggle later.
 
+### The caption
+
+Under the art in every step but idle: the title, large, followed by a heart in the accent
+color only when `favorited` is `true` (announced as "Favorited"); the artist on the next
+line; and `album · year`, dimmed, on the line after: both when both are known, either
+alone when only one is, and no line at all when neither is. The art shrinks to leave the
+caption its room, so the caption never covers it.
+
+### The lyrics pane
+
+- **The anchor.** The current timed line's center sits at `LYRIC_ANCHOR`, a third of the
+  pane's height, for the whole song. Before the first line starts, line 0 already waits at
+  the anchor, unmarked, so nothing jumps when it lights. Untimed text starts with its top
+  at the anchor and climbs its own height over the song.
+- **The time header.** In the band above the anchor, for timed and untimed lyrics alike:
+  elapsed and total as `m:ss / m:ss` (`h:mm:ss` from one hour), dimmed and small, with a
+  hairline bar under it that fills over the song. It is written once a second, and the
+  bar's one-second linear transition turns that into a steady glide. With no known
+  duration it shows the elapsed time alone, and no bar.
+- **The end mark.** Timed lyrics close with a centered note, dim. It starts the median gap
+  between the song's consecutive line starts after its last line (`END_MARK_FALLBACK_MS`,
+  4 seconds, when it has fewer than two lines), and from then it is the current item: it
+  takes the accent color and moves to the anchor like any line.
+- **Scrolling by hand.** A drag (mouse, touch, or pen alike) or a mouse wheel on the
+  lyrics moves them by hand. While moved, the automatic scroll is frozen where it was when
+  the input began; the text follows the pointer with no transition, and cannot be dragged
+  wholly out of the pane. `SNAP_BACK_MS` (4 seconds) after the last input, each new input
+  restarting the wait, the text glides back to the current line. A drag begins only once
+  the pointer has moved a few pixels (`DRAG_SLOP_PX`), so a tap freezes nothing; only the
+  first pointer's primary button drags, and a trackpad pinch is left to the browser.
+
+### What a frame costs
+
+While playing, `main.js` redraws on every animation frame, so a frame does as little as it
+can. A pane is rebuilt only when its own inputs change: the art for a new key or art flag
+(so the image never blinks when the lyrics arrive a moment after a new track), the caption
+when its text changes, and the right-hand pane when its step, the fetched lyrics' kind, or
+the duration does (the artist record counts only for the artist step, so a late one never
+rebuilds a lyrics pane mid-song). A class changes only when it differs. The current line
+and word marks move only when the line or word changes, and the layout is measured only
+when the line changes or after the pane resizes. The time header is written once a second,
+and the shift only when it moves by a whole pixel. The loop arms the next frame before
+each draw, so a draw that throws on a malformed record stops nothing: the next frame tries
+again.
+
 ## Staying awake
 
-The page asks for a screen Wake Lock where the browser offers one, and asks again whenever
-it becomes visible. A browser offers it only on a secure origin, which the Mac's own
+The page holds a screen Wake Lock where the browser offers one, in one of two modes:
+
+| Mode    | Address                       | Holds the lock                                      |
+| ------- | ----------------------------- | --------------------------------------------------- |
+| default | the page's plain address      | only while the page shows a track playing or paused |
+| always  | the address + `?awake=always` | always, idle and stale included                     |
+
+By default an idle or stale page lets the screen sleep, which suits a screen that is also
+used for other things. `?awake=always` is for a dedicated display, such as a Raspberry Pi
+driving a screen that should show the page and nothing else. The browser drops the lock
+whenever the page is hidden, so the page asks again on becoming visible, but only while
+its mode wants the lock.
+
+A browser offers the lock only on a secure origin, which the Mac's own
 `http://127.0.0.1:<port>/` should count as (browsers treat loopback as potentially
 trustworthy; not yet checked in Safari) and the tablet's plain-HTTP `.local` address does
-not. So on the Mac the page is expected to keep the screen on by itself, and on the tablet
-the tablet's own settings do.
+not. So on the Mac the page is expected to hold the lock by itself, as its mode says, and
+the tablet gets no lock in either mode: its own settings keep it awake.
 
 ### Setting up the tablet
 

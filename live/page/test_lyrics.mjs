@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { timedLyrics } from "./live_test_helpers.mjs";
-import { currentLine } from "./lyrics.js";
+import { END_MARK_FALLBACK_MS, currentLine, endMarkMs } from "./lyrics.js";
 
 const { lines } = timedLyrics();
 
@@ -38,4 +38,21 @@ test("a line with no word list at all highlights whole", () => {
 test("a line whose first word starts after the line is wordless until it", () => {
   const late = [{ ms: 1000, text: "a b", words: [{ ms: 1500, text: "a" }] }];
   assert.deepEqual(currentLine(late, 1200), { line: 0, word: -1 });
+});
+
+test("the end mark follows the last line by the median gap", () => {
+  // Gaps of 18, 30, and 30 seconds: the median is 30.
+  assert.equal(endMarkMs(lines), 90000 + 30000);
+});
+
+test("an even count of gaps takes the middle two's mean", () => {
+  const even = [0, 1000, 4000, 9000, 10000].map((ms) => ({ ms, text: "x" }));
+  // Gaps 1000, 3000, 5000, 1000: sorted, the middle two are 1000 and 3000.
+  assert.equal(endMarkMs(even), 10000 + 2000);
+});
+
+test("fewer than two lines fall back to END_MARK_FALLBACK_MS", () => {
+  assert.equal(END_MARK_FALLBACK_MS, 4000);
+  assert.equal(endMarkMs([{ ms: 5000, text: "x" }]), 9000);
+  assert.equal(endMarkMs([]), 4000);
 });

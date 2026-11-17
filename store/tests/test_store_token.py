@@ -10,11 +10,15 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _store_fuzz_profile  # noqa: E402, F401 - loads the deterministic profile before any @given
 import _store_fixtures as fixtures  # noqa: E402, F401 - the suite's bootstrap
 import store_token  # noqa: E402 - on sys.path once fixtures is imported
 from hypothesis import given  # noqa: E402 - after the bootstrap
@@ -27,6 +31,10 @@ if sys.platform == "win32":
 #: An invented token of the right shape, written by the tests that plant a file.
 FAKE_TOKEN = "0123456789abcdef" * 4
 UID = os.getuid()
+#: Rounds of the two-caller race: one round can pass by luck, a run of them cannot.
+RACE_ROUNDS = 20
+#: How long a racing caller waits for its partner: bounds a hang, never a healthy round.
+RACE_TIMEOUT_SECONDS = 10.0
 
 
 def temp_home(test: unittest.TestCase) -> Path:
@@ -42,6 +50,19 @@ def plant(path: Path, data: bytes, mode: int = 0o600) -> Path:
     path.write_bytes(data)
     path.chmod(mode)
     return path
+
+
+def race_ensure_token(path: Path) -> list[tuple[str, bool]]:
+    """Two `ensure_token` calls on `path`, released together; each one's result."""
+    barrier = threading.Barrier(2)
+
+    def first_run() -> tuple[str, bool]:
+        barrier.wait(timeout=RACE_TIMEOUT_SECONDS)
+        return store_token.ensure_token(path, uid=UID)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(first_run) for _ in range(2)]
+    return [future.result(timeout=0) for future in futures]
 
 
 class TokenPathTest(unittest.TestCase):
@@ -90,18 +111,31 @@ class EnsureTokenTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((home / "own").stat().st_mode), 0o700)
 
     def test_a_file_made_while_writing_wins(self) -> None:
-        # Another process creating the file between the check and the rename: its token
+        # Another process creating the file between the check and the link: its token
         # is kept, and this call reports it did not create one.
         path = temp_home(self) / "token"
-        original = store_token.replace_bytes
+        original = store_token.create_bytes
 
-        def racing(target: Path, data: bytes, **kwargs: object) -> bool:
+        def racing(target: Path, data: bytes, **kwargs: int) -> None:
             plant(target, FAKE_TOKEN.encode() + b"\n")
-            return original(target, data, **kwargs)  # type: ignore[arg-type]
+            original(target, data, **kwargs)
 
-        store_token.replace_bytes = racing  # type: ignore[assignment]
-        self.addCleanup(setattr, store_token, "replace_bytes", original)
-        self.assertEqual(store_token.ensure_token(path, uid=UID), (FAKE_TOKEN, False))
+        with mock.patch.object(store_token, "create_bytes", racing):
+            self.assertEqual(
+                store_token.ensure_token(path, uid=UID), (FAKE_TOKEN, False)
+            )
+        self.assertEqual(path.read_bytes(), FAKE_TOKEN.encode() + b"\n")
+
+    def test_two_first_runs_at_once_keep_one_token(self) -> None:
+        # Both callers start with no file; the one whose link lands second reads the
+        # winner's token, so neither keeps a token the file no longer holds.
+        for round_number in range(RACE_ROUNDS):
+            with self.subTest(round=round_number):
+                path = store_token.token_path(temp_home(self))
+                results = race_ensure_token(path)
+                self.assertEqual(len({token for token, _ in results}), 1)
+                self.assertEqual(sorted(made for _, made in results), [False, True])
+                self.assertEqual(store_token.read_token(path, uid=UID), results[0][0])
 
     def test_a_dangling_symlink_is_refused_not_replaced(self) -> None:
         home = temp_home(self)

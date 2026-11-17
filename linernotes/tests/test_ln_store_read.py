@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import unittest
+from unittest import mock
 
 import _ln_fixtures
 import ln_names
@@ -199,12 +199,6 @@ class ReadNewTest(StoreCase):
         )
         self.assertEqual(len(rows.covers), 2)
 
-    def test_the_connection_is_read_only(self) -> None:
-        conn = ln_store_read.open_readonly(self.path)
-        self.addCleanup(conn.close)
-        with self.assertRaises(sqlite3.OperationalError):
-            conn.execute("DELETE FROM listens")
-
     def test_a_batch_is_capped(self) -> None:
         listens = [
             listen(
@@ -223,6 +217,24 @@ class ReadNewTest(StoreCase):
         self.assertEqual(rows.count, 2)
         rest = ln_store_read.read_new(self.path, rows.last_id)
         self.assertEqual(rest.count, 1)
+
+
+class OpenReadonlyTest(StoreCase):
+    """The store's one read-only opener, which every linernotes read shares."""
+
+    def test_the_opener_is_the_store_s_not_a_copy(self) -> None:
+        self.assertIs(ln_store_read.open_readonly, store_db.open_readonly)
+
+    def test_the_store_reads_wait_their_own_timeout_unless_given_one(self) -> None:
+        self.assertEqual(ln_store_read.STORE_TIMEOUT_S, 5.0)
+        real = ln_store_read.open_readonly
+        with mock.patch.object(ln_store_read, "open_readonly", side_effect=real) as one:
+            ln_store_read.read_new(self.path, 0)
+            ln_store_read.read_new(self.path, 0, timeout=0.5)
+            ln_store_read.albums_for(self.path, {"x"})
+            ln_store_read.albums_for(self.path, {"x"}, timeout=0.5)
+        waits = [call.kwargs["timeout"] for call in one.call_args_list]
+        self.assertEqual(waits, [ln_store_read.STORE_TIMEOUT_S, 0.5] * 2)
 
 
 class MalformedStoredBodyTest(StoreCase):

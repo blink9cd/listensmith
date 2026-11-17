@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
+import _relay_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _rl_fixtures
 import rl_record
 from hypothesis import given, settings
@@ -88,6 +89,46 @@ class ParseBodyTest(unittest.TestCase):
         assert record is not None
         self.assertIsNone(record.duration_s)
         self.assertEqual(record.media_type, "music")
+
+    def test_the_year_and_favorited_flag_are_read(self) -> None:
+        document = sample("playing-now-local-file")
+        info = info_of(document)
+        info["ls_year"] = 2021
+        info["ls_music_favorited"] = True
+        record, findings = rl_record.parse_body(body(document))
+        self.assertEqual(findings, [])
+        assert record is not None
+        self.assertEqual((record.year, record.favorited), (2021, True))
+
+    def test_a_year_sent_as_a_whole_float_is_read_as_an_int(self) -> None:
+        # JSON Schema's "integer" accepts 2021.0, which json.loads reads as a float.
+        document = sample("playing-now-local-file")
+        info_of(document)["ls_year"] = 2021.0
+        record, findings = rl_record.parse_body(body(document))
+        self.assertEqual(findings, [])
+        assert record is not None
+        self.assertIs(type(record.year), int)
+        self.assertEqual(record.year, 2021)
+
+    def test_a_false_favorited_flag_is_kept_as_false(self) -> None:
+        document = sample("playing-now-local-file")
+        info_of(document)["ls_music_favorited"] = False
+        record, findings = rl_record.parse_body(body(document))
+        self.assertEqual(findings, [])
+        assert record is not None
+        self.assertIs(record.favorited, False)
+        self.assertIsNone(record.year)
+
+    def test_no_year_and_no_favorited_flag_read_as_none(self) -> None:
+        document = sample("playing-now-local-file")
+        info = info_of(document)
+        self.assertNotIn("ls_year", info)
+        self.assertNotIn("ls_music_favorited", info)
+        record, findings = rl_record.parse_body(body(document))
+        self.assertEqual(findings, [])
+        assert record is not None
+        self.assertIsNone(record.year)
+        self.assertIsNone(record.favorited)
 
     def test_a_single_is_refused(self) -> None:
         raw = (CONTRACT_SAMPLES / "valid" / "single-local-file.json").read_bytes()

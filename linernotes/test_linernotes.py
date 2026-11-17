@@ -12,6 +12,7 @@ Entry point assumptions: run bare, from any folder.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import sys
@@ -27,33 +28,35 @@ import linernotes  # noqa: E402 - the subject
 #: The number of test methods each grouped file under tests/ must yield. Restated rather
 #: than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_ln_agents.py": 15,
-    "test_ln_artist.py": 26,
-    "test_ln_cache.py": 27,
-    "test_ln_cache_upgrade.py": 14,
-    "test_ln_cli.py": 23,
+    "test_ln_agents.py": 11,
+    "test_ln_artist.py": 27,
+    "test_ln_cache.py": 28,
+    "test_ln_cache_upgrade.py": 27,
+    "test_ln_cli.py": 25,
     "test_ln_cli_admin.py": 7,
     "test_ln_cli_owner.py": 30,
-    "test_ln_cover.py": 25,
-    "test_ln_host.py": 4,
-    "test_ln_http.py": 27,
+    "test_ln_cover.py": 29,
+    "test_ln_host.py": 3,
+    "test_ln_http.py": 33,
     "test_ln_libs.py": 8,
     "test_ln_live.py": 3,
-    "test_ln_match.py": 13,
+    "test_ln_match.py": 14,
     "test_ln_musicbrainz.py": 24,
-    "test_ln_names.py": 33,
-    "test_ln_overrides.py": 49,
+    "test_ln_names.py": 59,
+    "test_ln_overrides.py": 50,
     "test_ln_overrides_limits.py": 4,
-    "test_ln_paths.py": 9,
-    "test_ln_read.py": 25,
+    "test_ln_pace.py": 20,
+    "test_ln_paths.py": 11,
+    "test_ln_read.py": 28,
     "test_ln_run.py": 28,
-    "test_ln_run_guard.py": 11,
+    "test_ln_run_guard.py": 12,
     "test_ln_run_retry.py": 5,
-    "test_ln_status.py": 33,
-    "test_ln_store_read.py": 21,
-    "test_ln_tags.py": 26,
-    "test_ln_terminal.py": 9,
-    "test_ln_wiki.py": 46,
+    "test_ln_status.py": 34,
+    "test_ln_status_frame.py": 8,
+    "test_ln_store_read.py": 22,
+    "test_ln_tags.py": 27,
+    "test_ln_terminal.py": 13,
+    "test_ln_wiki.py": 49,
 }
 
 
@@ -103,6 +106,33 @@ class GroupedSuiteDiscoveryTest(unittest.TestCase):
         for filename, floor in _MIN_GROUPED_TESTS_BY_FILE.items():
             with self.subTest(suite=filename):
                 self.assertGreaterEqual(found_by_file[filename], floor)
+
+
+def _imported_modules(tree: ast.Module) -> list[str]:
+    """Every module name `tree` imports, from either import form."""
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            # `from . import test_x` names the module in an alias, with no `module`.
+            names.extend([node.module] if node.module else [a.name for a in node.names])
+    return names
+
+
+class SuiteIndependenceTest(unittest.TestCase):
+    """No suite under tests/ imports another: shared cases live in a fixtures module."""
+
+    def test_no_suite_imports_a_sibling_test_module(self) -> None:
+        for path in sorted(_SUITE_DIR.glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            with self.subTest(suite=path.name):
+                siblings = [
+                    name
+                    for name in _imported_modules(tree)
+                    if name.split(".")[0].startswith("test_")
+                ]
+                self.assertEqual(siblings, [])
 
 
 def load_tests(

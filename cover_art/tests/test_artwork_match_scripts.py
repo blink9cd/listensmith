@@ -31,6 +31,7 @@ import artwork_match  # noqa: E402 - import follows the sys.path bootstrap above
 from artwork_match import (  # noqa: E402 - import follows the sys.path bootstrap above
     _ELIDED,
     _MAX_NAME_CHARS,
+    _canonical,
     _flatten,
     _without_variation_selectors,
     normalize,
@@ -285,8 +286,7 @@ class CapAfterNormalizationTest(unittest.TestCase):
 
     def test_a_direct_call_reads_only_the_first_cap_characters(self) -> None:
         # The least surprising bound for a direct caller: the first `_MAX_NAME_CHARS`
-        # normalized characters, the way listensmith bounds its own names, rather than
-        # a raise. `pick_album` still refuses an over-cap name outright.
+        # normalized characters, rather than a raise. `pick_album` still refuses an over-cap name outright.
         prefix = "a" * _MAX_NAME_CHARS
         self.assertEqual(normalize(prefix + " (Gold) more"), prefix)
 
@@ -400,7 +400,11 @@ class FlattenPropertyTest(unittest.TestCase):
 
     @given(st.text(max_size=80))
     def test_the_flatten_is_idempotent(self, text: str) -> None:
-        self.assertEqual(_flatten(_flatten(text)), _flatten(text))
+        # Over the text the flatten is given, which `_canonical` has put in NFKC. Its
+        # own NFKC after casefold can make a capital of a letter casefold leaves alone
+        # ("\U0001d54a" is "S"), so a name never put in NFKC first need not hold.
+        flat = _flatten(_canonical(text))
+        self.assertEqual(_flatten(flat), flat)
 
     @given(st.text(alphabet=st.characters(max_codepoint=0x7F), max_size=80))
     def test_an_ascii_name_flattens_exactly_as_it_did_before(self, text: str) -> None:

@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tomllib
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _store_fuzz_profile  # noqa: E402, F401 - loads the deterministic profile before any @given
 import _store_fixtures  # noqa: E402, F401 - the suite's bootstrap
 import _store_host_fixtures as kits  # noqa: E402
 import contract  # noqa: E402 - on sys.path once the fixtures are imported
@@ -54,7 +56,7 @@ class LayoutTests(unittest.TestCase):
     def test_git_runs_untranslated(self) -> None:
         # git's "not a git repository" is matched as text, so no locale may translate it.
         environ = {"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8", "PATH": "/usr/bin"}
-        env = store_host.untranslated(environ)
+        env = store_config.untranslated(environ)
         self.assertEqual(
             env, {"LANG": "de_DE.UTF-8", "LC_ALL": "C", "PATH": "/usr/bin"}
         )
@@ -207,6 +209,104 @@ class GitTreeTests(unittest.TestCase):
         self.assertEqual(store_config.check_port(47100, source="--port"), 47100)
         with self.assertRaisesRegex(store_config.ConfigError, "^--port: store_port 1 "):
             store_config.check_port(1, source="--port")
+
+
+class RefusalError(Exception):
+    """The error a caller hands the worktree refusal, standing in for a role's own."""
+
+
+class LinkedWorktreeTests(unittest.TestCase):
+    """The one linked-worktree refusal every role's install runs."""
+
+    def setUp(self) -> None:
+        self.kit = kits.make_kit(self)
+        self.script = self.kit.host.script
+
+    def refuse(self) -> None:
+        """The refusal for the kit's script, through the fake git."""
+        store_config.refuse_linked_worktree(self.script, self.kit.git.run, RefusalError)
+
+    def test_a_primary_checkout_passes(self) -> None:
+        self.refuse()
+        self.assertEqual(
+            self.kit.git.calls,
+            [
+                [
+                    "git",
+                    "-C",
+                    str(self.script.parent),
+                    "rev-parse",
+                    "--git-dir",
+                    "--git-common-dir",
+                ]
+            ],
+        )
+
+    def test_git_is_bounded_by_the_one_git_timeout(self) -> None:
+        bounds: list[float] = []
+
+        def run(
+            argv: Sequence[str], timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            bounds.append(timeout)
+            return self.kit.git.run(argv, timeout)
+
+        store_config.refuse_linked_worktree(self.script, run, RefusalError)
+        self.assertEqual(bounds, [store_config.GIT_TIMEOUT_S])
+
+    def test_a_linked_worktree_raises_the_callers_error(self) -> None:
+        self.kit.git.git_dir = "/repo/.git/worktrees/lane"
+        self.kit.git.common_dir = "/repo/.git"
+        with self.assertRaisesRegex(
+            RefusalError, "run install from a clone, not a linked git worktree"
+        ):
+            self.refuse()
+
+    def test_relative_git_answers_resolve_against_the_script_folder(self) -> None:
+        self.kit.git.git_dir = "../.git"
+        self.kit.git.common_dir = str(self.script.parent.parent / ".git")
+        self.refuse()
+
+    def test_a_folder_outside_any_repository_passes(self) -> None:
+        for err in (kits.NOT_A_REPO_ERR, kits.MOUNT_POINT_ERR):
+            self.kit.git.dir_rc = kits.NOT_A_REPO_RC
+            self.kit.git.dir_err = err
+            with self.subTest(err=err):
+                self.refuse()
+
+    def test_any_other_git_failure_refuses(self) -> None:
+        for err in (kits.PRUNED_WORKTREE_ERR, kits.OTHER_FAILURE_ERR):
+            self.kit.git.dir_rc = kits.NOT_A_REPO_RC
+            self.kit.git.dir_err = err
+            with (
+                self.subTest(err=err),
+                self.assertRaisesRegex(RefusalError, "git could not say"),
+            ):
+                self.refuse()
+
+    def test_a_short_git_answer_refuses(self) -> None:
+        for out in ("", ".git\n"):
+            self.kit.git.dir_out = out
+            with (
+                self.subTest(out=out),
+                self.assertRaisesRegex(RefusalError, "git could not say"),
+            ):
+                self.refuse()
+
+    def test_git_that_cannot_answer_refuses(self) -> None:
+        failures: list[BaseException] = [
+            subprocess.TimeoutExpired(["git"], 5.0),
+            FileNotFoundError("git"),
+        ]
+        for error in failures:
+            self.kit.git.error = error
+            with (
+                self.subTest(error=type(error).__name__),
+                self.assertRaisesRegex(
+                    RefusalError, rf"could not ask git .*\({type(error).__name__}\)"
+                ),
+            ):
+                self.refuse()
 
 
 class RelayPortTests(unittest.TestCase):

@@ -81,7 +81,9 @@ class NowRecord:
 
     `state` is the contract's `ls_state`; `rate` is 1.0 when `ls_rate` is absent;
     `duration_s` is `duration_ms` / 1000, or `duration`; `media_type` is "music" when
-    `ls_media_type` is absent (C7).
+    `ls_media_type` is absent (C7). `year` is `ls_year` and `favorited` is
+    `ls_music_favorited` (Music.app's heart, read when the play started); each is None
+    when the record leaves it out, so a `False` favorited is kept apart from an absent one.
     """
 
     player: PlayerKey
@@ -97,6 +99,8 @@ class NowRecord:
     media_type: str
     file_path: str | None
     catalog_id: str | None
+    year: int | None
+    favorited: bool | None
 
 
 @dataclass(frozen=True)
@@ -130,7 +134,10 @@ def without_none(values: dict[str, object]) -> dict[str, object]:
 
 
 def track_json(record: NowRecord) -> dict[str, object]:
-    """The `track` object of a `now` event."""
+    """The `track` object of a `now` event; `year` and `favorited` only when the record has them.
+
+    `without_none` drops only None, so a `False` favorited is still sent.
+    """
     return without_none(
         {
             "artist": record.artist,
@@ -138,6 +145,8 @@ def track_json(record: NowRecord) -> dict[str, object]:
             "album": record.album,
             "duration_seconds": record.duration_s,
             "media_type": record.media_type,
+            "year": record.year,
+            "favorited": record.favorited,
         }
     )
 

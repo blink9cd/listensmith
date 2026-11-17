@@ -5,7 +5,9 @@ the shared libraries, the store, the contract and linernotes), and installs a tr
 fails the test with an `AssertionError` on any socket connection to an address other than
 127.0.0.1, ::1 or a Unix path. It also builds tagged MP3, M4A and FLAC files and tiny
 images in code, so nothing binary is committed, and names the six view samples under
-`live/fixtures/views/`. Every artist, title, album, lyric, path and image is invented.
+`live/fixtures/views/`. The MP3s and PNGs are built with the relay sample's builders in
+`samples/make_library.py`, the one copy, which importing this module also puts on
+`sys.path`. Every artist, title, album, lyric, path and image is invented.
 
 Entry point assumptions: imported only, first in every suite.
 """
@@ -22,12 +24,17 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_ROLE: Final = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROLE / "src"))
+# Appended, not inserted: the samples folder only lends its builders, so it must never
+# shadow a module the suites import by the same name.
+sys.path.append(str(_ROLE / "samples"))
 
+import make_library  # noqa: E402 - the sample's MP3 and PNG builders, on sys.path above
 import rl_libs  # noqa: E402, F401 - puts the shared libraries on sys.path
 import rl_types  # noqa: E402 - on sys.path above
 from mutagen.flac import FLAC, Picture  # noqa: E402 - a pinned project dependency
-from mutagen.id3 import APIC, ID3, SYLT, TALB, TIT2, TPE1, USLT  # noqa: E402 - same
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, USLT  # noqa: E402 - same
 from mutagen.mp4 import MP4, MP4Cover  # noqa: E402 - same
 
 if sys.platform == "win32":
@@ -100,26 +107,20 @@ class FakeClock:
 
 # --- Images ------------------------------------------------------------------------
 
-_PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 #: A one-pixel image: width, height, bit depth 8, color type 2 (RGB), then defaults.
 _PNG_IHDR: Final = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
 #: The one pixel's row: filter byte 0, then an invented dark teal.
 _PNG_ROW: Final = b"\x00\x10\x40\x40"
 
 
-def _png_chunk(kind: bytes, body: bytes) -> bytes:
-    """One PNG chunk: length, type, body and the CRC over type and body."""
-    crc = zlib.crc32(kind + body)
-    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
-
-
 def tiny_png() -> bytes:
-    """A valid one-pixel PNG, built in code."""
+    """A valid one-pixel PNG, built in code with the sample's chunk writer."""
+    chunk = make_library.png_chunk
     return (
-        _PNG_SIGNATURE
-        + _png_chunk(b"IHDR", _PNG_IHDR)
-        + _png_chunk(b"IDAT", zlib.compress(_PNG_ROW))
-        + _png_chunk(b"IEND", b"")
+        make_library.PNG_SIGNATURE
+        + chunk(b"IHDR", _PNG_IHDR)
+        + chunk(b"IDAT", zlib.compress(_PNG_ROW))
+        + chunk(b"IEND", b"")
     )
 
 
@@ -152,13 +153,8 @@ def tiny_jpeg() -> bytes:
 
 # --- Audio files -------------------------------------------------------------------
 
-#: MPEG-1 Layer III, 128 kbps, 44.1 kHz, mono, no CRC, no padding: 417 bytes a frame.
-_MP3_HEADER: Final = b"\xff\xfb\x90\xc0"
-_MP3_FRAME_BYTES: Final = 417
-#: About a second of silent frames (1152 samples each).
-_MP3_FRAMES: Final = 38
-#: ID3's UTF-8 text encoding, SYLT's millisecond stamps and lyrics content type.
-_UTF8, _MILLISECONDS, _LYRICS_TYPE = 3, 2, 1
+#: ID3's UTF-8 text encoding, the sample's own.
+_UTF8: Final = make_library.UTF8
 #: The picture type both ID3 and FLAC give a front cover.
 _FRONT_COVER: Final = 3
 #: An `mvhd` timescale of 1000, a duration of 0, then the box's fixed remainder.
@@ -169,12 +165,6 @@ _STREAMINFO: Final = (
 )
 #: The STREAMINFO header byte: block type 0, with the last-block flag set.
 _LAST_STREAMINFO: Final = 0x80
-
-
-def _silent_mp3_frames() -> bytes:
-    """About a second of zero-payload MPEG frames."""
-    frame = _MP3_HEADER + bytes(_MP3_FRAME_BYTES - len(_MP3_HEADER))
-    return frame * _MP3_FRAMES
 
 
 def make_mp3(
@@ -189,24 +179,14 @@ def make_mp3(
 ) -> Path:
     """A silent MP3 at `path`, ID3v2.4-tagged; `sylt` holds `(ms, text)` lines."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_silent_mp3_frames())
+    path.write_bytes(make_library.silent_mp3())
     tags = ID3()
     tags.add(TIT2(encoding=_UTF8, text=[title]))
     tags.add(TPE1(encoding=_UTF8, text=[artist]))
     if album is not None:
         tags.add(TALB(encoding=_UTF8, text=[album]))
     if sylt is not None:
-        lines = [(text, ms) for ms, text in sylt]
-        tags.add(
-            SYLT(
-                encoding=_UTF8,
-                lang="eng",
-                format=_MILLISECONDS,
-                type=_LYRICS_TYPE,
-                desc="",
-                text=lines,
-            )
-        )
+        tags.add(make_library.sylt_frame(sylt))
     if uslt is not None:
         tags.add(USLT(encoding=_UTF8, lang="eng", desc="", text=uslt))
     for index, art in enumerate(pictures):
@@ -317,6 +297,8 @@ def now_record(**changes: Any) -> rl_types.NowRecord:
             "03 Harbor Lights at Noon.mp3"
         ),
         "catalog_id": None,
+        "year": None,
+        "favorited": None,
     }
     fields.update(changes)
     return rl_types.NowRecord(**fields)
@@ -347,7 +329,10 @@ def fixture_views() -> dict[str, rl_types.View]:
     )
     return {
         "playing-timed": _view(
-            "playing", 61.25, now_record(), info("k_3f2b8c1e9a4d", "timed", True, False)
+            "playing",
+            61.25,
+            now_record(year=2019, favorited=True),
+            info("k_3f2b8c1e9a4d", "timed", True, False),
         ),
         "paused-untimed": _view(
             "paused", 95.5, ferry, info("k_9c0d7e6f5a4b", "untimed", False, False)

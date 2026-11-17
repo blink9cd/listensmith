@@ -1,9 +1,10 @@
-"""cover_art's copies of the bounded read and the redirect rule agree with bounded_fetch.
+"""cover_art's copies of bounded_fetch's read, redirect and URL rules agree with it.
 
-`cover_art._read_body` and `src/artwork_redirect.py`'s `HttpsOnlyRedirect` are kept as
-copies of the shared `bounded_fetch` library's `read_body` and its redirect handler,
-because cover_art depends on nothing outside its own folder (`cover_art.md`, "Why this
-is its own folder"). A copy drifts in silence, so this module runs both sides on the
+`cover_art._read_body`, `src/artwork_redirect.py`'s `HttpsOnlyRedirect` and
+`cover_art._is_recordable_url` are kept as copies of the shared `bounded_fetch`
+library's `read_body`, its redirect handler and `https_url_or_none`, because
+cover_art depends on nothing outside its own folder (`cover_art.md`, "Why this is its
+own folder"). A copy drifts in silence, so this module runs both sides on the
 same cases and fails the moment they disagree. Where they differ on purpose, the
 difference is listed here, asserted case by case, and documented in
 `src/artwork_redirect.py`'s docstring: a change on either side then fails a test
@@ -98,6 +99,12 @@ _BOTH_REFUSE = (
     "https:///x",
     "https://[::1/x",
     "//example.com/x",
+    # urlsplit's host ends in `.wikipedia.org`; a browser reads `\` as `/` and goes
+    # to `evil.example`.
+    "https://evil.example\\.wikipedia.org/x",
+    # The same backslash after the port, and at the very start of the host.
+    "https://evil.example:443\\.wikipedia.org/x",
+    "https://\\evil.example/x",
 )
 
 #: The known differences: hops the copy follows and bounded_fetch refuses. Each
@@ -119,8 +126,8 @@ _RAW_WHITESPACE_OR_UNICODE_C = (
     "https://example.com/a\nb",
     "https://example.com/\x00",
     "https://example.com/\x7f",
-    "https://example.com/​",
-    "https://example.com/",
+    "https://example.com/\u200b",
+    "https://example.com/\ue000",
 )
 
 _ReadBody = Callable[..., bytes]
@@ -267,6 +274,44 @@ class RedirectParityTest(unittest.TestCase):
         self,
     ) -> None:
         self._assert_only_the_copy_follows(_RAW_WHITESPACE_OR_UNICODE_C)
+
+
+#: URLs the recording rule and bounded_fetch's URL rule must judge alike, beyond the
+#: redirect cases above: a backslash in the path, a percent-encoded backslash in the host,
+#: and hosts with other unusual characters both rules accept.
+_URL_RULE_EXTRAS = (
+    "https://example.com/a\\b",
+    # Both admit it, since it holds no raw backslash. A browser decodes the host to
+    # `evil.example\.wikipedia.org` and refuses it: a dead link, not another host.
+    "https://evil.example%5C.wikipedia.org/x",
+    "https://ev%il.example/x",
+    "https://ev^il.example/x",
+    "https://ev|il.example/x",
+)
+
+
+class RecordableUrlParityTest(unittest.TestCase):
+    """`_is_recordable_url` is bounded_fetch's `https_url_or_none`, case for case.
+
+    The two rules must match character for character; this holds them to it, since
+    they were written apart and one has been weaker before.
+    """
+
+    def test_both_rules_judge_every_case_alike(self) -> None:
+        cases = (
+            *_BOTH_FOLLOW,
+            *_BOTH_REFUSE,
+            *_USERINFO,
+            *_UNREADABLE_PORT,
+            *_RAW_WHITESPACE_OR_UNICODE_C,
+            *_URL_RULE_EXTRAS,
+        )
+        for url in cases:
+            with self.subTest(url=url):
+                self.assertEqual(
+                    cover_art._is_recordable_url(url),
+                    bounded_fetch.https_url_or_none(url) is not None,
+                )
 
 
 if __name__ == "__main__":

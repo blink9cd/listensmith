@@ -43,6 +43,7 @@ from ln_types import ArtistSeed, Context, CoverRequest, Outcome
 
 import run_lock
 import stdio_utf8
+import store_config
 import store_db
 
 #: Seconds between the watch loop's passes.
@@ -50,7 +51,6 @@ WATCH_INTERVAL_S: Final = 60.0
 #: How long a bulk run waits for a watch pass to let go of the lock, polled once a second.
 BULK_LOCK_WAIT_S: Final = 120.0
 LOCK_POLL_S: Final = 1.0
-LOCK_FILE_MODE: Final = 0o600
 #: Printed when the lock wait runs out.
 LOCK_HELD_MESSAGE: Final = "a watch pass holds the lock; try again in a minute"
 MISSING_ALBUMS_MESSAGE: Final = "the albums folder does not exist"
@@ -111,12 +111,12 @@ def summary_lines(outcomes: Sequence[Outcome]) -> list[str]:
 
 def _take_lock(path: Path, sleep: Callable[[float], None]) -> run_lock.Lock | None:
     """The run lock, polled for up to `BULK_LOCK_WAIT_S`; None when it stayed held."""
-    lock = run_lock.acquire(path, mode=LOCK_FILE_MODE)
+    lock = run_lock.acquire(path, mode=store_config.FILE_MODE)
     for _ in range(int(BULK_LOCK_WAIT_S / LOCK_POLL_S)):
         if lock is not None:
             break
         sleep(LOCK_POLL_S)
-        lock = run_lock.acquire(path, mode=LOCK_FILE_MODE)
+        lock = run_lock.acquire(path, mode=store_config.FILE_MODE)
     return lock
 
 
@@ -249,7 +249,7 @@ def _retry_due(ctx: Context) -> list[Outcome]:
 
 def watch_pass(ctx: Context, *, out: TextIO) -> list[Outcome]:
     """One pass over the store's new listens, then due retries; silent when the lock is held."""
-    lock = run_lock.acquire(ctx.paths.lock, mode=LOCK_FILE_MODE)
+    lock = run_lock.acquire(ctx.paths.lock, mode=store_config.FILE_MODE)
     if lock is None:
         return []
     with lock:

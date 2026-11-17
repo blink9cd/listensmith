@@ -44,13 +44,22 @@ _MIN_TESTS_BY_FILE: dict[str, int] = {
     # reply's candidate set, that reply end to end through `artwork_url`, and the
     # name-length cap ahead of the qualifier strip.
     "test_artwork_match.py": 23,
+    # NFKC again after casefold and on the flattened words: each letter casefold
+    # splits, an accent a deleted apostrophe leaves, caseless spellings picked as one
+    # album, normalize idempotent as a property, and why the own text needs neither.
+    "test_artwork_match_casefold.py": 14,
+    # The raw-length refusal ahead of the normalized cap: an over-long name refused
+    # without normalizing it, a fully decomposed name at the cap still matched, and
+    # the derivation's longest decomposition checked over every code point.
+    "test_artwork_match_raw_bound.py": 3,
     # The matcher over every script, not ASCII alone: each script's letters kept,
     # full-width qualifiers, non-Latin albums told apart, variation selectors, and the
     # flatten's invariants as properties.
     "test_artwork_match_scripts.py": 38,
     # A title with no letter, digit or mark compared by its own text: symbol titles by
-    # one artist told apart, "&" kept apart from "and", and its spellings and bound.
-    "test_artwork_match_symbols.py": 17,
+    # one artist told apart, "&" kept apart from "and", and its spellings and bound;
+    # each qualifier group by the same rule, as a property too, and blank names refused.
+    "test_artwork_match_symbols.py": 37,
     # A redirect off https is never followed, through the real opener with urllib's
     # protocol handlers scripted.
     "test_artwork_redirect.py": 3,
@@ -75,7 +84,7 @@ _MIN_TESTS_BY_FILE: dict[str, int] = {
     # Each property module's profile registered and loaded before its first class of
     # @given tests, read off its syntax tree, the checker that reads it, and each
     # profile's missing deadline.
-    "test_hypothesis_profile_order.py": 16,
+    "test_hypothesis_profile_order.py": 17,
     # The offline tripwire: what it refuses and lets through, and which modules carry
     # it, read off each file's syntax tree.
     "test_offline_guard.py": 10,

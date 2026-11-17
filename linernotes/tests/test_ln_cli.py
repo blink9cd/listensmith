@@ -20,16 +20,18 @@ from pathlib import Path
 from unittest import mock
 
 import _ln_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
-import _ln_host_fixtures
 import ln_cache
 import ln_musicbrainz
 import ln_names
 import ln_paths
+import ln_read
 import ln_run
+import ln_store_read
+import store_config
+from _ln_cases import ARTIST, PROG, CliCase
 from _ln_fixtures import MBID_1, MBID_2, MBID_3
-from _ln_host_fixtures import NOW_EPOCH, Kit
+from _ln_host_fixtures import NOW_EPOCH
 from ln_types import Candidate, Verdict
-from mutagen.id3 import ID3, TALB, TPE1, TXXX
 
 import store_db
 
@@ -37,54 +39,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import linernotes  # noqa: E402 - the entry point, one folder up
 
-PROG = "listensmith linernotes"
-ARTIST = "Velvet Orchard"
-JPEG = b"\xff\xd8\xff" + b"invented"
 NO_RELATIONS = json.dumps({"relations": []}).encode()
 
 
 def relation_url(mbid: str) -> str:
     return f"{ln_musicbrainz.BASE}/artist/{mbid}?inc=url-rels&fmt=json"
-
-
-def write_track(path: Path, artist: str, album: str, mbid: str | None) -> None:
-    """An empty file at `path` carrying ID3 tags only."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")
-    frames = ID3()
-    frames.add(TPE1(encoding=3, text=[artist]))
-    frames.add(TALB(encoding=3, text=[album]))
-    if mbid:
-        frames.add(TXXX(encoding=3, desc="MusicBrainz Artist Id", text=[mbid]))
-    frames.save(path)
-
-
-class CliCase(unittest.TestCase):
-    def setUp(self) -> None:
-        self.kit: Kit = _ln_host_fixtures.make_kit(self)
-        self.paths = ln_paths.paths_for(self.kit.home)
-
-    def main(self, *argv: str) -> int:
-        return linernotes.main(list(argv), prog=PROG, host=self.kit.host)
-
-    def out(self) -> str:
-        return self.kit.out.getvalue()
-
-    def err(self) -> str:
-        return self.kit.err.getvalue()
-
-    def answer(self, url: str, body: bytes | Exception) -> None:
-        self.kit.fetch.responses[url] = body
-
-    def albums(self) -> Path:
-        root = self.kit.home / "Albums"
-        write_track(root / ARTIST / "Low Tide" / "01.mp3", ARTIST, "Low Tide", MBID_1)
-        return root
-
-    def cache(self) -> sqlite3.Connection:
-        conn = ln_cache.open_cache(self.paths.cache_db)
-        self.addCleanup(conn.close)
-        return conn
 
 
 class ParserTest(unittest.TestCase):
@@ -107,6 +66,10 @@ class ParserTest(unittest.TestCase):
                 self.assertIn("Prerequisites:", text)
                 self.assertIn("Exit codes:", text)
         self.assertIn("Exit codes:", self.help_of())
+
+    def test_the_help_names_the_config_as_a_tilde(self) -> None:
+        shown = ln_paths.config_path(store_config.HELP_HOME)
+        self.assertIn(str(shown), self.help_of("bulk"))
 
     def test_the_watch_interval_and_daily_time_come_from_their_constants(self) -> None:
         with (
@@ -302,6 +265,13 @@ class ReviewTest(CliCase):
     def test_nothing_waiting(self) -> None:
         self.assertEqual(self.main("review"), 0)
         self.assertEqual(self.out(), "nothing to review\n")
+
+    def test_the_cache_is_opened_by_the_one_opener(self) -> None:
+        self.cache()
+        real = ln_store_read.open_readonly
+        with mock.patch.object(ln_store_read, "open_readonly", side_effect=real) as one:
+            self.assertEqual(self.main("review"), 0)
+        one.assert_called_once_with(self.paths.cache_db, timeout=ln_read.READ_TIMEOUT_S)
 
     def test_candidates_misses_and_the_commands_that_answer_them(self) -> None:
         conn = self.cache()

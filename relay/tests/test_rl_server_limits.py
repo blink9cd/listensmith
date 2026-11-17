@@ -8,6 +8,7 @@ The server runs on a thread bound to 127.0.0.1, with the peer injected
 from __future__ import annotations
 
 import http.client
+import http.server
 import io
 import select
 import socket
@@ -22,11 +23,33 @@ import rl_events
 import rl_net
 import rl_server
 import rl_serving
+import store_deadline
 
 #: How long a refusal that reads nothing may take; far under the request timeout.
 QUICK_S = 2.0
 #: How often a test asks again whether a freed slot is back.
 RETRY_S = 0.05
+
+
+def send_or_closed(sock: socket.socket, data: bytes) -> bool:
+    """Send `data`; False when the server already closed (a reset or a broken pipe)."""
+    try:
+        sock.sendall(data)
+    except (ConnectionResetError, BrokenPipeError):
+        return False
+    return True
+
+
+def closed_by_server(sock: socket.socket) -> bool:
+    """True when a readable `sock` was closed unanswered: an end of stream or a reset.
+
+    A server closing with dripped bytes still unread sends a reset, not an end of
+    stream, so either means the connection is gone; any byte means it answered.
+    """
+    try:
+        return sock.recv(1) == b""
+    except ConnectionResetError:
+        return True
 
 
 def read_to_end(sock: socket.socket) -> bytes:
@@ -253,39 +276,58 @@ class LoopbackSlotsTest(LimitCase):
 SHORT_DEADLINE_S = 0.3
 #: The gap between two dripped bytes, well under the deadline so each read succeeds.
 DRIP_S = 0.05
+#: How long the late-closing server waits, a few drips, so bytes arrive it never reads.
+LATE_CLOSE_S = 0.12
 
 
 class HeaderDeadlineTest(LimitCase):
     """The request line and headers must all arrive within one deadline."""
 
     def test_the_default_deadline_is_under_the_read_timeout(self) -> None:
-        self.assertLess(rl_serving.HEADER_DEADLINE_S, rl_server.REQUEST_TIMEOUT_S)
+        self.assertLess(store_deadline.HEADER_DEADLINE_S, rl_server.REQUEST_TIMEOUT_S)
 
-    def test_a_client_dripping_its_headers_is_closed_at_the_deadline(self) -> None:
-        # Regression: each byte reset the per-read timeout, so a drip held its slot.
+    def drip_until_closed(self) -> None:
+        """Drip a header a byte at a time; pass once the server closes it, unanswered."""
         self.as_peer(fx.HOME_PEER)
         with (
-            mock.patch.object(rl_serving, "HEADER_DEADLINE_S", SHORT_DEADLINE_S),
+            mock.patch.object(store_deadline, "HEADER_DEADLINE_S", SHORT_DEADLINE_S),
             socket.create_connection((fx.LOOPBACK, self.port), timeout=QUICK_S) as sock,
         ):
             sock.sendall(b"GET / HTTP/1.0\r\nX-Drip: ")
-            started = time.monotonic()
-            while time.monotonic() - started < QUICK_S:
-                readable, _, _ = select.select([sock], [], [], DRIP_S)
-                if readable:
-                    break
-                sock.sendall(b"a")
-            self.assertEqual(read_to_end(sock), b"")  # closed, unanswered
+            started, closed = time.monotonic(), False
+            while not closed and time.monotonic() - started < QUICK_S:
+                if select.select([sock], [], [], DRIP_S)[0]:
+                    closed = closed_by_server(sock)
+                else:
+                    closed = not send_or_closed(sock, b"a")
+            self.assertTrue(closed, "a dripping client held its slot past the deadline")
             self.assertLess(time.monotonic() - started, QUICK_S)
 
+    def test_a_client_dripping_its_headers_is_closed_at_the_deadline(self) -> None:
+        # Regression: each byte reset the per-read timeout, so a drip held its slot.
+        self.drip_until_closed()
+
+    def test_a_drip_closed_with_bytes_unread_still_reads_as_closed(self) -> None:
+        # Regression: bytes dripped after the server's last read are unread when it
+        # closes, and the kernel answers that close with a reset rather than an end of
+        # stream. Closing late makes that certain; either is a close.
+        close = rl_server.RelayServer.shutdown_request
+
+        def close_late(server: rl_server.RelayServer, request: socket.socket) -> None:
+            time.sleep(LATE_CLOSE_S)
+            close(server, request)
+
+        with mock.patch.object(rl_server.RelayServer, "shutdown_request", close_late):
+            self.drip_until_closed()
+
     def test_a_prompt_request_is_answered_and_its_body_still_read(self) -> None:
-        with mock.patch.object(rl_serving, "HEADER_DEADLINE_S", SHORT_DEADLINE_S):
+        with mock.patch.object(store_deadline, "HEADER_DEADLINE_S", SHORT_DEADLINE_S):
             self.assertEqual(self.read("/").status, 200)
             self.assertEqual(self.submit(self.body(self.track())).status, 200)
 
     def test_the_deadline_is_lifted_once_the_headers_are_in(self) -> None:
         # A stream outlives the deadline: its writes keep the full timeout.
-        with mock.patch.object(rl_serving, "HEADER_DEADLINE_S", SHORT_DEADLINE_S):
+        with mock.patch.object(store_deadline, "HEADER_DEADLINE_S", SHORT_DEADLINE_S):
             stream = self.open_stream()
             self.assertEqual(stream.status, 200)
             self.assertEqual(stream.readline(), b"event: now\n")
@@ -296,6 +338,26 @@ class HeaderDeadlineTest(LimitCase):
             self.assertEqual(self.submit(self.body(self.track())).status, 200)
             self.assertEqual(stream.readline(), b"event: now\n")
             stream.close()
+
+
+class HeaderParseFailureTest(unittest.TestCase):
+    """A header parse that raises still lifts the deadline, as one that returns does."""
+
+    def test_a_header_read_that_raises_still_lifts_the_deadline(self) -> None:
+        # Regression (listensmith 19): the lift ran only after a parse that returned, so
+        # a header read past the deadline left it set on the connection.
+        handler = object.__new__(rl_server.RelayHandler)
+        handler.reader = mock.Mock()
+        vars(handler)["raw_requestline"] = b"GET / HTTP/1.1\r\n"  # typeshed omits it
+        failure = TimeoutError("the request's headers took too long")
+        with (
+            mock.patch.object(
+                http.server.BaseHTTPRequestHandler, "parse_request", side_effect=failure
+            ),
+            self.assertRaises(TimeoutError),
+        ):
+            handler.parse_request()
+        handler.reader.lift.assert_called_once_with()
 
 
 class RefusalReadsNothingTest(LimitCase):

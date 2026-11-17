@@ -35,7 +35,7 @@ import launchd_agent
 import store_config
 
 #: The config file's name, which every refusal of its content starts with.
-CONFIG_NAME: Final = "relay.toml"
+CONFIG_NAME: Final = store_config.RELAY_CONFIG_NAME
 #: The idle window when the config names none: five minutes (M14).
 DEFAULT_IDLE_AFTER_S: Final = 300
 #: The idle windows the config may name, in seconds: a minute to a day.
@@ -44,8 +44,6 @@ IDLE_RANGE: Final = range(60, 86400 + 1)
 CONFIG_KEYS: Final = ("port", "roots", "local_name", "idle_after_seconds")
 #: One lower-case DNS label, then `.local` (mDNS), as a page's `Host` header carries it.
 LOCAL_NAME: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local")
-#: The store's mode rules, which the relay's config shares.
-FILE_MODE: Final = store_config.FILE_MODE
 
 
 class RelayConfigError(Exception):
@@ -64,7 +62,7 @@ class RelayConfig:
 
 def config_path(home: Path) -> Path:
     """The config file under `home`."""
-    return home / ".config" / "listensmith" / CONFIG_NAME
+    return store_config.config_dir(home) / CONFIG_NAME
 
 
 def read_document(path: Path) -> dict[str, object] | None:
@@ -129,10 +127,7 @@ def parse_document(document: dict[str, object]) -> RelayConfig:
 def store_port(home: Path) -> int:
     """The port the store listens on: its config's, else the contract default."""
     try:
-        document = store_config.read_document(store_config.config_path(home))
-        if document is None:
-            return contract.load_defaults().store_port
-        return store_config.parse_document(document, home).port
+        return store_config.read_config_file(home).port
     except store_config.ConfigError as error:
         # The store's message can carry an absolute path, which a status line must not
         # print, so only the error's class is named.
@@ -244,5 +239,5 @@ def write_config(home: Path, config: RelayConfig, run: launchd_agent.RunCmd) -> 
     path = config_path(home)
     store_config.make_private_folder(path.parent)
     atomic_write.replace_bytes(
-        path, config_text(config).encode("utf-8"), mode=FILE_MODE
+        path, config_text(config).encode("utf-8"), mode=store_config.FILE_MODE
     )

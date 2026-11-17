@@ -6,7 +6,7 @@
 `lyrics_json` is what `/lyrics/<key>` answers: `{"kind": "timed", "lines": [...]}` with
 each line's `ms`, `text` and `words` (empty when the line has no word stamps),
 `{"kind": "untimed", "text": ...}`, or `{"kind": "none"}`. `artist_json` is the record the
-page's `render.js` reads from `/artist/<key>`: the name, the summary and page link (or
+page's `panes.js` reads from `/artist/<key>`: the name, the summary and page link (or
 null), whether `/artist-photo/<key>` answers, and the photo's credit (or null).
 
 Entry point assumptions: imported only, with `src/` on `sys.path` through `rl_libs`;
@@ -36,6 +36,27 @@ CONTENT_TYPES: Final = {
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
 }
+
+
+#: The page's files, relative to `live/`: the only ones served, read once at start.
+STATIC_FILES: Final = (
+    "index.html",
+    "live.css",
+    "page/position.js",
+    "page/lyrics.js",
+    "page/steps.js",
+    "page/scroll.js",
+    "page/clock.js",
+    "page/awake.js",
+    "page/idle_grace.js",
+    "page/frame_loop.js",
+    "page/manual_scroll.js",
+    "page/panes.js",
+    "page/lyrics_pane.js",
+    "page/render.js",
+    "page/stream.js",
+    "page/main.js",
+)
 
 
 def load_static(live_dir: Path, names: Sequence[str]) -> dict[str, tuple[bytes, str]]:

@@ -1,8 +1,8 @@
 """Run `store.main` against a fake host: the CLI suites' one entry.
 
-`run_cli` patches `store.real_host` to hand back a kit's host, so every command runs on
-the kit's temporary home, fake launchd and fake git, and captures what argparse itself
-prints. `hold_listen` puts one invented listen in the kit's store, for `correct`.
+`run_cli` hands `store.main` a kit's host, so every command runs on the kit's
+temporary home, fake launchd and fake git, and captures what argparse itself prints.
+`hold_listen` puts one invented listen in the kit's store, for `correct`.
 
 Entry point assumptions: imported only, after `_store_fixtures`.
 """
@@ -39,13 +39,12 @@ def run_cli(kit: kits.Kit, *argv: str) -> Ran:
     """Run `store.main(argv)` on `kit`'s host; argparse's own output is captured too."""
     stdout, stderr = io.StringIO(), io.StringIO()
     with (
-        mock.patch.object(store, "real_host", return_value=kit.host),
         mock.patch.object(store.stdio_utf8, "force_utf8_streams"),
         contextlib.redirect_stdout(stdout),
         contextlib.redirect_stderr(stderr),
     ):
         try:
-            code = store.main(list(argv), prog="listensmith store")
+            code = store.main(list(argv), prog="listensmith store", host=kit.host)
         except SystemExit as stop:
             code = int(stop.code or 0)
     return Ran(

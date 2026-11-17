@@ -6,6 +6,7 @@ import json
 import unittest
 import urllib.parse
 
+import _linernotes_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _ln_fixtures
 import ln_http
 import ln_musicbrainz

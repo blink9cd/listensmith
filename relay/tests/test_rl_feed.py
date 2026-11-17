@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import unittest
 
+import _relay_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _rl_fixtures
 import rl_feed
 from hypothesis import given, settings
@@ -45,6 +46,8 @@ def record(
         media_type="music",
         file_path=None,
         catalog_id=None,
+        year=None,
+        favorited=None,
     )
 
 
@@ -420,7 +423,7 @@ _STATES_BEHIND: dict[str, frozenset[str]] = {
 }
 
 
-class FuzzFeedTest(unittest.TestCase):
+class FeedPropertyTest(unittest.TestCase):
     def check(self, feed: rl_feed.Feed, now: float, accepted: list[NowRecord]) -> None:
         """Advance, then assert the shown state agrees with an accepted followed record."""
         feed.advance(now)
@@ -437,7 +440,7 @@ class FuzzFeedTest(unittest.TestCase):
 
     @settings(max_examples=120, deadline=None)
     @given(st.lists(_STEP, max_size=14))
-    def test_fuzz_feed(
+    def test_any_steps_show_a_state_behind_an_accepted_record(
         self, steps: list[tuple[PlayerKey, str | None, str, float, float] | float]
     ) -> None:
         clock = _rl_fixtures.FakeClock()

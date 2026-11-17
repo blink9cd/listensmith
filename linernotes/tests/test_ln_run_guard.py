@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import io
 import sqlite3
+import stat
 import unittest
 from unittest import mock
 
-import _ln_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
+import _ln_fixtures  # the tripwire, src/ on sys.path, and a temporary home
 import ln_artist
 import ln_cache
 import ln_cover
 import ln_names
 import ln_overrides
 import ln_run
+from _ln_cases import NOW, PLAY_1, PLAY_2, SEED, SEED_2, RunCase, catalog_listen
 from ln_types import ArtistSeed, Context, Outcome
-from test_ln_run import NOW, PLAY_1, PLAY_2, SEED, SEED_2, RunCase, catalog_listen
 
 import run_lock
 import store_config
@@ -228,6 +229,16 @@ class WatchLogTest(RunCase):
                     self.logged(error),
                     f"watch pass failed: {type(error).__name__}: {error}\n",
                 )
+
+
+class RunLockModeTest(unittest.TestCase):
+    def test_the_run_lock_takes_the_stores_one_file_mode(self) -> None:
+        path = _ln_fixtures.temp_home(self) / "run.lock"
+        with mock.patch.object(store_config, "FILE_MODE", 0o640):
+            lock = ln_run._take_lock(path, lambda _seconds: None)
+        assert lock is not None
+        with lock:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

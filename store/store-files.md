@@ -15,8 +15,8 @@ It decides each item by its shape, never by its file name:
 | --- | --- |
 | a folder whose `manifest.json` has `format` `EXPORT_FORMAT` (in `src/store_layout.py`) | an export generation, restored whole |
 | any other folder | each regular `*.json` file directly inside it, in name order, as one file item; a subfolder, a link, a FIFO or device, or any other file (`.DS_Store`, say) is reported as a skipped `unknown` item that counts as ok |
-| a file holding an object with `listen_type` | a submission, taken by `store_ingest.ingest` exactly as the endpoint takes it |
-| a file holding an object with `baseline_type` | a play-count baseline, loaded by `load_baseline` |
+| a file holding an object with `listen_type` | a submission, taken by `store_ingest.ingest_decoded` exactly as the endpoint's `ingest` takes it |
+| a file holding an object with `baseline_type` | a play-count baseline, kept by `keep_baseline` |
 | anything else, or a file that cannot be read, is not a regular file, or is not UTF-8 JSON | an `unknown` item, not imported and not ok |
 
 Every item is attempted, so one bad file never stops the rest, and each gets one
@@ -28,8 +28,9 @@ log line. `summary_lines` prints one line per item and then `N items: A ok, B re
 the command's exit status is the CLI's to decide.
 
 Every read takes a regular file only, opened without blocking and checked on the open
-descriptor, and at most `MAX_READ_BYTES` of it, so a FIFO cannot hang an import
-and a device cannot fill memory. The cap bounds an export generation too, by its
+descriptor, and at most `MAX_READ_BYTES` of it (`read_regular`, in
+`src/store_generation.py`), so a FIFO cannot hang an import and a device cannot fill
+memory. The cap bounds an export generation too, by its
 layout: every body in it is its own file, byte for byte, so none is larger than the read
 that took it in.
 
@@ -46,7 +47,7 @@ contract defines no queue schema of its own.
 ### Baselines stay apart from listens
 
 A baseline is a player's lifetime play counts at one moment, written by a tool outside
-listensmith. `load_baseline` checks it with `contract.validate_baseline`, refusing it with
+listensmith. `keep_baseline` checks it with `contract.validate_baseline`, refusing it with
 the findings and storing nothing, and otherwise keeps the file byte for byte in
 `baselines`, keyed by its SHA-256, with the `captured_at` it states and the time it was
 loaded. Loading the same file again is a no-op reported as `already held`. A baseline is
@@ -54,8 +55,9 @@ never turned into listens: no play is invented from a count.
 
 ### Restoring an export generation
 
-A generation is checked whole before anything is stored, and any failure refuses all of
-it with one `generation` item naming the first problem:
+A generation is checked whole before anything is stored, by
+`store_generation.checked_generation`, and any failure refuses all of it with one
+`generation` item naming the first problem:
 
 - every file the manifest lists must exist and match its SHA-256, so one flipped byte in
   any file refuses the generation;
@@ -86,7 +88,7 @@ each one's `undone_at`. In the same transaction, any play then holding more than
 active correction (one the store already had, say, and a later one from the generation)
 keeps only the newest active, a tie going to the greater ID, and each other is stamped
 undone at the newest one's `made_at`; the detail counts them as superseded.
-Baselines go through `load_baseline` with the `loaded_at` the sidecar records, after each
+Baselines go through `keep_baseline` with the `loaded_at` the sidecar records, after each
 file's body is checked against its entry's stated `captured_at`; each baseline is
 reported by its own file's path. Every step skips what is already held, so restoring the same
 generation twice changes nothing.
@@ -123,8 +125,8 @@ named `listensmith-export-` plus the export time in UTC as `YYYYMMDDTHHMMSS`:
 Corrections travel as made rather than applied to the listens, so a restore keeps each
 one undoable. The name uses UTC, not local time, so names sort in time order and the hour
 repeated when daylight saving ends cannot name two generations alike. Every file is
-written with `FILE_MODE` and every folder with `FOLDER_MODE` (in `src/store_export.py`),
-owner-only.
+written with `FILE_MODE` and every folder with `FOLDER_MODE` (in `src/store_config.py`),
+owner-only; `make_private_folder_exclusive` refuses a staging folder already there.
 
 Restoring is `store import` given the generation's folder (*Restoring an export
 generation*, above). Restoring into a populated store adds only what it lacks.
@@ -147,8 +149,9 @@ it has succeeded:
    with an exclusive `mkdir`, so anything already holding it, empty or not, is refused
    and left as it was, and no other writer can take the name before the rename. Build
    the generation in a staging folder, `.incoming-` plus its name, with the manifest
-   last. Read every file back against its digest, then check the whole with the import's
-   own `checked_generation`, so a generation the import would refuse is never published.
+   last. Read every file back against its digest, then check the whole with
+   `store_generation.checked_generation`, the check a restore makes, so a generation the
+   import would refuse is never published.
    Only then rename the staging folder onto the empty reservation. A failure gives the
    reservation back with `rmdir`, which removes only an empty folder.
 3. Write `last.json` (`FILE_MODE`, atomically), the record a scheduled run reads.

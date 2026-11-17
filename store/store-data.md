@@ -89,8 +89,9 @@ code writes. `open_store` reads it on every open:
 
 Every connection runs in WAL mode with foreign keys on and a busy timeout of
 `BUSY_TIMEOUT_MS`, and `connect` reads each setting back, refusing the store when one did
-not take. The store's folder is created owner-only, with `FOLDER_MODE`, when absent. Both
-constants are in `src/store_db.py`. No error message carries a listen's
+not take. The store's folder is created owner-only, with `FOLDER_MODE` (in
+`src/store_config.py`), when absent, and one already there keeps its mode.
+`BUSY_TIMEOUT_MS` is in `src/store_db.py`. No error message carries a listen's
 content: findings name a path and a fixed reason, and store errors name settings and
 versions.
 

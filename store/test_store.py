@@ -3,19 +3,22 @@
 The real suites live in the sibling `tests/` folder, each named for the module under
 `src/` it is about (`test_store_agents.py`, `test_store_config.py`,
 `test_store_correct.py`, `test_store_count.py`, `test_store_db.py`,
-`test_store_deadline.py`,
-`test_store_export.py`, `test_store_import.py`, `test_store_ingest.py`,
-`test_store_libs.py`, `test_store_status.py`, `test_store_token.py`,
-`test_store_server.py`, `test_store_server_hardening.py` for hostile request shapes,
-and `test_store_server_live.py`, the endpoint's boundary test, which launches
+`test_store_deadline.py`, `test_store_export.py`, `test_store_generation.py`,
+`test_store_import.py`, `test_store_ingest.py`, `test_store_libs.py`,
+`test_store_report.py`, `test_store_serving.py`, `test_store_status.py`,
+`test_store_token.py`, `test_store_server.py`, `test_store_server_hardening.py` for
+hostile request shapes, and
+`test_store_server_live.py`, the endpoint's boundary test, which launches
 `store.py serve`); a module may share another's suite, as `store_layout` shares
-`test_store_import.py` with the import it serves, `store_host` shares
+`test_store_generation.py` with the reader it serves, `store_host` shares
 `test_store_config.py`, and a suite may be split in two, as `test_store_import_links.py`
 is, and as the command line's is: `test_store_cli.py` for the data commands and
 `test_store_cli_admin.py` for install, uninstall, status and the parser, and as the
 export's is, with `test_store_export_state.py` for the record a run must be able to
-write. One suite is named for a behavior rather than a module: `test_store_baseline_files.py`, a baseline at
-the read cap, exported and restored. Each imports
+write. These suites are named for a behavior rather than a module:
+`test_store_baseline_files.py`, a baseline at the read cap, exported and restored,
+`test_store_config_shared.py`, the config folder, reader and modes every writer shares,
+and `test_store_listens_decode.py`, an imported listens file decoded once. Each imports
 `tests/_store_fixtures.py` first. Every stem carries the `store_` prefix because one
 mypy batch over every folder's tests reports two same-named modules as a
 `Duplicate module named` error. `load_tests` runs them all under this module, so one
@@ -41,25 +44,30 @@ import store  # noqa: E402 - the subject; its import is the bootstrap under test
 #: The number of test methods each grouped file under tests/ must yield. FLOORS,
 #: restated rather than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_store_agents.py": 15,
-    "test_store_baseline_files.py": 5,
+    "test_store_agents.py": 6,
+    "test_store_baseline_files.py": 7,
     "test_store_cli.py": 33,
-    "test_store_cli_admin.py": 22,
-    "test_store_config.py": 34,
+    "test_store_cli_admin.py": 26,
+    "test_store_config.py": 42,
+    "test_store_config_shared.py": 15,
     "test_store_correct.py": 23,
-    "test_store_deadline.py": 9,
+    "test_store_deadline.py": 10,
     "test_store_count.py": 11,
     "test_store_db.py": 19,
     "test_store_export.py": 33,
     "test_store_export_state.py": 3,
-    "test_store_import.py": 31,
+    "test_store_generation.py": 12,
+    "test_store_import.py": 19,
     "test_store_import_links.py": 7,
     "test_store_ingest.py": 38,
-    "test_store_libs.py": 6,
-    "test_store_server.py": 37,
+    "test_store_libs.py": 7,
+    "test_store_listens_decode.py": 2,
+    "test_store_server.py": 34,
     "test_store_server_hardening.py": 33,
     "test_store_server_live.py": 1,
-    "test_store_status.py": 29,
+    "test_store_serving.py": 9,
+    "test_store_report.py": 13,
+    "test_store_status.py": 33,
     "test_store_token.py": 21,
 }
 

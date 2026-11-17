@@ -1,9 +1,9 @@
 """The read API the relay calls: what is held for an artist and a cover, and fetch-now.
 
-`artist_info` and `cover_for` read the cache through a read-only connection with the
-listener's overrides applied, so a summary or photo override shows without a fetch and
-removing it restores what was fetched. Neither creates the cache: with nothing held they
-answer None. `fetch_now` is L1's entry point for `playing_now`: it takes the run lock as a
+`artist_info` and `cover_for` read the cache through `ln_store_read`'s read-only opener,
+waiting up to `READ_TIMEOUT_S` for a lock, with the listener's overrides applied, so a
+summary or photo override shows without a fetch and removing it restores what was
+fetched. Neither creates the cache: with nothing held they answer None. `fetch_now` is L1's entry point for `playing_now`: it takes the run lock as a
 watch pass does and, finding it held, answers "skipped" at once rather than block the
 relay; a network failure comes back as a "failed" outcome, never an exception.
 
@@ -28,6 +28,7 @@ import ln_names
 import ln_overrides
 import ln_paths
 import ln_run
+import ln_store_read
 from ln_http import Fetcher
 from ln_names import artist_key
 from ln_types import ArtistOverride, ArtistSeed, Context, Credit, Outcome, Paths
@@ -60,17 +61,6 @@ class ArtistInfo:
     page_url: str | None
     photo: Path | None
     credit: Credit | None
-
-
-def open_readonly(
-    path: Path, *, timeout: float = READ_TIMEOUT_S
-) -> sqlite3.Connection | None:
-    """The cache at `path`, read-only, waiting up to `timeout` for a lock; None if absent."""
-    if not path.is_file():
-        return None
-    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=timeout)
-    conn.row_factory = sqlite3.Row
-    return conn
 
 
 def open_context(paths: Paths, fetch: Fetcher, now: Callable[[], int]) -> Context:
@@ -157,7 +147,7 @@ def artist_info(paths: Paths, name: str) -> ArtistInfo | None:
     if not key:
         return None
     override = ln_overrides.load(paths).artists.get(key)
-    conn = open_readonly(paths.cache_db)
+    conn = ln_store_read.open_readonly(paths.cache_db, timeout=READ_TIMEOUT_S)
     row = None
     if conn is not None:
         try:
@@ -213,7 +203,7 @@ def cover_for(
     if not keys:
         return None
     covers = dict(ln_overrides.load(paths).covers)
-    conn = open_readonly(paths.cache_db)
+    conn = ln_store_read.open_readonly(paths.cache_db, timeout=READ_TIMEOUT_S)
     try:
         for key in keys:
             found = _held_file(paths, covers, conn, (key, artist, album))
@@ -238,17 +228,17 @@ def fetch_now(
     The lock is tried first, so a held lock costs no wait on the cache. A held artist is
     skipped as in any run, and a failed one waits for its retry time unless `retry_failed`.
 
-    `fetch` defaults to a new paced real fetcher on each call, so MusicBrainz's one request
-    a second holds only within a call: a caller that fetches again and again (the relay)
-    should build one fetcher (`ln_host.real_fetch()`) and pass it every time.
+    `fetch` defaults to the paced real fetcher (`ln_host.real_fetch`). Its MusicBrainz
+    pacing is kept in a file beside the run lock and read under it, so the one request a
+    second holds across calls and across every process that fetches under the lock.
     """
     if fetch is None:  # pragma: no cover - real network seam
         import ln_host
 
-        fetch = ln_host.real_fetch()
+        fetch = ln_host.real_fetch(home)
     paths = ln_paths.paths_for(home)
     store_config.make_private_folder(paths.root)
-    lock = run_lock.acquire(paths.lock, mode=ln_run.LOCK_FILE_MODE)
+    lock = run_lock.acquire(paths.lock, mode=store_config.FILE_MODE)
     if lock is None:
         return Outcome(artist_key(seed.name), seed.name, "skipped", LOCK_HELD)
     with lock:

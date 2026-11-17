@@ -31,7 +31,7 @@ from pathlib import PurePosixPath
 from typing import Final, cast
 
 import store_correct
-import store_ingest
+import store_db
 
 #: The manifest's `format`: what marks a folder as an export generation.
 EXPORT_FORMAT: Final = "listensmith-export/2"
@@ -95,14 +95,20 @@ class Sidecar:
     baselines: tuple[SidecarBaseline, ...]
 
 
+def reject_constant(name: str) -> object:
+    """Refuse NaN, Infinity and -Infinity, which json.loads accepts but JSON forbids."""
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
 def decode(body: bytes) -> object:
-    """The bytes parsed as standard UTF-8 JSON, or `NOT_JSON` when they are not that."""
+    """The bytes parsed as standard UTF-8 JSON, or `NOT_JSON` when they are not that.
+
+    The one decoder for bytes from outside the store: a submission body, which
+    `store_ingest` takes in, and every file `store import` reads.
+    """
     try:
         return cast(
-            object,
-            json.loads(
-                body.decode("utf-8"), parse_constant=store_ingest.reject_constant
-            ),
+            object, json.loads(body.decode("utf-8"), parse_constant=reject_constant)
         )
     except (UnicodeDecodeError, ValueError, RecursionError):
         # ValueError covers JSONDecodeError; RecursionError is a pathologically deep body.
@@ -111,7 +117,7 @@ def decode(body: bytes) -> object:
 
 def fits(value: object) -> bool:
     """True when `value` is a JSON integer the store can hold."""
-    return store_ingest.fits(value, 1)
+    return store_db.fits(value)
 
 
 def is_text(value: object) -> bool:

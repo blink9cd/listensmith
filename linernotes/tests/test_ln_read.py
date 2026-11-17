@@ -8,6 +8,7 @@ import sqlite3
 import unittest
 import urllib.error
 from email.message import Message
+from unittest import mock
 
 import _ln_fixtures
 import ln_cache
@@ -17,6 +18,7 @@ import ln_overrides
 import ln_paths
 import ln_read
 import ln_run
+import ln_store_read
 import run_lock
 from _ln_fixtures import ARTIST, MBID_1, MBID_2
 from ln_names import artist_key
@@ -25,6 +27,10 @@ from ln_types import ArtistOverride, ArtistSeed, Credit, Outcome, Overrides, Pat
 NOW = 1_800_000_000
 JPEG = b"\xff\xd8\xff" + b"invented"
 CATALOG_ID = "1700000001"
+#: An invented artist whose name holds an emoji's variation selector, and the same name
+#: without it, which keys the same.
+HEART_NY = "I \u2764\ufe0f NY"
+HEART_NY_BARE = "I \u2764 NY"
 
 
 def relation_url(mbid: str) -> str:
@@ -145,6 +151,17 @@ class ArtistInfoTest(ReadCase):
         self.assertEqual(info.photo, self.paths.overrides_dir / "artist-1a2b3c4d.jpg")
         self.assertIsNone(info.credit)
 
+    def test_a_photo_ruled_under_a_selector_keyed_stem_still_applies(self) -> None:
+        # The ruling names its file, so a stem made from the old key keeps working.
+        stem = "photo-" + ("0" * 16)  # what the old key's hash named it, invented
+        self.owner_file(f"{stem}.jpg")
+        self.save_override(ArtistOverride(HEART_NY, photo=f"{stem}.jpg"))
+        for name in (HEART_NY, HEART_NY_BARE):
+            with self.subTest(name=ascii(name)):
+                info = ln_read.artist_info(self.paths, name)
+                assert info is not None
+                self.assertEqual(info.photo, self.paths.overrides_dir / f"{stem}.jpg")
+
     def test_a_no_match_override_wins_over_the_row(self) -> None:
         self.put_sure(photo=False)
         self.save_override(ArtistOverride(ARTIST, no_match=True))
@@ -208,6 +225,40 @@ class CoverForTest(ReadCase):
         )
         self.assertEqual(
             ln_read.cover_for(self.paths, artist=ARTIST, album="Night Ferry"),
+            self.paths.overrides_dir / "mine.jpg",
+        )
+
+    def test_an_override_under_the_schema_2_album_key_still_wins(self) -> None:
+        # The one real loss: a cover ruled under a key that kept the selector still
+        # applies to the spelling it was ruled for. Schema 2 keyed the bare spelling
+        # apart, so the ruling never applied to it, and still does not.
+        old = ln_names.schema_2_album_cover_key(HEART_NY, "Night Ferry")
+        self.owner_file("mine.jpg")
+        ln_overrides.save(
+            self.paths,
+            ln_overrides.with_cover(ln_overrides.load(self.paths), old, "mine.jpg"),
+        )
+        self.assertEqual(
+            ln_read.cover_for(self.paths, artist=HEART_NY, album="Night Ferry"),
+            self.paths.overrides_dir / "mine.jpg",
+        )
+        self.assertIsNone(
+            ln_read.cover_for(self.paths, artist=HEART_NY_BARE, album="Night Ferry")
+        )
+
+    def test_an_override_under_the_schema_3_album_key_still_wins(self) -> None:
+        # Schema 3 left apart what casefold splits off a letter; a cover ruled under
+        # its key still applies once the key composes it again.
+        artist = "Ζωΐ Lantern"
+        old = ln_names.schema_3_album_cover_key(artist, "Night Ferry")
+        self.assertNotEqual(old, ln_names.album_cover_key(artist, "Night Ferry"))
+        self.owner_file("mine.jpg")
+        ln_overrides.save(
+            self.paths,
+            ln_overrides.with_cover(ln_overrides.load(self.paths), old, "mine.jpg"),
+        )
+        self.assertEqual(
+            ln_read.cover_for(self.paths, artist=artist, album="Night Ferry"),
             self.paths.overrides_dir / "mine.jpg",
         )
 
@@ -299,15 +350,16 @@ class EpochNowTest(unittest.TestCase):
         self.assertIs(default, ln_run.epoch_now)
 
 
-class OpenReadonlyTest(ReadCase):
-    def test_absent_is_none_and_present_refuses_writes(self) -> None:
-        self.assertIsNone(ln_read.open_readonly(self.paths.cache_db))
+class OneOpenerTest(ReadCase):
+    def test_both_reads_open_the_cache_through_the_one_opener(self) -> None:
+        self.assertFalse(hasattr(ln_read, "open_readonly"))
         self.cache()
-        conn = ln_read.open_readonly(self.paths.cache_db)
-        assert conn is not None
-        self.addCleanup(conn.close)
-        with self.assertRaises(sqlite3.OperationalError):
-            conn.execute("DELETE FROM artists")
+        real = ln_store_read.open_readonly
+        with mock.patch.object(ln_store_read, "open_readonly", side_effect=real) as one:
+            ln_read.artist_info(self.paths, ARTIST)
+            ln_read.cover_for(self.paths, catalog_id=CATALOG_ID)
+        call = mock.call(self.paths.cache_db, timeout=ln_read.READ_TIMEOUT_S)
+        self.assertEqual(one.call_args_list, [call, call])
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

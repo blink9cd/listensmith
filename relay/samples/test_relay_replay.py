@@ -119,10 +119,11 @@ class ReplayTestCase(unittest.TestCase):
             post=self.post,
             sleep=self.sleep,
             clock=self.clock,
+            run=_rl_host_fixtures.FakeGit().run,
         )
 
-    def run_main(self, *extra: str) -> tuple[int, str]:
-        argv = ["--library", str(self.library), "--port", str(PORT), *extra]
+    def run_main(self, *extra: str, port: int = PORT) -> tuple[int, str]:
+        argv = ["--library", str(self.library), "--port", str(port), *extra]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = relay_replay.main(argv, seams=self.seams())
@@ -225,6 +226,19 @@ class ReplayRunTest(ReplayTestCase):
         self.assertEqual(code, 2)
         self.assertIn("make_library.py", out)
         self.assertEqual(self.spawned, [])
+
+
+class BadPortTest(ReplayTestCase):
+    def test_a_bad_port_is_refused_by_the_relay_s_own_check_before_it_starts(
+        self,
+    ) -> None:
+        store = contract.load_defaults().store_port
+        for port in (80, store):
+            with self.subTest(port=port):
+                code, out = self.run_main(port=port)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, rl_config.port_refusal(port, store) + "\n")
+                self.assertEqual(self.spawned, [])
 
 
 class RecordsTest(unittest.TestCase):

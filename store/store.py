@@ -12,11 +12,13 @@ finding, which may quote a listen's values, must never land.
 
 The store's modules live in the private `src/` folder beside this file: `store_db` and
 `store_ingest` (the database and how a body is indexed), `store_correct` and
-`store_count`, `store_server` and `store_token` (the endpoint), `store_import`,
-`store_export` and `store_layout` (the files), `store_config`, `store_agents` and
-`store_status` (install and health), `store_host` (the process facts every command
-reads), and `store_cli`, which wires the commands. Importing this module puts `src/` on
-`sys.path`, and `store_libs` there puts the shared libraries and the contract on it too.
+`store_count`, `store_server`, `store_serving` and `store_token` (the endpoint),
+`store_import`, `store_export`, `store_generation` and `store_layout` (the files),
+`store_config`, `store_agents`, `store_status` and `store_report` (install and health),
+`store_host` (the process facts every command reads), and `store_cli`, which wires the
+commands. Importing this module
+puts `src/` on `sys.path`, and `store_libs` there puts the shared libraries and the
+contract on it too.
 The commands are in `store.md`, the data model in `store-data.md`, and
 import and export in `store-files.md`.
 
@@ -60,15 +62,19 @@ REFUSALS: Final = (
     store_agents.InstallError,
     launchd_agent.LaunchdError,
 )
-#: Every subcommand's epilog: what it needs and where its config lives.
+#: The default data folder as help shows it, in the `~` form.
+_SHOWN_DATA_DIR: Final = store_config.default_data_dir(store_config.HELP_HOME)
+#: What every command needs and where its config lives, ahead of its exit codes.
 _EPILOG: Final = (
     "Prerequisites: the Python release requires-python names in the project's "
     "pyproject.toml, and macOS for the agents (install, uninstall, status). The config "
-    "is ~/.config/listensmith/store.toml, the token ~/.config/listensmith/token, and "
-    "the data ~/.local/share/listensmith unless the config names another folder. "
+    f"is {store_config.config_path(store_config.HELP_HOME)}, the token "
+    f"{store_token.token_path(store_config.HELP_HOME)}, and the data "
+    f"{_SHOWN_DATA_DIR} unless the config names another folder. "
     "Run install first; see store.md."
 )
-#: The top-level help's exit codes, each command's own in store.md's command table.
+#: The top-level help's exit codes: every command's own, as its help and store.md's
+#: command table state them.
 _TOP_EXITS: Final = (
     "Exit codes: 0 done or, for status, healthy; 1 a refused import item or "
     "correction, an export lock another export holds, or, for status, needs attention; "
@@ -92,9 +98,10 @@ def _subparser(
     handler: store_cli.Command,
     refusal: int,
     *,
+    exits: str,
     shows_findings: bool = False,
 ) -> argparse.ArgumentParser:
-    """One subcommand, its handler and the exit code its refusals take.
+    """One subcommand, its handler, the exit its refusals take and its exit codes.
 
     `shows_findings` marks a command a person runs and reads, whose refusal is followed
     by the contract's findings; nothing launchd runs may set it.
@@ -103,7 +110,7 @@ def _subparser(
         name,
         help=summary,
         description=summary,
-        epilog=_EPILOG,
+        epilog=f"{_EPILOG} Exit codes: {exits}",
         formatter_class=help_formatter.UnsetHidingFormatter,
     )
     parser.set_defaults(handler=handler, refusal=refusal, shows_findings=shows_findings)
@@ -120,6 +127,7 @@ def _add_data_commands(
         "serve the submit endpoint on 127.0.0.1",
         store_cli.run_serve,
         store_cli.EXIT_CANNOT,
+        exits="0 stopped by SIGTERM or SIGINT; 2 it cannot start.",
     )
     serve.add_argument(
         "--port",
@@ -133,6 +141,8 @@ def _add_data_commands(
         "import records, baselines or an export generation",
         store_cli.run_import,
         store_cli.EXIT_CANNOT,
+        exits="0 every item ok; 1 an item refused, an existing path that cannot be read "
+        "included; 2 a path that does not exist, or it could not run.",
     )
     imported.add_argument(
         "--path",
@@ -147,6 +157,8 @@ def _add_data_commands(
         "write one export generation to the destination",
         store_cli.run_export,
         store_cli.EXIT_CANNOT,
+        exits="0 written or skipped; 1 another export holds the lock; 2 no destination, "
+        "or it could not run.",
     )
     export.add_argument(
         "--if-due",
@@ -165,6 +177,7 @@ def _add_correct_command(
         "ignore or amend a play, undo a correction, or list them",
         store_cli.run_correct,
         store_cli.EXIT_REFUSED,
+        exits="0 done; 1 refused; 2 it could not run.",
         shows_findings=True,
     )
     correct.add_argument(
@@ -193,9 +206,11 @@ def _add_admin_commands(
     status = _subparser(
         commands,
         "status",
-        "show the store's health (0 healthy, 1 needs attention, 2 cannot judge)",
+        "show the store's health",
         store_cli.run_status,
         store_cli.EXIT_CANNOT,
+        exits="0 healthy; 1 needs attention; 2 cannot judge, not installed included; "
+        "--session-check always 0.",
     )
     status.add_argument(
         "--session-check",
@@ -209,20 +224,22 @@ def _add_admin_commands(
         "write the config, make the token and load both agents",
         store_cli.run_install,
         store_cli.EXIT_CANNOT,
+        exits="0 installed; 2 refused or could not run.",
     )
     install.add_argument(
         "--export-destination",
         type=Path,
         metavar="DIR",
         help="folder the daily export writes to; required on the first install, "
-        "kept as configured when left out",
+        "kept as configured when left out; made when missing, but only that last "
+        "folder: its parent must already exist",
     )
     install.add_argument(
         "--data-dir",
         type=Path,
         metavar="DIR",
         help="folder for the database and state; kept as configured when left out, "
-        "~/.local/share/listensmith when never set",
+        f"{_SHOWN_DATA_DIR} when never set",
     )
     install.add_argument(
         "--port",
@@ -243,6 +260,7 @@ def _add_admin_commands(
         "unload both agents; keep data, config and token",
         store_cli.run_uninstall,
         store_cli.EXIT_CANNOT,
+        exits="0 uninstalled; 2 launchd did not confirm, or it could not run.",
     )
 
 
@@ -275,14 +293,19 @@ def check_correct_forms(
         )
 
 
-def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
-    """Run one store command and return its exit code."""
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str | None = None,
+    host: store_host.Host | None = None,
+) -> int:
+    """Run one store command and return its exit code; `host` replaces the real one."""
     stdio_utf8.force_utf8_streams(sys.stdout, sys.stderr)
     parser = build_parser(prog)
     args = parser.parse_args(argv)
     if args.command == "correct":
         check_correct_forms(parser, args)
-    host = real_host()
+    host = real_host() if host is None else host
     try:
         code: int = args.handler(host, args)
     except REFUSALS as error:

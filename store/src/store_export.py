@@ -9,14 +9,15 @@ recorded.
 A generation is the layout `store_layout` names: every submission body byte for
 byte under `listens/`, every baseline body byte for byte under `baselines/`, the
 corrections and each baseline's digest and times in the sidecar, and a manifest of every
-file's SHA-256, written last. It is built in a staging folder, read back and
-checked whole with the import's own `checked_generation`, and only then renamed to
-`GENERATION_PREFIX` plus the export time in UTC, so a folder by that name is complete and
-restorable by `store import`.
+file's SHA-256, written last. It is built in a staging folder, read back and checked
+whole with `store_generation.checked_generation`, the same check a restore makes, and
+only then renamed to `GENERATION_PREFIX` plus the export time in UTC, so a folder by that
+name is complete and restorable by `store import`.
 
 Entry point assumptions: imported only, with the caller owning the connection and
 supplying a timezone-aware clock. Nothing here logs or writes to a stream, and an error's
-text names a step, never a listen's or a correction's values.
+text names a step, never a listen's or a correction's values. Every file written and
+every folder made takes `store_config`'s `FILE_MODE` or `FOLDER_MODE`, owner-only.
 """
 
 from __future__ import annotations
@@ -37,8 +38,9 @@ from typing import Final, cast
 import store_libs  # noqa: F401 - puts atomic_write and run_lock on sys.path
 import atomic_write
 import run_lock
+import store_config
 import store_correct
-import store_import
+import store_generation
 import store_layout
 from store_layout import GenerationRefused
 
@@ -54,9 +56,6 @@ LOCKED: Final = "locked"
 LOCK_NAME: Final = "export.lock"
 LAST_NAME: Final = "last.json"
 LAST_KEY: Final = "last_success"
-#: Every file the export writes, and every folder it makes, is the owner's alone.
-FILE_MODE: Final = 0o600
-FOLDER_MODE: Final = 0o700
 
 
 class ExportError(Exception):
@@ -138,24 +137,29 @@ def manifest_bytes(
     return json.dumps(document, sort_keys=True).encode("utf-8")
 
 
-def make_private_folder(path: Path) -> None:
-    """Make `path` with `FOLDER_MODE`; FileExistsError when anything is already there."""
-    path.mkdir(mode=FOLDER_MODE)
-    path.chmod(FOLDER_MODE)  # mkdir's mode is cut by the umask; set it exactly
+def make_private_folder_exclusive(path: Path) -> None:
+    """Make `path` owner-only; FileExistsError when anything is already there.
+
+    Unlike `store_config.make_private_folder`, an existing folder is refused, never
+    reused: a staging folder must be the export's own.
+    """
+    path.mkdir(mode=store_config.FOLDER_MODE)
+    # mkdir's mode is cut by the umask, so the mode is set again to be exact.
+    path.chmod(store_config.FOLDER_MODE)
 
 
 def put(staging: Path, name: str, data: bytes) -> str:
     """Write one file of the generation, private, and return its SHA-256."""
     # Through the module, not a bound name, so a test can fail one file's write.
-    atomic_write.replace_bytes(staging / name, data, mode=FILE_MODE)
+    atomic_write.replace_bytes(staging / name, data, mode=store_config.FILE_MODE)
     return hashlib.sha256(data).hexdigest()
 
 
 def build(conn: sqlite3.Connection, staging: Path, now: datetime) -> dict[str, str]:
     """Write the whole generation into `staging`, the manifest last; every file's digest."""
-    make_private_folder(staging)
-    make_private_folder(staging / store_layout.LISTENS_DIR)
-    make_private_folder(staging / store_layout.BASELINES_DIR)
+    make_private_folder_exclusive(staging)
+    make_private_folder_exclusive(staging / store_layout.LISTENS_DIR)
+    make_private_folder_exclusive(staging / store_layout.BASELINES_DIR)
     digests: dict[str, str] = {}
     rows = conn.execute("SELECT id, body FROM submissions ORDER BY id")
     for submission_id, body in rows:
@@ -180,10 +184,10 @@ def confirm(staging: Path, digests: dict[str, str]) -> None:
     """Read every file back against its digest, then check the whole as import would."""
     try:
         for name, digest in digests.items():
-            data = store_import.read_member(staging, name)
+            data = store_generation.read_member(staging, name)
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ExportError("a file did not read back as it was written")
-        store_import.checked_generation(staging)
+        store_generation.checked_generation(staging)
     except GenerationRefused:
         # From None: a refusal can name a sidecar key, and the caller shows only the step.
         raise ExportError("the written generation would not restore") from None
@@ -216,7 +220,7 @@ def write_generation(
 def reserve(final: Path) -> None:
     """Take `final` with an exclusive mkdir; ExportError when it cannot be taken."""
     try:
-        os.mkdir(final, FOLDER_MODE)
+        os.mkdir(final, store_config.FOLDER_MODE)
     except FileExistsError:
         raise ExportError("a generation of that name already exists") from None
     except OSError as error:
@@ -274,7 +278,7 @@ def complete_generations(destination: Path) -> list[Path]:
     return [
         folder
         for folder in stamped_folders(destination, GENERATION_PREFIX)
-        if store_import.is_generation(folder)
+        if store_generation.is_generation(folder)
     ]
 
 
@@ -352,7 +356,7 @@ def record_success(state_dir: Path, generation: Path, now: datetime) -> None:
     """Write `last.json`, privately and atomically, naming the generation just written."""
     document = {LAST_KEY: int(now.timestamp()), "generation": generation.name}
     data = json.dumps(document, sort_keys=True).encode("utf-8")
-    atomic_write.replace_bytes(state_dir / LAST_NAME, data, mode=FILE_MODE)
+    atomic_write.replace_bytes(state_dir / LAST_NAME, data, mode=store_config.FILE_MODE)
 
 
 def prune(folders: list[Path]) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -385,7 +389,7 @@ def run_export(
     unrecorded generation would never be pruned.
     """
     require_aware(now)
-    lock = run_lock.acquire(state_dir / LOCK_NAME, mode=FILE_MODE)
+    lock = run_lock.acquire(state_dir / LOCK_NAME, mode=store_config.FILE_MODE)
     if lock is None:
         return ExportResult(LOCKED, None, ())
     with lock:

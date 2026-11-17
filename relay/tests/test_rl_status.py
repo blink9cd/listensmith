@@ -6,7 +6,7 @@ import dataclasses
 import subprocess
 import unittest
 from collections.abc import Sequence
-from pathlib import Path
+from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import _rl_host_fixtures
@@ -14,6 +14,7 @@ import contract
 import rl_agents
 import rl_config
 import rl_status
+import store_report
 import store_token
 
 
@@ -73,7 +74,7 @@ class ExitCodeTest(StatusTestCase):
         )
         report = self.gather()
         self.assertEqual(report.exit_code, 2)
-        self.assertEqual(self.kinds(report), [rl_status.CANNOT_JUDGE])
+        self.assertEqual(self.kinds(report), [store_report.CANNOT_JUDGE])
         self.assertIn("not valid TOML", report.reasons[0].text)
 
     def test_an_agent_not_loaded_is_1(self) -> None:
@@ -107,12 +108,12 @@ class ExitCodeTest(StatusTestCase):
         report = rl_status.StatusReport(
             (),
             (
-                rl_status.Reason(rl_status.NEEDS_ATTENTION, "a"),
-                rl_status.Reason(rl_status.CANNOT_JUDGE, "b"),
+                store_report.Reason(store_report.NEEDS_ATTENTION, "a"),
+                store_report.Reason(store_report.CANNOT_JUDGE, "b"),
             ),
             (),
         )
-        self.assertEqual(report.exit_code, 2)
+        self.assertEqual(report.exit_code, store_report.EXIT_CANNOT_JUDGE)
 
 
 class FormatTest(StatusTestCase):
@@ -130,10 +131,10 @@ class FormatTest(StatusTestCase):
         self.assertEqual(lines[0], "listensmith relay: NEEDS ATTENTION (exit 1)")
         self.assertTrue(lines[1].startswith("- needs attention: the agent is absent"))
 
-    def test_not_installed_prints_no_address(self) -> None:
+    def test_not_installed_cannot_judge_and_prints_no_address(self) -> None:
         rl_config.config_path(self.home).unlink()
         lines = rl_status.format_lines(self.gather())
-        self.assertEqual(lines[0], "listensmith relay: NOT INSTALLED (exit 2)")
+        self.assertEqual(lines[0], "listensmith relay: CANNOT JUDGE (exit 2)")
         self.assertFalse(any(line.startswith("page:") for line in lines))
 
 
@@ -175,7 +176,7 @@ class SessionLinesTest(StatusTestCase):
         def slow(
             argv: Sequence[str], timeout: float
         ) -> subprocess.CompletedProcess[str]:
-            self.kit.launchd.time += rl_status.SESSION_BUDGET_S + 1
+            self.kit.launchd.time += store_report.SESSION_BUDGET_S + 1
             return self.kit.git.run(argv, timeout)
 
         host = dataclasses.replace(self.kit.host, run=slow)
@@ -186,34 +187,38 @@ class SessionLinesTest(StatusTestCase):
         self.assertIn("unknown, not loaded", lines[0])
 
 
-class BudgetTest(unittest.TestCase):
-    def test_an_unbounded_budget_passes_the_limit_through(self) -> None:
-        budget = rl_status.Budget(lambda: 0.0, None)
-        self.assertEqual(budget.timeout(5.0), 5.0)
+class FrameTest(StatusTestCase):
+    """The report's frame is `store_report`'s: a piece patched there shows here."""
 
-    def test_a_bounded_budget_clamps_and_then_refuses(self) -> None:
-        now = [0.0]
-        budget = rl_status.Budget(lambda: now[0], 3.0)
-        seen: list[float] = []
+    def test_the_lines_are_the_shared_frame_s_with_the_addresses(self) -> None:
+        report = self.gather()
+        with mock.patch.object(
+            store_report, "format_lines", return_value=["invented"]
+        ) as shared:
+            self.assertEqual(rl_status.format_lines(report), ["invented"])
+        stem, _report, notes = shared.call_args.args
+        self.assertEqual(stem, "listensmith relay")
+        self.assertIn(f"page: http://127.0.0.1:{self.port}/", notes)
 
-        def run(
-            argv: Sequence[str], timeout: float
-        ) -> subprocess.CompletedProcess[str]:
-            seen.append(timeout)
-            return _rl_host_fixtures.done(argv, 0)
+    def test_the_session_lines_are_the_shared_frame_s(self) -> None:
+        with mock.patch.object(
+            store_report, "session_lines", return_value=["invented"]
+        ):
+            self.assertEqual(rl_status.session_lines(self.kit.host), ["invented"])
 
-        clamped = budget.clamp(run)
-        clamped(["x"], 10.0)
-        now[0] = 3.0
-        with self.assertRaises(subprocess.TimeoutExpired):
-            clamped(["x"], 10.0)
-        self.assertEqual(seen, [3.0])
+    def test_the_home_is_written_as_the_shared_token(self) -> None:
+        with mock.patch.object(store_report, "HOME_TOKEN", "~"):
+            rows = dict(self.gather().rows)
+        self.assertEqual(rows["~/Music/Albums"], "present")
 
+    def test_the_budget_is_the_shared_one(self) -> None:
+        real = store_report.budgeted
+        with mock.patch.object(store_report, "budgeted", side_effect=real) as shared:
+            self.gather()
+        shared.assert_called_once()
 
-class HomeRedactionTest(unittest.TestCase):
-    def test_the_home_reads_as_the_token(self) -> None:
-        home = Path("/invented/userdir")
-        self.assertEqual(rl_status.redact_home("/invented/userdir/x", home), "$HOME/x")
+    def test_the_report_is_the_shared_kind(self) -> None:
+        self.assertIsInstance(self.gather(), store_report.StatusReport)
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

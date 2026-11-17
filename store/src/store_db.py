@@ -10,6 +10,10 @@ The first submission to claim a key wins its `listens` row; a later one claiming
 key with different content is listed in `conflicts`, and one with the same content is a
 repeat the index ignores.
 
+`open_readonly` is the one read-only opener for every reader outside the server: a `mode=ro`
+URI, so a bug cannot write, create or migrate the file, waiting up to the caller's timeout
+for a writer's lock.
+
 Entry point assumptions: imported only. The caller names the database file; nothing here
 reads a default location. Error messages name settings and versions, never a listen's
 content.
@@ -24,15 +28,18 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, cast
 
+import store_config
+
 SCHEMA_VERSION: Final = 1
 BUSY_TIMEOUT_MS: Final = 10_000
-#: The store's folder holds every listen, so only the owner may list or enter it.
-FOLDER_MODE: Final = 0o700
 #: A listen without `ls_piece` is the play's first piece, the contract's default.
 DEFAULT_PIECE: Final = 1
 #: `ls_media_type` when a listen carries none.
 DEFAULT_MEDIA_TYPE: Final = "music"
 MS_PER_SECOND: Final = 1000
+#: SQLite's INTEGER is signed 64 bits; Python raises OverflowError binding past it.
+INT64_MIN: Final = -(2**63)
+INT64_MAX: Final = 2**63 - 1
 
 _TRUTH = """
 CREATE TABLE IF NOT EXISTS submissions (
@@ -176,6 +183,20 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def open_readonly(path: Path, *, timeout: float) -> sqlite3.Connection | None:
+    """`path` opened so that any write through it fails, rows named; None with no file.
+
+    Waits up to `timeout` seconds for a writer's lock, zero meaning not at all. A missing
+    path, or one that is not a file, is None rather than an error, and is never created.
+    """
+    if not path.is_file():
+        return None
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Bring the schema to SCHEMA_VERSION: any lower version rebuilds the derived tables."""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -193,8 +214,12 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 
 def open_store(path: Path) -> sqlite3.Connection:
-    """Open the store at `path`, creating its private folder and schema when absent."""
-    path.parent.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
+    """Open the store at `path`, creating its private folder and schema when absent.
+
+    The folder holds every listen, so one made here is owner-only; one already there
+    keeps its mode, since the user may have chosen it.
+    """
+    store_config.make_private_folder(path.parent, keep_existing=True)
     conn = connect(path)
     try:
         migrate(conn)
@@ -227,6 +252,11 @@ def rebuild_derived(conn: sqlite3.Connection) -> None:
 def as_object(value: object) -> dict[str, object]:
     """A JSON object the contract has already checked; the one typed view of it."""
     return cast(dict[str, object], value)
+
+
+def fits(value: object, scale: int = 1) -> bool:
+    """True when `value` is a real int (not bool or float) that fits 64 bits once scaled."""
+    return type(value) is int and INT64_MIN <= value * scale <= INT64_MAX
 
 
 def as_int(value: object) -> int:

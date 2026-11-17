@@ -7,14 +7,17 @@ remembers how far into the store the last run read. A failed row carries a retry
 doubles from a day to a cap of a week; a `sure`, `review` or `no_match` row is held and never
 asked again until an override clears it.
 
-Schema 2 changed the artist and album keys (`ln_names`); opening a schema-1 cache moves
-each row to the key its stored names now give, in one transaction, and drops a row whose
-names are missing, whose new key another row already holds, or that names a photo or cover
-file (named after the old key, which another name may now fetch under), so that one is
-fetched again. A row whose key does not change keeps everything.
+Schemas 2, 3 and 4 changed the artist and album keys (`ln_names`); opening an older cache
+moves each row to the key its stored names now give, in one transaction, and drops a row
+whose names are missing, whose new key another row already holds, or that names a photo or
+cover file (named after the old key, which another name may now fetch under), so that one
+is fetched again. The dropped row's file stays on disk, named by no row: the cache never
+deletes a file. A row whose key does not change keeps everything. The move reads the live
+key of each stored name, so one pass serves a cache of any older schema.
 
 Entry point assumptions: imported only. The caller names the database file; the folder is
-made owner-only and the file owner-only before SQLite creates its sidecars.
+made owner-only and the file owner-only, with `store_config`'s modes, before SQLite creates
+its sidecars.
 """
 
 from __future__ import annotations
@@ -30,16 +33,17 @@ from typing import Final
 
 import ln_libs  # noqa: F401 - keeps the import order uniform across modules
 import ln_names
+import store_config
 from ln_types import Verdict
 
 #: 2: the artist and album keys keep every script's letters and the qualifiers.
-SCHEMA_VERSION: Final = 2
+#: 3: they delete variation selectors, so an emoji drawn two ways is one name.
+#: 4: they compose again what casefold splits off a letter, so a key keys to itself.
+SCHEMA_VERSION: Final = 4
 RETRY_FIRST_S: Final = 86_400
 RETRY_CAP_S: Final = 7 * 86_400
 BUSY_TIMEOUT_MS: Final = 10_000
 MS_PER_SECOND: Final = 1000
-FOLDER_MODE: Final = 0o700
-FILE_MODE: Final = 0o600
 #: The cursor row that remembers how far into the store the last run read.
 CURSOR_NAME: Final = "store_listen_id"
 #: The `meta` keys the watch loop writes and `status` reads: the epoch seconds of the
@@ -125,10 +129,10 @@ def retry_at(now: int, attempts: int) -> int:
 
 def _connect(path: Path) -> sqlite3.Connection:
     """Open `path` with WAL, foreign keys and a busy timeout; owner-only from the start."""
-    path.parent.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
-    path.parent.chmod(FOLDER_MODE)
-    os.close(os.open(path, os.O_CREAT | os.O_RDWR, FILE_MODE))
-    path.chmod(FILE_MODE)
+    store_config.make_private_folder(path.parent)
+    os.close(os.open(path, os.O_CREAT | os.O_RDWR, store_config.FILE_MODE))
+    # os.open's mode is cut by the umask and ignored for a file already there.
+    path.chmod(store_config.FILE_MODE)
     conn = sqlite3.connect(
         path, timeout=BUSY_TIMEOUT_MS / MS_PER_SECOND, isolation_level=None
     )
@@ -209,7 +213,7 @@ def _cover_key_now(row: sqlite3.Row) -> str | None:
 
 
 def _upgrade_keys(conn: sqlite3.Connection) -> None:
-    """Move every artist and album-cover row to its schema-2 key; see the module."""
+    """Move every artist and album-cover row to its current key; see the module."""
     # The candidates follow their artist inside the transaction, so the foreign key is
     # checked at the commit, once both sides have moved.
     conn.execute("PRAGMA defer_foreign_keys=ON")

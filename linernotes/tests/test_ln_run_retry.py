@@ -11,8 +11,8 @@ import ln_cache
 import ln_cover
 import ln_names
 import ln_run
+from _ln_cases import NOW, PLAY_1, PLAY_2, RunCase, catalog_listen
 from ln_types import ArtistSeed, Context, CoverRequest, Outcome
-from test_ln_run import NOW, PLAY_1, PLAY_2, RunCase, catalog_listen
 
 
 class RetryDueTest(RunCase):

@@ -24,11 +24,10 @@ import ln_cli
 import ln_names
 import ln_overrides
 import ln_run
+from _ln_cases import SEED, CliCase, RunCase, settle_artist
 from _ln_fixtures import MBID_2
 from _ln_host_fixtures import NOW_EPOCH
 from ln_types import ArtistSeed, Candidate, Context, Outcome, Verdict
-from test_ln_cli import CliCase
-from test_ln_run import SEED, RunCase, settle_artist
 
 #: ESC opening an OSC 8 hyperlink, then a right-to-left override: both act on a terminal.
 ESC: str = "\x1b"

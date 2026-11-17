@@ -167,7 +167,18 @@ class CappedReader:
         return self._handle.read(max(0, min(want, remaining)))
 
     def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
-        """Move to `offset` from `whence`, as the file's own `seek` does."""
+        """Move to `offset` from `whence`, as the file's own `seek` does.
+
+        Refused, unmoved, when the target lies farther past the file's end than the
+        whole budget could read. mutagen skips an atom by seeking past its declared
+        length, and a target that far is one a filesystem may refuse itself (ext4 fails
+        it with EINVAL), which mutagen reports as a malformed file, not one over cap.
+        """
+        size = os.fstat(self._handle.fileno()).st_size
+        bases = {os.SEEK_SET: 0, os.SEEK_CUR: self._handle.tell(), os.SEEK_END: size}
+        # An unknown `whence` goes on to the file's own seek, which rejects it.
+        if bases.get(whence, 0) + offset > size + self._budget:
+            self._refuse()
         return self._handle.seek(offset, whence)
 
     def tell(self) -> int:

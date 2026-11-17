@@ -106,6 +106,28 @@ class CappedReaderTest(unittest.TestCase):
         reader.seek(20)
         self.assertEqual(reader.read(4), b"")  # past the end: nothing, not an error
 
+    def test_a_seek_within_the_budget_past_the_end_moves(self) -> None:
+        reader = self.reader(b"0123456789", 4, budget=6)
+        for offset, whence in ((16, os.SEEK_SET), (6, os.SEEK_END), (16, os.SEEK_CUR)):
+            with self.subTest(whence=whence):
+                reader.seek(0)
+                self.assertEqual(reader.seek(offset, whence), 16)
+        self.assertFalse(reader.refused)
+
+    def test_a_seek_farther_past_the_end_than_the_budget_is_refused_unmoved(
+        self,
+    ) -> None:
+        # Regression: a target that far is one some filesystems refuse themselves (ext4
+        # with EINVAL), which mutagen reported as a malformed file, not one over cap.
+        for offset, whence in ((17, os.SEEK_SET), (7, os.SEEK_END), (15, os.SEEK_CUR)):
+            with self.subTest(whence=whence):
+                reader = self.reader(b"0123456789", 4, budget=6)
+                reader.seek(2)
+                with self.assertRaises(rl_capped.ReadOverCap):
+                    reader.seek(offset, whence)
+                self.assertTrue(reader.refused)
+                self.assertEqual(reader.tell(), 2)
+
     def test_a_large_read_peaks_at_about_its_own_size(self) -> None:
         # Regression: chunks were joined into a copy, so a read peaked at twice its size.
         reader = self.reader(

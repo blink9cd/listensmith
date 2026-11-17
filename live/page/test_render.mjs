@@ -55,8 +55,8 @@ test("timed: art left, lyrics right, and the current line and word marked", () =
   );
   // The art's alt is the record's own words: the album, when it has one.
   assert.equal(img.getAttribute("alt"), view.track.album);
-  // Nothing is drawn under the art: it keeps the pane's full height.
-  assert.equal(root.querySelector(".art-pane").children.length, 1);
+  // The art's own frame holds the image alone; the caption sits below it.
+  assert.equal(root.querySelector(".art-frame").children.length, 1);
 });
 
 test("timed: a wordless line is marked whole, with no word emphasized", () => {
@@ -109,12 +109,11 @@ test("stale dims through its state class and keeps the lyrics drawn", () => {
     "state-stale",
     "step-timed",
   ]);
-  // 140 s is past the last stamp (90 s).
-  assert.equal(text(root.querySelector(".line.is-current")), "Ferry bells");
+  // 140 s is past the end mark's start (120 s), so the mark is current.
+  assert.ok(root.querySelector(".is-current").classList.contains("end-mark"));
 });
 
-test("untimed: the text beside a placeholder, scrolled by the song's share", () => {
-  const view = views["paused-untimed"];
+test("untimed: the text beside a placeholder, its shift written", () => {
   const root = drawView("paused-untimed", { lyrics: untimedLyrics() });
   assert.deepEqual(classes(root), [
     "layout-split",
@@ -123,8 +122,8 @@ test("untimed: the text beside a placeholder, scrolled by the song's share", () 
   ]);
   const block = root.querySelector(".lyrics-pane .lyrics-untimed");
   assert.equal(block.textContent, untimedLyrics().text);
-  const fraction = Number(block.style.getPropertyValue("--scroll-fraction"));
-  assert.equal(fraction, view.position_seconds / view.track.duration_seconds);
+  // jsdom has no layout, so every size is 0 and the shift with it.
+  assert.equal(block.style.getPropertyValue("--lyrics-shift"), "0px");
   // The view says no art, so the tile is the placeholder, with no text.
   const tile = root.querySelector(".art-pane .art-placeholder");
   assert.equal(tile.textContent, "");

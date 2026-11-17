@@ -28,6 +28,7 @@ import rl_fetch
 import rl_relay
 import rl_resources
 import rl_server
+import store_config
 import store_token
 from _rl_host_fixtures import done
 
@@ -97,6 +98,13 @@ class ParserTest(unittest.TestCase):
         self.assertIn("nothing when healthy or not installed", self.help_of("status"))
         self.assertIn("--no-fetch", self.help_of("serve"))
 
+    def test_the_help_names_the_token_and_the_config_as_a_tilde(self) -> None:
+        text = self.help_of("serve")
+        shown = store_config.HELP_HOME
+        for path in (store_token.token_path(shown), rl_config.config_path(shown)):
+            with self.subTest(path=path):
+                self.assertIn(str(path), text)
+
     def test_no_command_and_a_bad_bind_are_usage_errors(self) -> None:
         for argv in ([], ["serve", "--bind", "not-an-address"]):
             with (
@@ -154,6 +162,11 @@ class InstallCommandTest(CliTestCase):
 
 
 class StatusCommandTest(CliTestCase):
+    def test_a_status_that_cannot_judge_says_so_and_exits_2(self) -> None:
+        self.assertEqual(self.main("status"), 2)
+        first = self.kit.out.getvalue().splitlines()[0]
+        self.assertEqual(first, "listensmith relay: CANNOT JUDGE (exit 2)")
+
     def test_status_exits_by_its_report(self) -> None:
         self.assertEqual(self.main("status"), 2)
         self.install()
@@ -241,7 +254,7 @@ class ServeTest(CliTestCase):
         self.assertEqual(kwargs["local_name"], LOCAL)
         index = (rl_cli.LIVE_DIR / "index.html").read_bytes()
         self.assertEqual(kwargs["static"]["index.html"][0], index)
-        self.assertEqual(set(kwargs["static"]), set(rl_server.STATIC_FILES))
+        self.assertEqual(set(kwargs["static"]), set(rl_resources.STATIC_FILES))
         self.assertIs(kwargs["log"], self.host.err)
         ((server, relay_),) = self.looped
         self.assertIs(server, SERVER)

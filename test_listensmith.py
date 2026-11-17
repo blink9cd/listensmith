@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import re
+import runpy
 import sys
 import tempfile
 import unittest
@@ -23,7 +24,11 @@ import listensmith
 _HERE = Path(__file__).resolve().parent
 # The tree-killing runner, found the way the dispatcher finds its own libraries.
 sys.path.append(
-    str(listensmith._sibling_library("bounded_run", Path(__file__).resolve()))
+    str(
+        listensmith.store_libs.root_library(
+            "bounded_run", Path(listensmith.store_libs.__file__).resolve()
+        )
+    )
 )
 import bounded_run  # noqa: E402 - import follows the sys.path line above
 
@@ -81,34 +86,35 @@ class DispatchTest(unittest.TestCase):
         for name in listensmith.COMMANDS:
             self.assertIn(name, err.getvalue())
 
-    def test_version_prints_the_project_version(self) -> None:
+    def test_version_prints_the_contracts_project_version(self) -> None:
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+        with (
+            mock.patch.object(contract, "project_version", return_value="9.9.9-reader"),
+            contextlib.redirect_stdout(out),
+            self.assertRaises(SystemExit) as stop,
+        ):
             listensmith.main(["--version"])
         self.assertEqual(stop.exception.code, 0)
-        self.assertIn(listensmith.project_version(), out.getvalue())
-        self.assertNotEqual(listensmith.project_version(), listensmith.UNKNOWN_VERSION)
+        self.assertEqual(out.getvalue(), "python listensmith.py 9.9.9-reader\n")
 
-    def test_an_unreadable_manifest_reads_as_unknown(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            bad = Path(folder) / "pyproject.toml"
-            bad.write_text("[project\n", encoding="utf-8", newline="\n")
-            for path in (bad, Path(folder) / "absent.toml"):
-                with self.subTest(path=path.name):
-                    self.assertEqual(
-                        listensmith.project_version(path), listensmith.UNKNOWN_VERSION
-                    )
-            for text in ("[project]\nversion = 1\n", "[tool]\n"):
-                bad.write_text(text, encoding="utf-8", newline="\n")
-                self.assertEqual(
-                    listensmith.project_version(bad), listensmith.UNKNOWN_VERSION
-                )
 
-    def test_a_missing_shared_library_fails_the_import_by_name(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            start = Path(folder) / "listensmith.py"
-            with self.assertRaisesRegex(ImportError, "shared library absent_lib"):
-                listensmith._sibling_library("absent_lib", start)
+class BootstrapTest(unittest.TestCase):
+    """The dispatcher's libraries come from the store's one library lookup."""
+
+    def test_each_library_comes_from_the_stores_lookup(self) -> None:
+        with (
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch.object(
+                listensmith.store_libs,
+                "root_library",
+                side_effect=lambda name, _: Path("seen") / name,
+            ),
+        ):
+            runpy.run_path(str(_HERE / "listensmith.py"))
+            on_path = list(sys.path)
+        for name in listensmith._LIBRARIES:
+            with self.subTest(library=name):
+                self.assertIn(str(Path("seen") / name), on_path)
 
 
 class LoadTest(unittest.TestCase):

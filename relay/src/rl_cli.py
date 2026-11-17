@@ -46,6 +46,7 @@ from rl_tracks import Tracks
 import contract
 import ln_host
 import ln_paths
+import store_report
 import store_token
 
 #: Exit codes shared by every command.
@@ -94,7 +95,7 @@ def say(host: Host, line: str) -> None:
 
 def complain(host: Host, line: str) -> None:
     """Print one `ERROR:` line on the host's stderr, the home folder written as `$HOME`."""
-    print(f"ERROR: {rl_status.redact_home(line, host.home)}", file=host.err)
+    print(f"ERROR: {store_report.redact_home(line, host.home)}", file=host.err)
 
 
 def error_kind(error: OSError) -> str:
@@ -152,7 +153,7 @@ def serve(
         return EXIT_CANNOT
     token = store_token.read_token(store_token.token_path(host.home), uid=host.uid)
     try:
-        static = rl_resources.load_static(LIVE_DIR, rl_server.STATIC_FILES)
+        static = rl_resources.load_static(LIVE_DIR, rl_resources.STATIC_FILES)
     except OSError as error:
         complain(host, f"the live page's files cannot be read: {error_kind(error)}")
         return EXIT_CANNOT
@@ -183,7 +184,7 @@ def serve(
 
 def run_serve(host: Host, args: argparse.Namespace) -> int:
     """Serve in the foreground, as the agent runs it."""
-    fetch = None if args.no_fetch else ln_host.real_fetch()
+    fetch = None if args.no_fetch else ln_host.real_fetch(host.home)
     bind = rl_serving.EVERY_INTERFACE if args.bind is None else args.bind
     return serve(host, bind=bind, fetch=fetch)
 

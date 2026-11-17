@@ -9,14 +9,15 @@ failed lookup past its retry time (a failed artist with no listens in the store 
 apart, since only `bulk --retry-failed` retries it), a watch pass that failed since the
 last good one, a loaded watch agent with no good pass in `STALE_AFTER_S`, or an
 unreadable cache. The review backlog is counted in the rows but never makes it 1: it is
-the listener's queue, not a fault. The shape is the store's `store_status`, copied rather
-than imported because the store's checks are the store's.
+the listener's queue, not a fault. A time no calendar holds reads "out of range". The
+report's frame (its reasons, exit codes, lines, budget and times) is the store's
+`store_report`; this module holds linernotes' checks.
 
 `session_lines` is the `status --session-check` view: nothing when the watch plist
 is absent, otherwise one line per reason with the home folder as `$HOME`, and one line,
-never a traceback, when the check itself fails. Every launchctl call and the cache's wait
-for a lock are clamped to what remains of `SESSION_BUDGET_S`. A reason never names an
-album or a listen. It holds counts, types, and text quoted from elsewhere: a failed fetch's
+never a traceback, when the check itself fails. Every launchctl call, and the cache's and
+the store's waits for a lock, are clamped to what remains of `SESSION_BUDGET_S`. A reason
+never names an album or a listen. It holds counts, types, and text quoted from elsewhere: a failed fetch's
 host and path, a refused overrides entry (which names the artist), or a config error (which
 may name a file, the home folder written as `$HOME`). Every quoted text is reduced to
 printable ASCII and capped at `QUOTED_REASON_MAX` (`ln_http.printable`), so a hostile URL
@@ -27,11 +28,8 @@ Entry point assumptions: imported only, with `src/` on `sys.path`.
 
 from __future__ import annotations
 
-import dataclasses
 import sqlite3
-import subprocess
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final
@@ -51,30 +49,19 @@ from ln_http import printable
 import contract
 import launchd_agent
 import store_config
+import store_report
 from store_db import StoreError
 
-EXIT_HEALTHY, EXIT_ATTENTION, EXIT_CANNOT_JUDGE = 0, 1, 2
-SESSION_BUDGET_S: Final = 20.0
 #: How long a loaded watch agent may go without a good pass before it needs attention.
 STALE_AFTER_S: Final = 10 * ln_run.WATCH_INTERVAL_S
 #: The longest text a reason quotes. Wider than the fetch layer's `REASON_MAX`, which caps
 #: only a host and path: a stored reason adds its status and the L4 hint after that.
 QUOTED_REASON_MAX: Final = 200
-#: The bound on waiting for the cache.
-CACHE_TIMEOUT_S: Final = 2.0
-NEEDS_ATTENTION: Final = "needs attention"
-CANNOT_JUDGE: Final = "cannot judge"
-HOME_TOKEN: Final = "$HOME"
 #: The command a session line points the reader at.
 DETAILS: Final = f"{contract.DISPATCHER_COMMAND} linernotes status"
 #: The prefix of every line linernotes prints about itself.
 STEM: Final = "listensmith linernotes"
 _NONE: Final = "none"
-_VERDICTS: Final = {
-    EXIT_HEALTHY: "HEALTHY",
-    EXIT_ATTENTION: "NEEDS ATTENTION",
-    EXIT_CANNOT_JUDGE: "CANNOT JUDGE",
-}
 #: The states each table's row counts, with the words it prints.
 _ARTIST_STATES: Final = (
     ("sure", "sure"), ("review", "review"), ("no_match", "no match"), ("failed", "failed"),
@@ -84,80 +71,15 @@ _COVER_STATES: Final = (("held", "held"), ("review", "review"), ("failed", "fail
 _FOLDER_ONLY: Final = "known only from the albums folder"
 _BULK_RETRY: Final = "run `bulk --retry-failed`"
 
-Row = tuple[str, str]
 
-
-@dataclass(frozen=True)
-class Reason:
-    """One thing wrong: its kind ("needs attention" or "cannot judge") and its text."""
-
-    kind: str
-    text: str
-
-
-@dataclass(frozen=True)
-class StatusReport:
-    """What status shows: the rows, then the reasons."""
-
-    rows: tuple[Row, ...]
-    reasons: tuple[Reason, ...]
-
-    @property
-    def exit_code(self) -> int:
-        """2 when any reason cannot judge, else 1 when any needs attention, else 0."""
-        kinds = {reason.kind for reason in self.reasons}
-        if CANNOT_JUDGE in kinds:
-            return EXIT_CANNOT_JUDGE
-        return EXIT_ATTENTION if kinds else EXIT_HEALTHY
-
-
-class Budget:
-    """What remains of a time budget, read from a monotonic `clock`; None is unbounded."""
-
-    def __init__(self, clock: Callable[[], float], budget_s: float | None) -> None:
-        """Fix the deadline now, `budget_s` from the clock's reading."""
-        self.clock = clock
-        self.deadline = None if budget_s is None else clock() + budget_s
-
-    def timeout(self, limit: float) -> float:
-        """`limit`, clamped to what remains; zero or less once the budget is spent."""
-        if self.deadline is None:
-            return limit
-        return min(limit, self.deadline - self.clock())
-
-    def clamp(self, run: launchd_agent.RunCmd) -> launchd_agent.RunCmd:
-        """`run` with each call's timeout clamped; a call with nothing left is not started."""
-
-        def clamped(
-            argv: Sequence[str], timeout: float
-        ) -> subprocess.CompletedProcess[str]:
-            remaining = self.timeout(timeout)
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(list(argv), 0)
-            return run(argv, remaining)
-
-        return clamped
-
-
-class _Found:
-    """The rows and reasons gathered so far."""
+class _Found(store_report.Found):
+    """The rows and reasons gathered so far, and what the progress check needs."""
 
     def __init__(self) -> None:
-        self.rows: list[Row] = []
-        self.reasons: list[Reason] = []
+        super().__init__()
         #: The last good watch pass, and whether the cache could be read to learn it.
         self.last_pass_ok_at: int | None = None
         self.cache_read = True
-
-    def row(self, label: str, value: str, attention: str | None = None) -> None:
-        """Add a row, and a needs-attention reason when `attention` is given."""
-        self.rows.append((label, value))
-        if attention is not None:
-            self.reasons.append(Reason(NEEDS_ATTENTION, attention))
-
-    def report(self) -> StatusReport:
-        """Everything found."""
-        return StatusReport(tuple(self.rows), tuple(self.reasons))
 
 
 def check_agent(found: _Found, host: Host, name: str, label: str) -> bool:
@@ -167,14 +89,6 @@ def check_agent(found: _Found, host: Host, name: str, label: str) -> bool:
     problem = None if loaded else f"the {name} agent is {state.value}, not loaded"
     found.row(f"{name} agent", state.value, problem)
     return loaded
-
-
-def local_time_text(seconds: int, now: datetime) -> str:
-    """Epoch `seconds` in `now`'s zone, to the second; the raw number when out of range."""
-    try:
-        return datetime.fromtimestamp(seconds, now.tzinfo).isoformat(timespec="seconds")
-    except (OverflowError, OSError, ValueError):
-        return str(seconds)
 
 
 def _counts(conn: sqlite3.Connection, table: str) -> dict[str, int]:
@@ -215,37 +129,51 @@ def _past(count: int) -> str:
     return "is past its" if count == 1 else "are past their"
 
 
-def _folder_only(store_db: Path, due: Sequence[sqlite3.Row]) -> set[str]:
+def lock_wait(budget: store_report.Budget, ceiling_s: float) -> float:
+    """A lock wait of at most `ceiling_s`, clamped to the budget and never negative."""
+    return max(budget.timeout(ceiling_s), 0)
+
+
+def _folder_only(
+    store_db: Path, due: Sequence[sqlite3.Row], budget: store_report.Budget
+) -> set[str]:
     """The keys of the due artists the store has no albums heard for, as a retry needs."""
     keys = {str(row["key"]) for row in due if row["kind"] == "artist"}
     try:
-        heard = ln_store_read.albums_for(store_db, keys)
+        heard = ln_store_read.albums_for(
+            store_db, keys, timeout=lock_wait(budget, ln_store_read.STORE_TIMEOUT_S)
+        )
     except (sqlite3.Error, StoreError):
         return set()  # the store cannot say; count every failure with the rest
     return keys - set(heard)
 
 
 def check_failures(
-    found: _Found, conn: sqlite3.Connection, now: int, store_db: Path
+    found: _Found,
+    conn: sqlite3.Connection,
+    now: int,
+    store_db: Path,
+    budget: store_report.Budget,
 ) -> None:
     """Failed lookups past their retry time need attention, naming the newest reason.
 
     A due artist with no listens in the store is counted in a reason of its own, because a
-    watch pass cannot retry it (`ln_run._retry_due`) and only `bulk` can.
+    watch pass cannot retry it (`ln_run._retry_due`) and only `bulk` can. The store's
+    read waits no longer than `budget` allows.
     """
     due = conn.execute(ln_cache.DUE_FAILURES, {"now": now}).fetchall()
     found.row("failures past their retry time", str(len(due)))
-    folder_only = _folder_only(store_db, due)
+    folder_only = _folder_only(store_db, due, budget)
     rest = [r for r in due if not (r["kind"] == "artist" and r["key"] in folder_only)]
     if rest:
         newest = max(rest, key=lambda row: int(row["fetched_at"]))
-        found.reasons.append(Reason(NEEDS_ATTENTION, (
+        found.reasons.append(store_report.Reason(store_report.NEEDS_ATTENTION, (
             f"{_plural(len(rest), 'failed lookup')} {_past(len(rest))} retry time; "
             f"newest: {_quoted(str(newest['reason']))}"
         )))  # fmt: skip
     if folder_only:
         count = len(folder_only)
-        found.reasons.append(Reason(NEEDS_ATTENTION, (
+        found.reasons.append(store_report.Reason(store_report.NEEDS_ATTENTION, (
             f"{_plural(count, 'failed artist')} {_FOLDER_ONLY} {_past(count)} retry "
             f"time; {_BULK_RETRY}"
         )))  # fmt: skip
@@ -261,31 +189,36 @@ def check_last_pass(found: _Found, conn: sqlite3.Connection, now: datetime) -> N
         reason = _quoted(
             ln_cache.get_meta(conn, ln_cache.PASS_FAILED_REASON) or "unknown"
         )
-        when = local_time_text(int(failed_at), now)
+        when = store_report.shown_time(int(failed_at), now)
         found.row(
             "last watch pass",
             f"failed ({reason})",
             f"the last watch pass failed ({reason}) at {when}; the watch log has the detail",
         )
     elif ok_at is not None:
-        found.row("last watch pass", f"ok at {local_time_text(int(ok_at), now)}")
+        found.row(
+            "last watch pass", f"ok at {store_report.shown_time(int(ok_at), now)}"
+        )
     else:
         found.row("last watch pass", _NONE)
 
 
-def check_cache(found: _Found, host: Host, paths: Paths, budget: Budget) -> None:
+def check_cache(
+    found: _Found, host: Host, paths: Paths, budget: store_report.Budget
+) -> None:
     """The cache's rows, read only; an unreadable cache needs attention."""
     path = paths.cache_db
     try:
-        conn = ln_read.open_readonly(
-            path, timeout=max(budget.timeout(CACHE_TIMEOUT_S), 0)
+        conn = ln_store_read.open_readonly(
+            path, timeout=lock_wait(budget, ln_read.READ_TIMEOUT_S)
         )
         if conn is None:
             found.row("cache", "none yet")
             return
         try:
             check_counts(found, conn)
-            check_failures(found, conn, int(host.now().timestamp()), paths.store_db)
+            now = int(host.now().timestamp())
+            check_failures(found, conn, now, paths.store_db, budget)
             check_last_pass(found, conn, host.now())
         finally:
             conn.close()
@@ -309,9 +242,9 @@ def check_progress(found: _Found, host: Host, plist: Path) -> None:
             return  # removed meanwhile: the next status run sees it not installed
     now = host.now()
     if now.timestamp() - reference > STALE_AFTER_S:
-        when = local_time_text(reference, now)
-        found.reasons.append(Reason(
-            NEEDS_ATTENTION, f"the watch agent has not finished a pass since {when}"
+        when = store_report.shown_time(reference, now)
+        found.reasons.append(store_report.Reason(
+            store_report.NEEDS_ATTENTION, f"the watch agent has not finished a pass since {when}"
         ))  # fmt: skip
 
 
@@ -321,8 +254,12 @@ def check_config(found: _Found, host: Host) -> bool:
         albums = ln_paths.read_albums_dir(host.home)
     except store_config.ConfigError as error:
         found.row("config", "unreadable")
-        text = _quoted(redact_home(str(error), host.home))
-        found.reasons.append(Reason(CANNOT_JUDGE, f"the config cannot be read: {text}"))
+        text = _quoted(store_report.redact_home(str(error), host.home))
+        found.reasons.append(
+            store_report.Reason(
+                store_report.CANNOT_JUDGE, f"the config cannot be read: {text}"
+            )
+        )
         return False
     found.row("albums folder", _NONE if albums is None else str(albums))
     return True
@@ -344,25 +281,17 @@ def check_overrides(found: _Found, host: Host) -> None:
     found.row("overrides", _plural(count, "ruling"))
 
 
-def budgeted(host: Host, budget: Budget) -> Host:
-    """`host` with its launchctl calls clamped to `budget`."""
-    launchctl = dataclasses.replace(
-        host.launchctl, run=budget.clamp(host.launchctl.run)
-    )
-    return dataclasses.replace(host, launchctl=launchctl)
-
-
-def gather(host: Host, *, budget_s: float | None = None) -> StatusReport:
+def gather(host: Host, *, budget_s: float | None = None) -> store_report.StatusReport:
     """Every check, each adding a row and, when wrong, a reason."""
     plist = ln_agents.plist_path(host.home, ln_agents.WATCH_LABEL)
     if not plist.exists():
-        return StatusReport(
+        return store_report.StatusReport(
             (("watch agent", "not installed"),),
-            (Reason(CANNOT_JUDGE, "not installed"),),
+            (store_report.Reason(store_report.CANNOT_JUDGE, "not installed"),),
         )
     found = _Found()
-    budget = Budget(host.launchctl.clock, budget_s)
-    host = budgeted(host, budget)
+    budget = store_report.Budget(host.launchctl.clock, budget_s)
+    host = store_report.budgeted(host, budget)
     watch_loaded = check_agent(found, host, "watch", ln_agents.WATCH_LABEL)
     if ln_agents.plist_path(host.home, ln_agents.DAILY_LABEL).exists():
         check_agent(found, host, "daily", ln_agents.DAILY_LABEL)
@@ -377,34 +306,18 @@ def gather(host: Host, *, budget_s: float | None = None) -> StatusReport:
     return found.report()
 
 
-def format_lines(report: StatusReport) -> list[str]:
+def format_lines(report: store_report.StatusReport) -> list[str]:
     """What `status` prints: the verdict, each reason, then the rows as a table."""
-    code = report.exit_code
-    lines = [f"{STEM}: {_VERDICTS[code]} (exit {code})"]
-    lines += [f"- {reason.kind}: {reason.text}" for reason in report.reasons]
-    lines += ["", "| Item | State |", "| --- | --- |"]
-    lines += [f"| {label} | {value} |" for label, value in report.rows]
-    return lines
-
-
-def redact_home(text: str, home: Path) -> str:
-    """`text` with the home folder written as `$HOME`."""
-    return text.replace(str(home), HOME_TOKEN)
+    return store_report.format_lines(STEM, report)
 
 
 def session_lines(host: Host) -> list[str]:
     """One line per reason, home redacted; none when not installed; never raises."""
-    try:
-        if not ln_agents.plist_path(host.home, ln_agents.WATCH_LABEL).exists():
-            return []
-        report = gather(host, budget_s=SESSION_BUDGET_S)
-        return [
-            redact_home(
-                f"{STEM}: {reason.kind} -- {reason.text}; details: {DETAILS}", host.home
-            )
-            for reason in report.reasons
-        ]
-    # Broad on purpose: a session check's failure must be one line, never a traceback, and the
-    # line names the type alone, so no value a message might hold is ever printed.
-    except Exception as error:  # noqa: BLE001 - reported as the one failure line
-        return [f"{STEM}: session check failed -- unexpected {type(error).__name__}"]
+    watch = ln_agents.WATCH_LABEL
+    return store_report.session_lines(
+        STEM,
+        DETAILS,
+        host.home,
+        installed=lambda: ln_agents.plist_path(host.home, watch).exists(),
+        gather=lambda: gather(host, budget_s=store_report.SESSION_BUDGET_S),
+    )

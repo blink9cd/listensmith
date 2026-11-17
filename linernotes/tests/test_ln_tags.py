@@ -5,8 +5,10 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import _ln_fixtures  # noqa: F401 - first: puts src/ and the libraries on sys.path
+import ln_musicbrainz
 import ln_tags
 from _ln_fixtures import ARTIST, MBID_1, MBID_2, temp_home
 from ln_types import ArtistSeed
@@ -151,6 +153,15 @@ class SeedsTest(TagsCase):
         root = self.make_album("x", "y", [{"TPE1": ARTIST, "TALB": "Night Ferry"}])
         [seed] = ln_tags.seeds_from_folder(root, on_skip=self.fail)
         self.assertEqual(seed, ArtistSeed(ARTIST, frozenset({"Night Ferry"}), None))
+
+    def test_an_mbid_is_read_by_the_one_musicbrainz_check(self) -> None:
+        # One MBID pattern, `ln_musicbrainz.valid_mbid`, for every reader.
+        root = self.make_album("a", "b", [{"TPE2": ARTIST, "AAMBID": MBID_1}])
+        [seed] = ln_tags.seeds_from_folder(root, on_skip=self.fail)
+        self.assertEqual(seed.mbid, MBID_1)
+        with mock.patch.object(ln_musicbrainz, "valid_mbid", return_value=False):
+            [seed] = ln_tags.seeds_from_folder(root, on_skip=self.fail)
+        self.assertIsNone(seed.mbid)
 
     def test_two_mbids_give_none(self) -> None:
         root = self.make_album(

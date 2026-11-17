@@ -52,9 +52,10 @@ _PREREQUISITES: Final = (
     "Prerequisites: the Python release requires-python names in the project's "
     "pyproject.toml, with its pinned mutagen; macOS for the agent (install, uninstall, "
     "status). install and serve need the token the store makes, "
-    f"~/.config/listensmith/token, so `{contract.DISPATCHER_COMMAND} store install` runs "
-    "first; serve also needs the config install writes, "
-    "~/.config/listensmith/relay.toml. See relay.md."
+    f"{store_token.token_path(store_config.HELP_HOME)}, so "
+    f"`{contract.DISPATCHER_COMMAND} store install` runs first; serve also needs the "
+    f"config install writes, {rl_config.config_path(store_config.HELP_HOME)}. "
+    "See relay.md."
 )
 _TOP_EXITS: Final = (
     "Exit codes: 0 done or, for status, healthy; 1 status needs attention; 2 could not "

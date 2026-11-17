@@ -6,10 +6,12 @@ import socket
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import _rl_fixtures
 import _rl_host_fixtures
 import launchd_agent
+import make_library  # the sample's builders, on sys.path once _rl_fixtures is imported
 import mutagen
 from mutagen.flac import FLAC
 from mutagen.id3 import ID3
@@ -133,6 +135,40 @@ class AudioFileTest(unittest.TestCase):
         tags = FLAC(path)
         self.assertNotIn("album", tags)
         self.assertEqual(tags.pictures, [])
+
+
+class SharedBuildersTest(unittest.TestCase):
+    """The fixtures build their MP3s and PNGs with the sample's builders, not a copy."""
+
+    def setUp(self) -> None:
+        self.folder = _rl_fixtures.temp_home(self)
+
+    def test_the_mp3_audio_is_the_samples_silent_frames(self) -> None:
+        marker = b"invented audio"
+        with mock.patch.object(make_library, "silent_mp3", return_value=marker):
+            path = _rl_fixtures.make_mp3(
+                self.folder / "song.mp3", title="T", artist="A", album=None
+            )
+        self.assertTrue(path.read_bytes().endswith(marker))
+
+    def test_the_png_chunks_come_from_the_samples_chunk_writer(self) -> None:
+        with mock.patch.object(
+            make_library, "png_chunk", wraps=make_library.png_chunk
+        ) as writer:
+            png = _rl_fixtures.tiny_png()
+        kinds = [call.args[0] for call in writer.call_args_list]
+        self.assertEqual(kinds, [b"IHDR", b"IDAT", b"IEND"])
+        self.assertTrue(png.startswith(make_library.PNG_SIGNATURE))
+
+    def test_the_sylt_frame_comes_from_the_samples_builder(self) -> None:
+        lines = [(0, "harbor"), (1500, "lights")]
+        with mock.patch.object(
+            make_library, "sylt_frame", wraps=make_library.sylt_frame
+        ) as builder:
+            _rl_fixtures.make_mp3(
+                self.folder / "song.mp3", title="T", artist="A", album=None, sylt=lines
+            )
+        builder.assert_called_once_with(lines)
 
 
 class HostKitTest(unittest.TestCase):

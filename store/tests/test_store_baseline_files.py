@@ -20,6 +20,7 @@ import _store_fixtures as fixtures  # noqa: E402 - the suite's bootstrap
 from _store_fixtures import NOW, REGISTRY  # noqa: E402
 import _store_export_fixtures as gen  # noqa: E402 - after the bootstrap
 import store_export  # noqa: E402 - on sys.path once fixtures is imported
+import store_generation  # noqa: E402 - on sys.path once fixtures is imported
 import store_import  # noqa: E402 - on sys.path once fixtures is imported
 import store_layout  # noqa: E402 - on sys.path once fixtures is imported
 
@@ -50,7 +51,7 @@ class BaselineAtTheCapTest(unittest.TestCase):
         store_import.load_baseline(source, body, now=NOW, registry=REGISTRY)
         target = fixtures.temp_store(self)
         # The cap at the body's own length: the largest baseline an import accepts.
-        with mock.patch.object(store_import, "MAX_READ_BYTES", len(body)):
+        with mock.patch.object(store_generation, "MAX_READ_BYTES", len(body)):
             generation = store_export.write_generation(
                 source, gen.temp_folder(self), WHEN
             )
@@ -103,6 +104,32 @@ class BaselineFilesRefusedTest(unittest.TestCase):
         generation = gen.one_listen_generation(self)
         gen.edit_manifest(generation, "format", "listensmith-export/1")
         self.assertIn(store_layout.EXPORT_FORMAT, gen.refused_detail(self, generation))
+
+
+class BaselineDecodedOnceTest(unittest.TestCase):
+    """A baseline's bytes are parsed once per import, the decoded value passed along."""
+
+    def decodes_of_body(self, path: Path) -> int:
+        """Import `path` and count the `decode` calls given the baseline's bytes."""
+        with mock.patch.object(
+            store_layout, "decode", wraps=store_layout.decode
+        ) as decode:
+            results = store_import.import_path(
+                fixtures.temp_store(self), path, now=NOW, registry=REGISTRY
+            )
+        self.assertTrue(all(result.ok for result in results))
+        return sum(1 for call in decode.call_args_list if call.args == (BODY,))
+
+    def test_a_baseline_file_is_decoded_once(self) -> None:
+        path = gen.temp_folder(self) / "baseline.json"
+        path.write_bytes(BODY)
+        self.assertEqual(self.decodes_of_body(path), 1)
+
+    def test_a_restored_baseline_is_decoded_once(self) -> None:
+        entry = gen.baseline_entry(BODY, NOW)
+        self.assertEqual(
+            self.decodes_of_body(baseline_generation(self, [entry], (BODY,))), 1
+        )
 
 
 if __name__ == "__main__":

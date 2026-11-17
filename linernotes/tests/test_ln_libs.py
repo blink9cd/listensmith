@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import runpy
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _ln_fixtures
 import atomic_write
 import ln_libs
+import store_libs
 
 _SRC = Path(ln_libs.__file__).resolve()
 
@@ -48,18 +52,32 @@ class StoreSrcFolderTest(unittest.TestCase):
 
 
 class LibraryFoldersTest(unittest.TestCase):
-    def test_every_named_library_is_found(self) -> None:
-        folders = ln_libs.library_folders(ln_libs.LIBRARIES, _SRC)
-        self.assertEqual(len(folders), len(ln_libs.LIBRARIES))
-
-    def test_a_missing_library_is_named(self) -> None:
-        with self.assertRaises(ImportError) as caught:
-            ln_libs.library_folders(("no_such_library",), _SRC)
-        self.assertIn("no_such_library", str(caught.exception))
+    def test_every_named_library_is_on_the_path(self) -> None:
+        for name in ln_libs.LIBRARIES:
+            with self.subTest(library=name):
+                folder = store_libs.root_library(name, _SRC)
+                self.assertIn(str(folder), sys.path)
 
     def test_the_store_and_its_contract_are_importable(self) -> None:
         import store_config  # noqa: F401 - the import is the assertion
         import store_db  # noqa: F401 - the import is the assertion
+
+
+class BootstrapTest(unittest.TestCase):
+    def test_each_library_comes_from_the_stores_lookup(self) -> None:
+        with (
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch.object(
+                store_libs,
+                "root_library",
+                side_effect=lambda name, _: Path("seen") / name,
+            ),
+        ):
+            runpy.run_path(str(_SRC))
+            on_path = list(sys.path)
+        for name in ln_libs.LIBRARIES:
+            with self.subTest(library=name):
+                self.assertIn(str(Path("seen") / name), on_path)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

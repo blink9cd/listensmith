@@ -153,8 +153,16 @@ one place that name is written: every command a role prints for its reader to ru
 refusal's next step, a status line's `details:`) starts with it, and the dispatcher's own
 suite pins it to the dispatcher's file name, so renaming the dispatcher fails that test
 rather than leaving the roles printing a command that no longer runs. It lives here
-because every role already imports this module, while the dispatcher loads only its two
-shared libraries before handing over to a role.
+because every part of the project already reaches this folder.
+
+## The project version
+
+`project_version()` is the one reader of the project's version: `[project].version` in
+`PYPROJECT`, the `pyproject.toml` one level above this folder. It never raises: an
+unreadable, undecodable, or malformed manifest, or one with no text `version`, reads as
+`UNKNOWN_VERSION` (`unknown`), because a version is only shown or sent, and a broken
+manifest must not stop the command that wanted it. It lives here because every part of the project already
+reaches this folder.
 
 ## The command line
 

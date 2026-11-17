@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 from collections.abc import Mapping
 from email.message import Message
+from unittest import mock
 
 import _ln_fixtures
 import ln_artist
@@ -16,6 +17,7 @@ import ln_cache
 import ln_musicbrainz
 import ln_paths
 import ln_wiki
+import store_config
 from _ln_fixtures import ALBUMS, ARTIST, MBID_1, MBID_2, MBID_3, FakeFetch
 from ln_names import artist_key
 from ln_types import ArtistOverride, ArtistSeed, Context, Overrides
@@ -154,6 +156,17 @@ class SureTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), PNG)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(ctx.paths.photos.stat().st_mode), 0o700)
+
+    def test_the_photo_takes_the_stores_one_pair_of_modes(self) -> None:
+        ctx, _ = make_ctx(self, chain())
+        with (
+            mock.patch.object(store_config, "FOLDER_MODE", 0o750),
+            mock.patch.object(store_config, "FILE_MODE", 0o640),
+        ):
+            ln_artist.fetch_artist(ctx, SEED)
+        name = ln_artist.photo_name(artist_key(ARTIST), IMAGE_URL)
+        self.assertEqual(stat.S_IMODE((ctx.paths.photos / name).stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(ctx.paths.photos.stat().st_mode), 0o750)
 
     def test_tagged_mbid_skips_the_search(self) -> None:
         ctx, fake = make_ctx(self, chain(search=False))

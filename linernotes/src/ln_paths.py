@@ -1,8 +1,9 @@
 """Where linernotes keeps its files, and its one setting: the folder of owned albums.
 
 The data folder is the store's (`store.toml`'s `data_dir`, else the store's default), with
-linernotes' own subfolder inside it. The store's config is parsed from the file alone,
-never through `load_config`, which runs git, so a read needs no subprocess.
+linernotes' own subfolder inside it. The store's config is read by
+`store_config.read_config_file`, from the file alone, never through `load_config`, which
+runs git, so a read needs no subprocess. The config sits in `store_config.config_dir`.
 
 Entry point assumptions: imported only; every function takes the home folder explicitly
 so a test never touches the real one.
@@ -26,15 +27,12 @@ ALBUMS_KEY: Final = "albums"
 
 def config_path(home: Path) -> Path:
     """The role's config file under `home`."""
-    return home / ".config" / "listensmith" / CONFIG_NAME
+    return store_config.config_dir(home) / CONFIG_NAME
 
 
 def store_data_dir(home: Path) -> Path:
     """The store's data folder: `store.toml`'s `data_dir`, else the store's default."""
-    document = store_config.read_document(store_config.config_path(home))
-    if document is None:
-        return store_config.default_data_dir(home)
-    return store_config.parse_document(document, home).data_dir
+    return store_config.read_config_file(home).data_dir
 
 
 def paths_for(home: Path) -> Paths:
@@ -49,6 +47,7 @@ def paths_for(home: Path) -> Paths:
         overrides_file=root / "overrides.toml",
         overrides_dir=root / "overrides",
         lock=root / "run.lock",
+        pace=root / "musicbrainz.last",
         store_db=data / store_config.DATABASE_NAME,
     )
 

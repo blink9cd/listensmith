@@ -11,6 +11,8 @@
  * @property {string} [album]
  * @property {number} [duration_seconds]
  * @property {string} [media_type]
+ * @property {number} [year]  the release year; absent when unknown
+ * @property {boolean} [favorited]  true draws a heart; absent when unknown
  */
 
 /**

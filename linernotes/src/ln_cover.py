@@ -30,12 +30,11 @@ from ln_types import Context, CoverRequest, Outcome
 
 import atomic_write
 import cover_art
+import store_config
 
 LOOKUP: Final = "https://itunes.apple.com/lookup"
 COVER_WIDTH: Final = 1200
 COVER_FORMAT: Final = "jpg"
-FOLDER_MODE: Final = 0o700
-FILE_MODE: Final = 0o600
 BAD_CATALOG_ID: Final = "the catalog ID is not numeric"
 NOTHING_TO_LOOK_UP: Final = "no catalog ID and no artist and album"
 NO_ENTRY: Final = "Apple has no entry for this catalog ID"
@@ -116,10 +115,10 @@ def _held(ctx: Context, request: CoverRequest, file: str, source_url: str) -> Ou
 def _write_cover(ctx: Context, request: CoverRequest, data: bytes) -> str:
     """Write the cover privately under `covers/`; returns its file name."""
     name = f"{request.key}.{COVER_FORMAT}"
-    ctx.paths.covers.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
-    # mkdir's mode is ignored for a folder that already exists, so set it again.
-    ctx.paths.covers.chmod(FOLDER_MODE)
-    atomic_write.replace_bytes(ctx.paths.covers / name, data, mode=FILE_MODE)
+    store_config.make_private_folder(ctx.paths.covers)
+    atomic_write.replace_bytes(
+        ctx.paths.covers / name, data, mode=store_config.FILE_MODE
+    )
     return name
 
 

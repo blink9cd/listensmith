@@ -8,97 +8,31 @@ guards (one bad item never stops a run) and the value-free watch log in
 from __future__ import annotations
 
 import io
-import json
 import unittest
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-import _ln_fixtures
+import _ln_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import ln_artist
 import ln_cache
 import ln_cover
-import ln_names
 import ln_overrides
-import ln_paths
 import ln_run
 import ln_store_read
+from _ln_cases import (
+    NOW,
+    PLAY_1,
+    PLAY_2,
+    SEED,
+    SEED_2,
+    RunCase,
+    catalog_listen,
+    settle_artist,
+)
 from ln_types import ArtistSeed, Context, CoverRequest, Outcome, Overrides
 
-import contract
 import run_lock
-import store_db
-import store_ingest
-
-NOW = 1_800_000_000
-REGISTRY = contract.load_registry()
-PLAY_1 = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-PLAY_2 = "1b2c3d4e-5f60-4b7c-9d8e-0f1a2b3c4d5e"
-SEED = ArtistSeed("Marigold Static", frozenset({"Night Transit"}))
-SEED_2 = ArtistSeed("Velvet Orchard", frozenset({"Low Tide"}))
-
-
-def catalog_listen(play_id: str, artist: str, catalog_id: str) -> dict[str, object]:
-    """One invented catalog listen."""
-    return {
-        "listened_at": 1793000000,
-        "track_metadata": {
-            "artist_name": artist,
-            "track_name": "Quiet Engines",
-            "release_name": "Night Transit",
-            "additional_info": {
-                "submission_client": "scrobbler",
-                "submission_client_version": "0.1.0",
-                "duration_played": 201,
-                "ls_source": "catalog",
-                "ls_catalog_id": catalog_id,
-                "ls_play_id": play_id,
-                "ls_piece": 1,
-            },
-        },
-    }
-
-
-def settle_artist(
-    ctx: Context, seed: ArtistSeed, *, retry_failed: bool = False
-) -> Outcome:
-    """A stand-in for fetch_artist with its contract: a held artist is skipped."""
-    key = ln_names.artist_key(seed.name)
-    if not ln_cache.artist_due(ctx.cache, key, ctx.now(), retry_failed=retry_failed):
-        return Outcome(key, seed.name, "skipped", "already held")
-    ln_cache.put_artist(ctx.cache, key=key, name=seed.name, state="sure", now=ctx.now())
-    return Outcome(key, seed.name, "sure", "found")
-
-
-class RunCase(unittest.TestCase):
-    def setUp(self) -> None:
-        self.home = _ln_fixtures.temp_home(self)
-        self.paths = ln_paths.paths_for(self.home)
-        self.cache = ln_cache.open_cache(self.paths.cache_db)
-        self.addCleanup(self.cache.close)
-        self.out = io.StringIO()
-
-    def ctx(self) -> Context:
-        return Context(
-            fetch=_ln_fixtures.as_fetcher(_ln_fixtures.FakeFetch({})),
-            cache=self.cache,
-            paths=self.paths,
-            overrides=Overrides(artists={}, covers={}),
-            now=lambda: NOW,
-        )
-
-    def hold_lock(self) -> run_lock.Lock:
-        lock = run_lock.acquire(self.paths.lock)
-        assert lock is not None
-        self.addCleanup(lock.release)
-        return lock
-
-    def make_store(self, *listens: dict[str, object]) -> None:
-        conn = store_db.open_store(self.paths.store_db)
-        self.addCleanup(conn.close)
-        body = json.dumps({"listen_type": "import", "payload": list(listens)}).encode()
-        result = store_ingest.ingest(conn, body, now=NOW, registry=REGISTRY)
-        self.assertEqual(result.findings, (), result.findings)
 
 
 class SummaryLinesTest(unittest.TestCase):

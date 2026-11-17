@@ -58,7 +58,8 @@ def decode(body: bytes) -> object | None:
         )
     except (UnicodeDecodeError, ValueError, RecursionError):
         # ValueError covers JSONDecodeError and reject_constant; RecursionError is a
-        # pathologically deep body. The store's decode_body refuses the same set.
+        # pathologically deep body. The store's `store_layout.decode` refuses the same
+        # set.
         return None
 
 
@@ -80,6 +81,16 @@ def optional_text(info: Object, key: str) -> str | None:
     """`info[key]`, a string the contract has checked, or None when absent."""
     value = info.get(key)
     return None if value is None else cast(str, value)
+
+
+def optional_int(info: Object, key: str) -> int | None:
+    """`info[key]` as an int, or None when absent.
+
+    The contract's "integer" accepts a whole float such as 2021.0, which json.loads
+    reads as a float, so the value is converted rather than only cast.
+    """
+    value = info.get(key)
+    return None if value is None else int(cast(float, value))
 
 
 def record_of(document: Object) -> rl_types.NowRecord:
@@ -104,6 +115,8 @@ def record_of(document: Object) -> rl_types.NowRecord:
         media_type=cast(str, info.get("ls_media_type", "music")),
         file_path=optional_text(info, "ls_file_path"),
         catalog_id=optional_text(info, "ls_catalog_id"),
+        year=optional_int(info, "ls_year"),
+        favorited=cast("bool | None", info.get("ls_music_favorited")),
     )
 
 

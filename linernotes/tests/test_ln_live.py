@@ -48,7 +48,10 @@ class LiveTest(unittest.TestCase):
         cache = ln_cache.open_cache(paths.cache_db)
         self.addCleanup(cache.close)
         fetch = ln_http.paced(
-            ln_http.real_fetcher(agent), clock=time.monotonic, sleep=time.sleep
+            ln_http.real_fetcher(agent),
+            clock=time.time,
+            sleep=time.sleep,
+            last_sent=ln_http.PaceFile(lambda: paths.pace),
         )
         return Context(
             fetch=fetch,
@@ -66,7 +69,7 @@ class LiveTest(unittest.TestCase):
         return CoverRequest(key, self.artist, self.album, self.catalog_id)
 
     def test_one_artist_and_one_cover(self) -> None:
-        agent = ln_http.user_agent(ln_http.PYPROJECT)
+        agent = ln_http.user_agent()
         print(f"User-Agent sent: {agent}")
         ctx = self.context(agent)
         seed = ArtistSeed(self.artist, frozenset({self.album}))

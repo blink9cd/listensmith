@@ -12,3 +12,7 @@ gradient, is every track's art. The hand check that uses it is [`README.md`](REA
 
 Exit `0` once written, `2` on a usage error. Its test is `test_make_library.py`, which
 reads each track back through the relay's own readers.
+
+Its building blocks, `silent_mp3`, `sylt_frame`, `png_chunk` and `PNG_SIGNATURE`, are
+public because the relay's test fixtures build their own MP3s and PNGs with them, so the
+sample and the tests cannot drift apart: treat them as a shared contract.

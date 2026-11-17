@@ -28,9 +28,10 @@ import store_config  # noqa: E402 - on sys.path once the fixtures are imported
 import store_db  # noqa: E402 - on sys.path once the fixtures are imported
 import store_export  # noqa: E402 - on sys.path once the fixtures are imported
 import store_ingest  # noqa: E402 - on sys.path once the fixtures are imported
+import store_report  # noqa: E402 - on sys.path once the fixtures are imported
 import store_status  # noqa: E402 - on sys.path once the fixtures are imported
 import store_token  # noqa: E402 - on sys.path once the fixtures are imported
-from store_status import Reason  # noqa: E402
+from store_report import Reason  # noqa: E402
 
 ATTENTION = "needs attention"
 CANNOT_JUDGE = "cannot judge"
@@ -80,7 +81,7 @@ class StatusCase(unittest.TestCase):
         self.config = config
         store_config.write_config(self.kit.home, config)
 
-    def report(self) -> store_status.StatusReport:
+    def report(self) -> store_report.StatusReport:
         """Status gathered now on the kit's host."""
         return store_status.gather_status(self.kit.host)
 
@@ -109,7 +110,7 @@ class HealthyTests(StatusCase):
     def test_a_healthy_store_has_no_reason(self) -> None:
         report = self.report()
         self.assertEqual(report.reasons, ())
-        self.assertEqual(report.exit_code, store_status.EXIT_HEALTHY)
+        self.assertEqual(report.exit_code, store_report.EXIT_HEALTHY)
         self.assertEqual(store_status.session_lines(self.kit.host), [])
 
     def test_the_rows_show_the_store(self) -> None:
@@ -248,7 +249,7 @@ class ReasonTests(StatusCase):
             "port = = 1\n", "utf-8", newline="\n"
         )
         report = self.report()
-        self.assertEqual(report.exit_code, store_status.EXIT_CANNOT_JUDGE)
+        self.assertEqual(report.exit_code, store_report.EXIT_CANNOT_JUDGE)
         self.assertEqual(report.reasons[0].kind, CANNOT_JUDGE)
         self.assertIn("not valid TOML", report.reasons[0].text)
         self.assertIn("server plist", dict(report.rows))
@@ -261,7 +262,7 @@ class NotInstalledTests(unittest.TestCase):
         kit = kits.make_kit(self)
         report = store_status.gather_status(kit.host)
         self.assertEqual(report.reasons, (Reason(CANNOT_JUDGE, "not installed"),))
-        self.assertEqual(report.exit_code, store_status.EXIT_CANNOT_JUDGE)
+        self.assertEqual(report.exit_code, store_report.EXIT_CANNOT_JUDGE)
         self.assertEqual((kit.launchd.calls, kit.git.calls), ([], []))
         self.assertEqual(store_status.session_lines(kit.host), [])
 
@@ -282,6 +283,18 @@ class DatabaseTests(StatusCase):
         reasons = self.report().reasons
         self.assertIn(
             Reason(ATTENTION, "the database cannot be read (DatabaseError)"), reasons
+        )
+
+    def test_the_database_is_opened_by_the_one_opener_within_the_budget(self) -> None:
+        self.ingest(fixtures.listen(play_id=PLAY_A))
+        real = store_db.open_readonly
+        with mock.patch.object(store_db, "open_readonly", side_effect=real) as one:
+            rows = dict(self.report().rows)
+        self.assertEqual(rows["listens"], "1")
+        one.assert_called_once()
+        self.assertEqual(one.call_args.args, (self.database,))
+        self.assertLessEqual(
+            one.call_args.kwargs["timeout"], store_status.PROBE_TIMEOUT_S
         )
 
 
@@ -317,20 +330,11 @@ class SessionTests(StatusCase):
     def test_a_spent_budget_starts_no_call(self) -> None:
         self.kit.launchd.calls.clear()
         self.kit.git.calls.clear()
-        with mock.patch.object(store_status, "SESSION_BUDGET_S", 0.0):
+        with mock.patch.object(store_report, "SESSION_BUDGET_S", 0.0):
             lines = store_status.session_lines(self.kit.host)
         self.assertEqual((self.kit.launchd.calls, self.kit.git.calls), ([], []))
         self.assertEqual(len(lines), 1)
         self.assertIn("cannot judge -- ", lines[0])
-
-    def test_the_budget_clamps_each_call(self) -> None:
-        budget = store_status.Budget(self.kit.launchd.clock, 3.0)
-        self.assertEqual(budget.timeout(10.0), 3.0)
-        self.kit.launchd.time += 2.5
-        self.assertEqual(budget.timeout(10.0), 0.5)
-        self.assertEqual(budget.timeout(0.25), 0.25)
-        unbounded = store_status.Budget(self.kit.launchd.clock, None)
-        self.assertEqual(unbounded.timeout(10.0), 10.0)
 
 
 class NotJsonHandler(http.server.BaseHTTPRequestHandler):
@@ -446,20 +450,41 @@ class ProbeTests(unittest.TestCase):
                 self.assertIs(store_status.probe(port, 2.0), store_status.Answer.OTHER)
 
 
-class ExitCodeTests(unittest.TestCase):
-    """Cannot judge outranks needs attention, which outranks healthy."""
+class FrameTests(StatusCase):
+    """The report's frame is `store_report`'s: a piece patched there shows here."""
 
-    def test_the_exit_code_follows_the_worst_reason(self) -> None:
-        attention, judge = Reason(ATTENTION, "a"), Reason(CANNOT_JUDGE, "b")
-        cases = {(): 0, (attention,): 1, (attention, judge): 2}
-        for reasons, code in cases.items():
-            with self.subTest(reasons=reasons):
-                report = store_status.StatusReport((), reasons)
-                self.assertEqual(report.exit_code, code)
-                verdict = store_status.format_lines(report)[0]
-                self.assertIn(f"(exit {code})", verdict)
-        lines = store_status.format_lines(store_status.StatusReport((), (attention,)))
-        self.assertIn("- needs attention: a", lines)
+    def test_the_lines_are_the_shared_frame_s(self) -> None:
+        with mock.patch.object(
+            store_report, "format_lines", return_value=["invented"]
+        ) as shared:
+            self.assertEqual(store_status.format_lines(self.report()), ["invented"])
+        self.assertEqual(shared.call_args.args[0], "listensmith store")
+
+    def test_the_session_lines_are_the_shared_frame_s(self) -> None:
+        with mock.patch.object(
+            store_report, "session_lines", return_value=["invented"]
+        ):
+            self.assertEqual(store_status.session_lines(self.kit.host), ["invented"])
+
+    def test_the_home_is_written_as_the_shared_token(self) -> None:
+        with mock.patch.object(store_report, "HOME_TOKEN", "~"):
+            plist = dict(self.report().rows)["server plist"]
+        self.assertEqual(plist, "~/Library/LaunchAgents/local.listensmith.store.plist")
+
+    def test_the_budget_is_the_shared_one(self) -> None:
+        real = store_report.budgeted
+        with mock.patch.object(store_report, "budgeted", side_effect=real) as shared:
+            self.report()
+        shared.assert_called_once()
+
+    def test_a_time_is_shown_by_the_shared_frame(self) -> None:
+        with mock.patch.object(
+            store_report, "local_time_text", return_value="invented"
+        ):
+            self.assertEqual(dict(self.report().rows)["last export"], "invented")
+
+    def test_the_report_is_the_shared_kind(self) -> None:
+        self.assertIsInstance(self.report(), store_report.StatusReport)
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

@@ -36,6 +36,7 @@ import store_correct
 import store_db
 import store_export
 import store_import
+import store_report
 import store_server
 import store_status
 import store_token
@@ -188,9 +189,7 @@ def amend_of(text: str | None) -> dict[str, object] | None:
 
 def when(seconds: int, host: Host) -> str:
     """Epoch `seconds` as the host's local time, or `out of range` past every calendar."""
-    return (
-        store_status.local_time_text(seconds, host.now()) or store_status.OUT_OF_RANGE
-    )
+    return store_report.shown_time(seconds, host.now())
 
 
 def correction_line(correction: store_correct.Correction, host: Host) -> str:
@@ -275,7 +274,10 @@ def run_install(host: Host, args: argparse.Namespace) -> int:
         raise ConfigError(store_config.NO_DESTINATION)
     relay = store_config.relay_port(host.home)
     store_config.check_config(config, host.run, source="install", relay_port=relay)
-    store_agents.refuse_linked_worktree(host)
+    store_config.refuse_linked_worktree(
+        host.script, host.run, store_agents.InstallError
+    )
+    store_config.prepare_export_destination(config.export_destination, "install")
     store_config.write_config(host.home, config)
     if load(host) != config:
         raise ConfigError("the config read back differs from the one written")

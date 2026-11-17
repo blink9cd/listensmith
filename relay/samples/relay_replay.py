@@ -2,8 +2,10 @@
 
 `--library DIR` is the folder `make_library.py` wrote and `--port N` the relay's port.
 The run writes a temporary `HOME` holding a token and a relay config (the library as the
-one music root, an invented `.local` name), starts `relay.py serve --bind 127.0.0.1
---no-fetch` there, so it answers on loopback only and fetches nothing, waits for its page
+one music root, an invented `.local` name), written through the relay's own
+`write_config`, so a value its `check_config` refuses (a bad `--port`) is refused with
+that check's message before anything starts. It then starts
+`relay.py serve --bind 127.0.0.1 --no-fetch` there, so it answers on loopback only and fetches nothing, waits for its page
 to answer, prints the page's address, and posts each record in name order, a pause
 before each, with its `ls_file_path` moved from the `/sample-library` placeholder into
 the library. It then keeps serving for `--hold-seconds`, or until interrupted when that
@@ -36,11 +38,11 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent / "src"))
 
 import rl_libs  # noqa: E402, F401 - puts the store and the shared libraries on sys.path
-import atomic_write  # noqa: E402 - on sys.path once rl_libs is imported
-import help_formatter  # noqa: E402 - same
+import help_formatter  # noqa: E402 - on sys.path once rl_libs is imported
+import launchd_agent  # noqa: E402 - same
 import rl_config  # noqa: E402 - on sys.path above
-import store_config  # noqa: E402 - on sys.path once rl_libs is imported
-import store_token  # noqa: E402 - same
+import rl_host  # noqa: E402 - same
+import store_token  # noqa: E402 - on sys.path once rl_libs is imported
 
 if sys.platform == "win32":
     # The relay runs on POSIX only; this arm also lets a win32 type-check pass treat
@@ -90,6 +92,8 @@ class Seams:
     post: Callable[[str, bytes, str], int | None]
     sleep: Callable[[float], None]
     clock: Callable[[], float]
+    #: Runs git for `check_config`'s rule that the config sits outside every work tree.
+    run: launchd_agent.RunCmd
 
 
 def _opener() -> urllib.request.OpenerDirector:
@@ -129,8 +133,11 @@ def real_spawn(
 
 
 def real_seams() -> Seams:  # pragma: no cover - real host seam
-    """The seams of this process."""
-    return Seams(real_spawn, real_get_status, real_post, time.sleep, time.monotonic)
+    """The seams of this process, git run as the relay runs it."""
+    git = rl_host.real_host(RELAY_SCRIPT).run
+    return Seams(
+        real_spawn, real_get_status, real_post, time.sleep, time.monotonic, git
+    )
 
 
 def record_paths() -> list[Path]:
@@ -163,14 +170,13 @@ def record_body(path: Path, library: Path) -> bytes:
     return json.dumps(record).encode("utf-8")
 
 
-def write_home(home: Path, library: Path, port: int) -> str:
-    """Write the token and the relay config into `home`; the token."""
+def write_home(home: Path, library: Path, port: int, run: launchd_agent.RunCmd) -> str:
+    """Write the relay config, checked as the relay checks it, and the token; the token.
+
+    A value `check_config` refuses raises its `RelayConfigError`, before the token.
+    """
     config = rl_config.RelayConfig(port, (library,), LOCAL_NAME, IDLE_AFTER_S)
-    path = rl_config.config_path(home)
-    store_config.make_private_folder(path.parent)
-    atomic_write.replace_bytes(
-        path, rl_config.config_text(config).encode("utf-8"), mode=rl_config.FILE_MODE
-    )
+    rl_config.write_config(home, config, run)
     token, _ = store_token.ensure_token(store_token.token_path(home), uid=os.getuid())
     return token
 
@@ -226,7 +232,11 @@ def post_records(
 def run(args: argparse.Namespace, seams: Seams, home: Path) -> int:
     """Start the relay in `home`, feed it, hold, stop it; the exit code."""
     library = args.library.resolve()
-    token = write_home(home, library, args.port)
+    try:
+        token = write_home(home, library, args.port, seams.run)
+    except rl_config.RelayConfigError as error:
+        print(error, flush=True)
+        return 2
     env = {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
     process = seams.spawn([sys.executable, str(RELAY_SCRIPT), *SERVE_ARGS], env)
     base = f"http://{LOOPBACK}:{args.port}/"
@@ -263,7 +273,8 @@ def build_parser() -> argparse.ArgumentParser:
         "free. Exit codes: 0 every record answered 200 and the relay stopped with exit 0; "
         "1 a record was refused or unanswered, the run was interrupted before every "
         "record was posted, or the relay stopped with another exit; 2 the library is "
-        "missing, the relay did not start, or usage.",
+        "missing, the relay's config check refused a value (a bad --port), the relay did "
+        "not start, or usage.",
         formatter_class=help_formatter.ReqAwareDefaultsFormatter,
     )
     parser.add_argument(

@@ -10,7 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _relay_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _rl_fixtures
+import rl_files
 import rl_tags
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -312,6 +314,15 @@ class BadFileTest(TagsCase):
         self.assertEqual(parts(tags), parts(EMPTY))
         self.assertEqual(tags.problems, ("not_regular_file",))
 
+    def test_a_directory_swapped_in_is_not_a_regular_file(self) -> None:
+        # Checked before the descriptor is wrapped, so a directory is named for what it
+        # is, not for the EISDIR the file object would raise.
+        folder = self.folder / "04.mp3"
+        folder.mkdir()
+        tags = rl_tags.read_tags(folder)
+        self.assertEqual(parts(tags), parts(EMPTY))
+        self.assertEqual(tags.problems, ("not_regular_file",))
+
     def test_a_symlink_swapped_in_is_not_followed(self) -> None:
         target = self.mp3(uslt=UNSYNCED)
         link = self.folder / "swapped.mp3"
@@ -324,14 +335,15 @@ class BadFileTest(TagsCase):
         path = self.mp3(uslt=UNSYNCED)
         with (
             mock.patch.object(
-                rl_tags.os, "fstat", side_effect=OSError(errno.EIO, "io")
+                rl_files.os, "fstat", side_effect=OSError(errno.EIO, "io")
             ),
-            mock.patch.object(rl_tags.os, "close", wraps=os.close) as close,
+            mock.patch.object(rl_files.os, "close", wraps=os.close) as close,
         ):
             tags = rl_tags.read_tags(path)
         self.assertEqual(parts(tags), parts(EMPTY))
         self.assertEqual(tags.problems, ("EIO",))
-        self.assertEqual(close.call_count, 0)  # the open file object closed it instead
+        # rl_files.open_regular checks before any file object wraps the descriptor.
+        close.assert_called_once()
 
     def test_an_open_error_closes_the_raw_descriptor(self) -> None:
         path = self.mp3(uslt=UNSYNCED)

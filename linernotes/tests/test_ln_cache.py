@@ -5,9 +5,12 @@ from __future__ import annotations
 import sqlite3
 import stat
 import unittest
+from unittest import mock
+
 import _ln_fixtures
 import ln_cache
 import ln_types
+import store_config
 
 NOW = 1_800_000_000
 
@@ -34,6 +37,16 @@ class OpenCacheTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
         self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
         self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_takes_the_stores_one_pair_of_modes(self) -> None:
+        path = _ln_fixtures.temp_home(self) / "linernotes" / "linernotes.sqlite3"
+        with (
+            mock.patch.object(store_config, "FOLDER_MODE", 0o750),
+            mock.patch.object(store_config, "FILE_MODE", 0o640),
+        ):
+            ln_cache.open_cache(path).close()
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o750)
 
     def test_reopening_keeps_the_rows(self) -> None:
         home = _ln_fixtures.temp_home(self)

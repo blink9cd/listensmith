@@ -12,10 +12,10 @@ import ln_cli_override
 import ln_names
 import ln_overrides
 import ln_read
+from _ln_cases import ARTIST, JPEG, CliCase
 from _ln_fixtures import MBID_1, MBID_2
 from _ln_host_fixtures import NOW_EPOCH
 from ln_types import Credit
-from test_ln_cli import ARTIST, JPEG, CliCase
 
 import unittest
 

@@ -19,6 +19,7 @@ import _store_export_fixtures as gen  # noqa: E402 - after the bootstrap
 import atomic_write  # noqa: E402 - on sys.path once fixtures is imported
 import run_lock  # noqa: E402 - on sys.path once fixtures is imported
 import store_export  # noqa: E402 - on sys.path once fixtures is imported
+import store_generation  # noqa: E402 - on sys.path once fixtures is imported
 import store_import  # noqa: E402 - on sys.path once fixtures is imported
 import store_ingest  # noqa: E402 - on sys.path once fixtures is imported
 import store_layout  # noqa: E402 - on sys.path once fixtures is imported
@@ -190,7 +191,7 @@ class ReservationTest(unittest.TestCase):
         with mock.patch.object(store_export, "build", watching):
             self.write()
         self.assertEqual(held, [True])
-        self.assertTrue(store_import.is_generation(self.final))
+        self.assertTrue(store_generation.is_generation(self.final))
 
     def test_a_reservation_filled_by_another_writer_is_left(self) -> None:
         def intruding(

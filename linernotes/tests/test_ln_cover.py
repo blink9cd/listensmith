@@ -8,12 +8,16 @@ import unittest
 import urllib.error
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
+import _linernotes_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _ln_fixtures
 import ln_cache
 import ln_cover
 import ln_names
+import ln_overrides
 import ln_paths
+import store_config
 from hypothesis import given
 from hypothesis import strategies as st
 from ln_types import Context, CoverRequest, Overrides
@@ -146,6 +150,18 @@ class FetchCoverTest(CoverCase):
         self.assertEqual(row["file"], f"{request.key}.jpg")
         self.assertTrue(row["source_url"].endswith("/1200x1200bb.jpg"))
 
+    def test_the_cover_takes_the_stores_one_pair_of_modes(self) -> None:
+        ctx, _ = self.build(found_responses())
+        request = self.request()
+        with (
+            mock.patch.object(store_config, "FOLDER_MODE", 0o750),
+            mock.patch.object(store_config, "FILE_MODE", 0o640),
+        ):
+            ln_cover.fetch_cover(ctx, request)
+        target = ctx.paths.covers / f"{request.key}.jpg"
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o750)
+
     def test_listen_without_catalog_id_uses_its_own_names(self) -> None:
         responses = found_responses()
         del responses[lookup_url(CATALOG_ID)]
@@ -169,6 +185,49 @@ class FetchCoverTest(CoverCase):
         outcome = ln_cover.fetch_cover(ctx, request)
         self.assertEqual((outcome.state, outcome.detail), ("held", "mine.png"))
         self.assertEqual(fake.calls, [])
+
+    def test_an_override_under_the_schema_2_album_key_still_wins(self) -> None:
+        artist = "I \u2764\ufe0f NY"
+        old = ln_names.schema_2_album_cover_key(artist, ALBUM)
+        key = ln_names.album_cover_key(artist, ALBUM)
+        request = CoverRequest(key=key, artist=artist, album=ALBUM, catalog_id=None)
+        ctx, fake = self.build({}, covers={old: "mine.png"})
+        outcome = ln_cover.fetch_cover(ctx, request)
+        self.assertEqual(fake.calls, [])
+        self.assertEqual((outcome.state, outcome.detail), ("held", "mine.png"))
+
+    def test_an_override_under_the_schema_3_album_key_still_wins(self) -> None:
+        artist = "\u0396\u03c9\u0390 Lantern"
+        old = ln_names.schema_3_album_cover_key(artist, ALBUM)
+        key = ln_names.album_cover_key(artist, ALBUM)
+        self.assertNotEqual(old, key)
+        request = CoverRequest(key=key, artist=artist, album=ALBUM, catalog_id=None)
+        ctx, fake = self.build({}, covers={old: "mine.png"})
+        outcome = ln_cover.fetch_cover(ctx, request)
+        self.assertEqual(fake.calls, [])
+        self.assertEqual((outcome.state, outcome.detail), ("held", "mine.png"))
+
+    def test_cover_image_tries_the_live_key_then_schemas_3_2_and_1(self) -> None:
+        # A selector (schema 2 kept it) and a letter casefold decomposes (schema 3 left
+        # it apart) give four different keys for one album.
+        artist, album = "I \u2764\ufe0f NY", "Harbor \u0390 Lights (Teal)"
+        live = ln_names.album_cover_key(artist, album)
+        three = ln_names.schema_3_album_cover_key(artist, album)
+        two = ln_names.schema_2_album_cover_key(artist, album)
+        one = ln_names.legacy_album_cover_key(artist, album)
+        self.assertEqual(len({live, three, two, one}), 4)
+        ladder = (
+            (live, "live.png"), (three, "three.png"), (two, "two.png"),
+            (one, "one.png"),
+        )  # fmt: skip
+        for start in range(len(ladder)):
+            covers = dict(ladder[start:])
+            with self.subTest(newest=ladder[start][1]):
+                self.assertEqual(
+                    ln_overrides.cover_image(covers, live, artist, album),
+                    ladder[start][1],
+                )
+        self.assertIsNone(ln_overrides.cover_image({}, live, artist, album))
 
     def test_an_override_leaves_an_existing_row_alone(self) -> None:
         request = self.request()

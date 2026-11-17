@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _relay_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _rl_fixtures
 import rl_lrc
 import rl_resources

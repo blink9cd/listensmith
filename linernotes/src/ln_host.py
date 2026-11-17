@@ -4,8 +4,9 @@ Every fact a command takes from its process (the home folder, the uid, the inter
 its own script, the clock, launchctl, the subprocess runner for git, the network fetch,
 and the two output streams) arrives through a `Host`, so a test replaces each with a fake
 and nothing under test reaches the machine or the network. `real_host` builds this
-process's. The shape is the store's `store_host.Host`, plus `fetch`; it is not imported,
-because the store's names the store's script.
+process's. The shape is the store's `store_host.Host`, plus `fetch`; it is its own class,
+not the store's, because that one has no fetcher. git runs under the store's
+`store_config.untranslated`, because the linked-worktree check reads git's message as text.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`.
 """
@@ -15,17 +16,19 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
 import ln_http
-import ln_libs  # noqa: F401 - puts launchd_agent and bounded_run on sys.path
+import ln_libs  # noqa: F401 - puts launchd_agent, bounded_run and the store on sys.path
+import ln_paths
 from ln_http import Fetcher
 
 import launchd_agent
+import store_config
 from bounded_run import run_bounded
 
 if sys.platform == "win32":
@@ -66,36 +69,38 @@ def epoch(host: Host) -> int:
     return int(host.now().timestamp())
 
 
-def untranslated(environ: Mapping[str, str]) -> dict[str, str]:
-    """A copy of `environ` in which git speaks untranslated English.
+def real_fetch(home: Path) -> Fetcher:  # pragma: no cover - real network seam
+    """The paced real fetcher, sending `listensmith-linernotes/<version>`.
 
-    The linked-worktree check reads git's "not a git repository" as text; `LC_ALL=C`
-    outranks every other locale variable.
+    Its MusicBrainz pacing reads and writes the pace file under `home`'s data folder
+    (`Paths.pace`, beside the run lock) on the wall clock, so every process that fetches
+    under the run lock shares one interval. The file is located per request, so building
+    the fetcher reads no config.
     """
-    return {**environ, "LC_ALL": "C"}
-
-
-def real_fetch() -> Fetcher:  # pragma: no cover - real network seam
-    """The paced real fetcher, sending `listensmith-linernotes/<version>`."""
-    agent = ln_http.user_agent(ln_http.PYPROJECT)
+    agent = ln_http.user_agent()
     return ln_http.paced(
-        ln_http.real_fetcher(agent), clock=time.monotonic, sleep=time.sleep
+        ln_http.real_fetcher(agent),
+        clock=time.time,
+        sleep=time.sleep,
+        last_sent=ln_http.PaceFile(lambda: ln_paths.paths_for(home).pace),
     )
 
 
 def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
     """The Host of this process, whose entry script is `script`."""
+    # Read once, so the Host's home and the pace file's cannot differ.
+    home = Path.home()
     return Host(
-        home=Path.home(),
+        home=home,
         uid=os.getuid(),
         python=sys.executable,
         script=script,
         now=local_now,
         launchctl=launchd_agent.real_launchctl(),
         run=lambda argv, timeout: run_bounded(
-            argv, timeout=timeout, env=untranslated(os.environ)
+            argv, timeout=timeout, env=store_config.untranslated(os.environ)
         ),
-        fetch=real_fetch(),
+        fetch=real_fetch(home),
         out=sys.stdout,
         err=sys.stderr,
     )

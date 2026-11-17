@@ -1,4 +1,4 @@
-"""Tests for ln_cache's upgrade of a schema-1 cache, whose rows used the ASCII-only keys."""
+"""Tests for ln_cache's key upgrades: from schemas 1 (ASCII only), 2 (selectors) and 3."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import unittest
 import _ln_fixtures
 import ln_cache
 import ln_names
+import ln_paths
 from ln_types import Candidate, Verdict
 
 NOW = 1_800_000_000
@@ -18,6 +19,24 @@ CAFE = "Caf\u00e9 Lantern"
 CAFE_DECOMPOSED = "Cafe\u0301 Lantern"
 #: The schema the upgrade starts from.
 OLD_VERSION = 1
+#: The schema whose keys kept variation selectors.
+SELECTOR_VERSION = 2
+#: Invented names: one with an emoji's selector, and two emoji-only names that schema 2
+#: keyed alike (the selector alone).
+HEART_NY = "I \u2764\ufe0f NY"
+HEART = "\u2764\ufe0f"
+STAR = "\u2b50\ufe0f"
+#: The schema whose keys left apart what casefold splits off a letter.
+CASEFOLD_VERSION = 3
+#: Invented names whose schema-3 keys differ from today's: a letter casefold decomposes,
+#: and an iota casefold splits off before an acute.
+GREEK = "\u0396\u03c9\u0390 Lantern"
+IOTA_ACUTE = "\u1f82\u0301"
+
+
+def schema_3_artist_key(name: str) -> str:
+    """The schema-3 artist key: ln_names' frozen copy of that single-NFKC rule."""
+    return ln_names._schema_3_name(name)  # noqa: SLF001 - the frozen rule has no public name
 
 
 def old_artist_key(name: str) -> str:
@@ -25,20 +44,26 @@ def old_artist_key(name: str) -> str:
     return ln_names._schema_1_name(name)  # noqa: SLF001 - the frozen rule has no public name
 
 
+def schema_2_artist_key(name: str) -> str:
+    """The schema-2 artist key: ln_names' frozen copy of that selector-keeping rule."""
+    return ln_names._schema_2_name(name)  # noqa: SLF001 - the frozen rule has no public name
+
+
 class UpgradeCase(unittest.TestCase):
     def setUp(self) -> None:
         home = _ln_fixtures.temp_home(self)
         self.path = home / "linernotes" / "linernotes.sqlite3"
+        self.photos = ln_paths.paths_for(home).photos
         conn = ln_cache.open_cache(self.path)
         conn.close()
 
-    def old(self) -> sqlite3.Connection:
-        """The cache, opened bare (no upgrade), its schema version set back to 1."""
+    def old(self, version: int = OLD_VERSION) -> sqlite3.Connection:
+        """The cache, opened bare (no upgrade), its schema version set back to `version`."""
         raw = sqlite3.connect(self.path, isolation_level=None)
         raw.row_factory = sqlite3.Row
         raw.execute("PRAGMA foreign_keys=ON")
         raw.execute(
-            "UPDATE meta SET value=? WHERE key='schema_version'", (str(OLD_VERSION),)
+            "UPDATE meta SET value=? WHERE key='schema_version'", (str(version),)
         )
         self.addCleanup(raw.close)
         return raw
@@ -185,6 +210,150 @@ class CoverUpgradeTest(UpgradeCase):
         conn = self.reopen()
         keys = [r["key"] for r in conn.execute("SELECT key FROM covers")]
         self.assertEqual(keys, [new])
+
+
+class SelectorUpgradeTest(UpgradeCase):
+    """A schema-2 cache: its keys kept variation selectors, which keys now delete."""
+
+    def put_schema_2_artist(
+        self, raw: sqlite3.Connection, name: str, **fields: object
+    ) -> str:
+        key = schema_2_artist_key(name)
+        ln_cache.put_artist(raw, key=key, name=name, state="review", now=NOW, **fields)
+        ln_cache.put_candidates(
+            raw, key, [Verdict(Candidate(_ln_fixtures.MBID_1, name, ""), ())]
+        )
+        return key
+
+    def test_the_version_is_four_after_a_schema_2_cache_opens(self) -> None:
+        self.old(SELECTOR_VERSION).close()
+        conn = self.reopen()
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "4")
+
+    def test_an_artist_with_a_selector_moves_with_its_candidates(self) -> None:
+        raw = self.old(SELECTOR_VERSION)
+        old = self.put_schema_2_artist(raw, HEART_NY)
+        self.assertEqual(old, "i \ufe0f ny")
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.artist_row(conn, old))
+        self.assertIsNotNone(ln_cache.artist_row(conn, "i ny"))
+        self.assertEqual(len(ln_cache.candidate_rows(conn, "i ny")), 1)
+
+    def test_an_emoji_only_artist_moves_to_its_own_key(self) -> None:
+        raw = self.old(SELECTOR_VERSION)
+        self.assertEqual(self.put_schema_2_artist(raw, HEART), "\ufe0f")
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.artist_row(conn, "\ufe0f"))
+        row = ln_cache.artist_row(conn, ln_names.artist_key(HEART))
+        assert row is not None
+        self.assertEqual(row["name"], HEART)
+        self.assertIsNone(ln_cache.artist_row(conn, ln_names.artist_key(STAR)))
+
+    def test_a_moved_artist_with_a_photo_is_dropped_and_its_file_left(self) -> None:
+        # Dropped, not moved: the row is fetched again; the cache never deletes a file.
+        self.photos.mkdir(parents=True, exist_ok=True)
+        (self.photos / "0123456789abcdef.jpg").write_bytes(b"invented")
+        raw = self.old(SELECTOR_VERSION)
+        self.put_schema_2_artist(raw, HEART_NY, photo_file="0123456789abcdef.jpg")
+        conn = self.reopen()
+        self.assertEqual(conn.execute("SELECT count(*) FROM artists").fetchone()[0], 0)
+        self.assertTrue((self.photos / "0123456789abcdef.jpg").exists())
+
+    def test_an_unmoved_artist_keeps_its_photo(self) -> None:
+        raw = self.old(SELECTOR_VERSION)
+        key = self.put_schema_2_artist(raw, "The Lamplighters", photo_file="kept.jpg")
+        row = ln_cache.artist_row(self.reopen(), key)
+        assert row is not None
+        self.assertEqual(row["photo_file"], "kept.jpg")
+
+    def test_an_album_cover_with_a_selector_moves(self) -> None:
+        raw = self.old(SELECTOR_VERSION)
+        old = ln_names.schema_2_album_cover_key(HEART_NY, "Harbor Lights")
+        ln_cache.put_cover(
+            raw, key=old, state="review", now=NOW, artist=HEART_NY,
+            album="Harbor Lights",
+        )  # fmt: skip
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.cover_row(conn, old))
+        new = ln_names.album_cover_key("I \u2764 NY", "Harbor Lights")
+        self.assertIsNotNone(ln_cache.cover_row(conn, new))
+
+    def test_a_moved_album_cover_with_a_file_is_dropped(self) -> None:
+        raw = self.old(SELECTOR_VERSION)
+        old = ln_names.schema_2_album_cover_key(HEART_NY, "Harbor Lights")
+        ln_cache.put_cover(
+            raw, key=old, state="held", now=NOW, file=f"{old}.jpg", artist=HEART_NY,
+            album="Harbor Lights",
+        )  # fmt: skip
+        conn = self.reopen()
+        self.assertEqual(conn.execute("SELECT count(*) FROM covers").fetchone()[0], 0)
+
+
+class CasefoldUpgradeTest(UpgradeCase):
+    """A schema-3 cache: its keys left apart what casefold splits, which keys now compose."""
+
+    def put_schema_3_artist(
+        self, raw: sqlite3.Connection, name: str, **fields: object
+    ) -> str:
+        key = schema_3_artist_key(name)
+        ln_cache.put_artist(raw, key=key, name=name, state="review", now=NOW, **fields)
+        ln_cache.put_candidates(
+            raw, key, [Verdict(Candidate(_ln_fixtures.MBID_1, name, ""), ())]
+        )
+        return key
+
+    def test_the_version_is_four_after_a_schema_3_cache_opens(self) -> None:
+        self.old(CASEFOLD_VERSION).close()
+        conn = self.reopen()
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "4")
+
+    def test_an_artist_casefold_decomposed_moves_with_its_candidates(self) -> None:
+        raw = self.old(CASEFOLD_VERSION)
+        old = self.put_schema_3_artist(raw, GREEK)
+        self.assertEqual(old, "\u03b6\u03c9\u03b9\u0308\u0301 lantern")
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.artist_row(conn, old))
+        new = "\u03b6\u03c9\u0390 lantern"
+        self.assertIsNotNone(ln_cache.artist_row(conn, new))
+        self.assertEqual(len(ln_cache.candidate_rows(conn, new)), 1)
+
+    def test_an_iota_and_acute_artist_moves_to_its_composed_key(self) -> None:
+        raw = self.old(CASEFOLD_VERSION)
+        self.assertEqual(
+            self.put_schema_3_artist(raw, IOTA_ACUTE), "\u1f02\u03b9\u0301"
+        )
+        row = ln_cache.artist_row(self.reopen(), "\u1f02\u03af")
+        assert row is not None
+        self.assertEqual(row["name"], IOTA_ACUTE)
+
+    def test_a_moved_artist_with_a_photo_is_dropped_and_its_file_left(self) -> None:
+        # Dropped, not moved: the row is fetched again; the cache never deletes a file.
+        self.photos.mkdir(parents=True, exist_ok=True)
+        (self.photos / "0123456789abcdef.jpg").write_bytes(b"invented")
+        raw = self.old(CASEFOLD_VERSION)
+        self.put_schema_3_artist(raw, GREEK, photo_file="0123456789abcdef.jpg")
+        conn = self.reopen()
+        self.assertEqual(conn.execute("SELECT count(*) FROM artists").fetchone()[0], 0)
+        self.assertTrue((self.photos / "0123456789abcdef.jpg").exists())
+
+    def test_an_album_cover_casefold_decomposed_moves(self) -> None:
+        raw = self.old(CASEFOLD_VERSION)
+        old = ln_names.schema_3_album_cover_key(GREEK, "Harbor Lights")
+        ln_cache.put_cover(
+            raw, key=old, state="review", now=NOW, artist=GREEK, album="Harbor Lights"
+        )
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.cover_row(conn, old))
+        new = ln_names.album_cover_key(GREEK, "Harbor Lights")
+        self.assertNotEqual(old, new)
+        self.assertIsNotNone(ln_cache.cover_row(conn, new))
+
+    def test_a_schema_1_cache_reaches_the_composed_key_in_one_pass(self) -> None:
+        raw = self.old()
+        self.put_old_artist(raw, GREEK)
+        conn = self.reopen()
+        self.assertIsNotNone(ln_cache.artist_row(conn, "\u03b6\u03c9\u0390 lantern"))
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "4")
 
 
 class FailedUpgradeTest(UpgradeCase):

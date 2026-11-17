@@ -1,9 +1,13 @@
-"""New rows of the store's `listens` table past a cursor, read-only.
+"""New rows of the store's `listens` table past a cursor, and the read-only opener.
+
+`open_readonly` is the store's one read-only opener (`store_db`), named here because every
+linernotes read opens a database through it, the cache or the store: a `mode=ro` URI that
+waits up to the caller's timeout for a writer's lock, so a status check can clamp that wait
+to its budget.
 
 The watch pass asks this module what the listener has listened to since it last looked: the
 artists (with the album names heard for each) and the albums whose covers to find, so each
-can be fetched. It opens the store's database through a read-only URI, so a bug here cannot write to
-the store, and it never raises on a stored body it cannot read: a damaged body costs that
+can be fetched. It never raises on a stored body it cannot read: a damaged body costs that
 row's cover, never the artist and never the pass.
 
 Corrections are ignored: a misspelled artist later corrected costs one review entry at worst.
@@ -25,10 +29,13 @@ from typing import Final
 import ln_libs  # noqa: F401 - puts the store's modules on sys.path
 import ln_names
 from ln_types import ArtistSeed, CoverRequest
-from store_db import SCHEMA_VERSION, StoreError, info_of, payload_of
+from store_db import SCHEMA_VERSION, StoreError, info_of, open_readonly, payload_of
 
 #: The most rows one read returns; the caller reads again while a read came back full.
 BATCH: Final = 1000
+#: How long a store read waits for a writer's lock unless told otherwise: `sqlite3`'s own
+#: default, which these reads used before they took a timeout.
+STORE_TIMEOUT_S: Final = 5.0
 #: `ls_source` of a listen that names an Apple catalog album.
 CATALOG_SOURCE: Final = "catalog"
 
@@ -56,14 +63,15 @@ class NewRows:
     count: int = 0  # how many rows were read; a full BATCH means more may wait
 
 
-def open_readonly(database: Path) -> sqlite3.Connection:
-    """`database` opened so that any write through the connection fails.
+def _open_store(database: Path, timeout: float) -> sqlite3.Connection | None:
+    """The store, read-only, or None with no file; another schema is a `StoreError`.
 
-    A store whose schema version is not the one this listensmith reads is a `StoreError`,
-    as the store's own `migrate` refuses a newer one: its tables may not mean the same.
+    The store's own `migrate` refuses a newer schema, and an older one's tables may not
+    mean the same, so a store of any version but this listensmith's is not read.
     """
-    uri = f"{database.resolve().as_uri()}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
+    conn = open_readonly(database, timeout=timeout)
+    if conn is None:
+        return None
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if version != SCHEMA_VERSION:
@@ -119,14 +127,16 @@ def _cover_request(
     )
 
 
-def read_new(database: Path, cursor: int) -> NewRows:
+def read_new(
+    database: Path, cursor: int, *, timeout: float = STORE_TIMEOUT_S
+) -> NewRows:
     """The artists and covers of up to `BATCH` rows past `cursor`.
 
     A catalog listen's cover is asked for by its catalog ID, any other's by album name.
     """
-    if not database.exists():
+    conn = _open_store(database, timeout)
+    if conn is None:
         return NewRows([], [], cursor)
-    conn = open_readonly(database)
     try:
         rows = conn.execute(_NEW_ROWS, (cursor, BATCH)).fetchall()
         albums: dict[str, set[str]] = {}
@@ -149,11 +159,13 @@ def read_new(database: Path, cursor: int) -> NewRows:
     return NewRows(seeds, list(covers.values()), last_id, len(rows))
 
 
-def albums_for(database: Path, keys: set[str]) -> dict[str, frozenset[str]]:
+def albums_for(
+    database: Path, keys: set[str], *, timeout: float = STORE_TIMEOUT_S
+) -> dict[str, frozenset[str]]:
     """The release names heard for each artist key in `keys` that has any, read-only."""
-    if not keys or not database.exists():
+    conn = _open_store(database, timeout) if keys else None
+    if conn is None:
         return {}
-    conn = open_readonly(database)
     try:
         found: dict[str, set[str]] = {}
         for artist, album in conn.execute(_HEARD_ALBUMS):

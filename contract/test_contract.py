@@ -45,6 +45,7 @@ _MIN_TESTS_BY_FILE: dict[str, int] = {
     "test_fuzz.py": 2,
     "test_listens.py": 10,
     "test_music_fields.py": 10,
+    "test_project_version.py": 3,
     "test_registry.py": 7,
     "test_samples.py": 4,
 }

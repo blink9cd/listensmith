@@ -1,8 +1,10 @@
-/* The live page: one landscape layout, art left at full height, lyrics right.
-   Every size is a clamp() of the viewport, so a smaller dedicated screen
-   keeps the same layout at a smaller scale. render.js sets the root's
-   step-* and state-* classes, and two custom properties: --lyrics-shift (the
-   offset that centers the current line) and --scroll-fraction (untimed text). */
+/* The live page: one landscape layout, the art and its caption left, the
+   lyrics right. Every size is a clamp() of the viewport, so a smaller
+   dedicated screen keeps the same layout at a smaller scale. render.js sets
+   the root's step-* and state-* classes; lyrics_pane.js writes two custom
+   properties: --lyrics-shift (the offset that puts the current line at the
+   anchor, a third down the pane) and --progress (the time bar's share
+   played). */
 
 :root {
   --ink: #f4efe6;
@@ -46,6 +48,16 @@ body {
   overflow: hidden;
 }
 
+/* Where supported, the height mobile Safari's toolbar leaves, so the
+   caption is not clipped under it; 100vh above is the fallback. In a
+   @supports block rather than a second height declaration, which the
+   duplicate-property lint rule refuses. */
+@supports (height: 100dvh) {
+  .layout-split {
+    height: 100dvh;
+  }
+}
+
 .layout-split.step-idle {
   display: block;
   padding: 0;
@@ -60,10 +72,19 @@ body {
   filter: grayscale(0.6);
 }
 
-/* The art pane: the image takes the pane's full height. It is a size
-   container so the placeholder can measure both of its sides. */
+/* The art pane: the art's frame takes the height the caption leaves, so
+   the art shrinks for the caption and is never covered by it. The frame is
+   a size container so the placeholder can measure both of its sides. */
 .art-pane {
   display: flex;
+  flex-direction: column;
+  gap: clamp(0.4rem, 1.2vw, 1rem);
+  min-height: 0;
+}
+
+.art-frame {
+  display: flex;
+  flex: 1 1 0;
   align-items: center;
   justify-content: center;
   min-height: 0;
@@ -89,20 +110,101 @@ body {
   background: var(--tile);
 }
 
-/* The lyrics pane: the list slides so the current line sits at its center. */
+/* The caption under the art: the title large, the artist, and a dimmed
+   album and year line. Centered under the art, wrapping rather than
+   overflowing at a narrow width. */
+.caption {
+  flex: none;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.caption > * {
+  margin: 0;
+  line-height: 1.25;
+}
+
+.caption-title {
+  font-size: clamp(1.1rem, 2.6vw, 2.2rem);
+  font-weight: 600;
+}
+
+.favorite {
+  color: var(--accent);
+}
+
+.caption-artist {
+  font-size: clamp(0.95rem, 1.9vw, 1.6rem);
+}
+
+.caption-meta {
+  color: var(--ink-dim);
+  font-size: clamp(0.8rem, 1.4vw, 1.2rem);
+}
+
+/* The lyrics pane: the text slides so the current line sits at the anchor,
+   a third down. A drag or wheel moves it by hand (touch-action keeps a
+   touch drag from scrolling or zooming the page), and while a pointer is
+   down the transition is off so the text tracks it. */
 .lyrics-pane {
   position: relative;
   min-height: 0;
   overflow: hidden;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.lyrics-timed {
+.lyrics-timed,
+.lyrics-untimed {
   position: relative;
   margin: 0;
   padding: 0;
-  list-style: none;
   transform: translateY(var(--lyrics-shift, 0));
   transition: transform 0.4s ease-out;
+}
+
+.lyrics-pane.is-dragging > .lyrics-timed,
+.lyrics-pane.is-dragging > .lyrics-untimed {
+  transition: none;
+}
+
+.lyrics-timed {
+  list-style: none;
+}
+
+/* The time header, in the band above the anchor: elapsed / total, dimmed
+   and small, and a hairline bar. The bar is written once a second, and its
+   one-second linear transition makes that a steady glide. Passing lines
+   slide under it. */
+.time-header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  padding-bottom: clamp(0.3rem, 0.8vw, 0.6rem);
+  background: var(--ground);
+}
+
+.time-text {
+  margin: 0 0 clamp(0.2rem, 0.5vw, 0.4rem);
+  color: var(--ink-dim);
+  font-size: clamp(0.75rem, 1.2vw, 1rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.time-bar {
+  height: 1px;
+  background: var(--tile);
+}
+
+.time-fill {
+  height: 100%;
+  background: var(--ink-dim);
+  transform: scaleX(var(--progress, 0));
+  transform-origin: left;
+  transition: transform 1s linear;
 }
 
 .line {
@@ -121,17 +223,27 @@ body {
   color: var(--accent);
 }
 
-/* Untimed text starts below the pane's top and climbs its own height over
-   the song, so its last line arrives as the song ends. */
+/* The end mark after the last line: a note, centered and dim, accented once
+   the song has passed it. */
+.end-mark {
+  color: var(--ink-dim);
+  font-size: clamp(1.1rem, 2.8vw, 2.4rem);
+  line-height: 1.25;
+  text-align: center;
+  transition: color 0.3s;
+}
+
+.end-mark.is-current {
+  color: var(--accent);
+}
+
+/* Untimed text starts at the anchor and climbs its own height over the
+   song (the shift lyrics_pane.js writes), so its last line arrives as the song
+   ends. */
 .lyrics-untimed {
-  position: absolute;
-  top: 40%;
-  right: 0;
-  left: 0;
   font-size: clamp(1rem, 2.2vw, 1.9rem);
   line-height: 1.4;
   white-space: pre-line;
-  transform: translateY(calc(var(--scroll-fraction, 0) * -100%));
 }
 
 /* The artist panel: photo, summary, credit line, and the Read more link. */

@@ -1,11 +1,13 @@
-"""The one safe way the relay reads a small file whole, and the image sniff.
+"""The one safe way the relay opens a file, its capped whole-file reads, and the image sniff.
 
-`read_regular_capped` opens a file once, without blocking and (unless asked) without
-following a final symlink, checks through that descriptor that it is a regular file, and
-reads at most one byte past its cap. So a FIFO never hangs the relay, a symlink swapped in
-after the roots check cannot point a read elsewhere, an over-cap file is refused without
-being read whole, and the file checked is the file read. `rl_art`'s images and `rl_lrc` and
-`rl_lyrics`' sidecars all go through it.
+`open_regular` opens a file once, without blocking and (unless asked) without following a
+final symlink, and checks through that descriptor that it is a regular file, raising
+`NotRegularFileError` when it is not, so a caller can tell that from an `OSError`. So a FIFO
+never hangs the relay, a symlink swapped in after the roots check cannot point a read
+elsewhere, and the file checked is the file read. `rl_tags` hands its descriptor to
+mutagen; `read_regular_capped` reads at most one byte past its cap, so an over-cap file is
+refused without being read whole, and `read_text_capped` decodes those bytes as UTF-8 with
+a BOM dropped. `rl_art`'s images and `rl_lrc` and `rl_lyrics`' sidecars all go through them.
 
 `sniff` lives here too, so `rl_tags` and `rl_art` both reach it without importing each
 other.
@@ -59,6 +61,34 @@ def _read_at_most(descriptor: int, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+class NotRegularFileError(Exception):
+    """The path opened is a directory, FIFO or device, not a regular file.
+
+    Deliberately not an `OSError`, so a caller naming failures by errno tells it apart.
+    """
+
+
+def open_regular(path: Path, *, follow_symlinks: bool = False) -> int:
+    """A read-only descriptor on the regular file at `path`, which the caller closes.
+
+    Opened without blocking and, unless `follow_symlinks`, without following a final
+    symlink. Raises the `OSError` of the open or the check (missing, unreadable, a
+    symlink, an I/O error), or `NotRegularFileError`; on any raise the descriptor is
+    already closed.
+    """
+    flags = BASE_FLAGS | (0 if follow_symlinks else os.O_NOFOLLOW)
+    descriptor = os.open(path, flags)
+    try:
+        regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except BaseException:
+        os.close(descriptor)  # an I/O error on the open file, or anything else
+        raise
+    if not regular:
+        os.close(descriptor)
+        raise NotRegularFileError
+    return descriptor
+
+
 def read_regular_capped(
     path: Path, cap: int, *, follow_symlinks: bool = False
 ) -> bytes | None:
@@ -68,17 +98,29 @@ def read_regular_capped(
     regular file, is past `cap`, or fails with any OSError at the open, the check or the
     read. The descriptor is always closed.
     """
-    flags = BASE_FLAGS | (0 if follow_symlinks else os.O_NOFOLLOW)
     try:
-        descriptor = os.open(path, flags)
-    except OSError:
-        return None  # missing, unreadable, or a symlink where none is followed
+        descriptor = open_regular(path, follow_symlinks=follow_symlinks)
+    except (OSError, NotRegularFileError):
+        return None  # missing, unreadable, a symlink not followed, or not regular
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return None  # a directory, FIFO or device
         data = _read_at_most(descriptor, cap + 1)
     except OSError:
         return None  # an I/O error on the open file
     finally:
         os.close(descriptor)
     return None if len(data) > cap else data
+
+
+def read_text_capped(path: Path, cap: int) -> str | None:
+    """The UTF-8 text of the regular file at `path`, a BOM dropped, never following a symlink.
+
+    None whenever `read_regular_capped` refuses the file at `cap`, or its bytes are not
+    UTF-8.
+    """
+    data = read_regular_capped(path, cap)
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None

@@ -8,14 +8,14 @@ source with no play IDs has no repeat rule yet), or holds an integer SQLite cann
 the store and the entries before it: new, repeat or conflict. A body of repeats only stores
 nothing (a client resending its queue is not a new submission).
 
-Entry point assumptions: imported only. The caller owns the connection and passes the
-registry, loaded once per process. A finding names a path and a fixed message, never a
+Entry point assumptions: imported only. `ingest` takes the bytes; `ingest_decoded` takes
+them with the value `store_layout.decode` already made of them. The caller owns the
+connection and passes the registry, loaded once per process. A finding names a path and a fixed message, never a
 listen's content.
 """
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,6 +25,7 @@ from typing import Final, cast
 import store_libs  # noqa: F401 - puts the contract on sys.path
 import contract  # on sys.path once store_libs is imported
 import store_db
+import store_layout
 from referencing import Registry
 from referencing.jsonschema import Schema
 
@@ -39,9 +40,6 @@ RANGE_MESSAGE: Final = (
 _INFO_PATH: Final = "track_metadata/additional_info"
 #: The path of a payload entry's play ID, the one a foreign listen lacks.
 _PLAY_ID_PATH: Final = "payload/{index}/" + _INFO_PATH + "/ls_play_id"
-#: SQLite's INTEGER is signed 64 bits; Python raises OverflowError binding past it.
-INT64_MIN: Final = -(2**63)
-INT64_MAX: Final = 2**63 - 1
 #: Each `additional_info` integer the store binds, and the factor it is stored at.
 _INFO_INTEGERS: Final = (
     ("ls_piece", 1),
@@ -50,8 +48,6 @@ _INFO_INTEGERS: Final = (
     ("duration_played_ms", 1),
     ("duration_played", store_db.MS_PER_SECOND),
 )
-#: What `decode_body` returns for a body that is not UTF-8 JSON; `null` is a value.
-_UNREADABLE: Final = object()
 
 Listen = dict[str, object]
 Key = tuple[str, str, int]
@@ -85,27 +81,6 @@ def refusal(findings: Sequence[contract.Finding]) -> IngestResult:
     return IngestResult(0, 0, 0, tuple(findings))
 
 
-def reject_constant(name: str) -> object:
-    """Refuse NaN, Infinity and -Infinity, which json.loads accepts but JSON forbids."""
-    raise ValueError(f"non-standard JSON constant {name}")
-
-
-def decode_body(body: bytes) -> object:
-    """The body parsed as standard UTF-8 JSON, or `_UNREADABLE` when it is not that."""
-    try:
-        return cast(
-            object, json.loads(body.decode("utf-8"), parse_constant=reject_constant)
-        )
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        # ValueError covers JSONDecodeError; RecursionError is a pathologically deep body.
-        return _UNREADABLE
-
-
-def fits(value: object, scale: int) -> bool:
-    """True when `value` is a real int (not bool or float) that fits 64 bits once scaled."""
-    return type(value) is int and INT64_MIN <= value * scale <= INT64_MAX
-
-
 def range_findings(payload: Sequence[Listen]) -> list[contract.Finding]:
     """One finding per integer the store binds that is not an int within 64 bits."""
     found = []
@@ -119,7 +94,7 @@ def range_findings(payload: Sequence[Listen]) -> list[contract.Finding]:
         found += [
             contract.Finding(f"payload/{index}/{path}", RANGE_MESSAGE)
             for path, value, scale in fields
-            if not fits(value, scale)
+            if not store_db.fits(value, scale)
         ]
     return found
 
@@ -180,8 +155,25 @@ def ingest(
     conn: sqlite3.Connection, body: bytes, *, now: int, registry: Registry[Schema]
 ) -> IngestResult:
     """Validate a submission body, then store it unless every listen is a repeat."""
-    record = decode_body(body)
-    if record is _UNREADABLE:
+    return ingest_decoded(
+        conn, body, store_layout.decode(body), now=now, registry=registry
+    )
+
+
+def ingest_decoded(
+    conn: sqlite3.Connection,
+    body: bytes,
+    record: object,
+    *,
+    now: int,
+    registry: Registry[Schema],
+) -> IngestResult:
+    """`ingest` for a caller that has already decoded `body` into `record`.
+
+    Only the check uses `record`: `store` indexes from `body` itself, the stored bytes
+    `rebuild` reads too, so an ingest and a rebuild index the same listens.
+    """
+    if record is store_layout.NOT_JSON:
         return refusal([contract.Finding("", NOT_JSON_MESSAGE)])
     findings = refusal_findings(record, registry)
     if findings:

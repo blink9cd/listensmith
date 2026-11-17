@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import socket
+import tempfile
 import tomllib
 import unittest
 import urllib.error
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import _ln_fixtures
+import contract
 import ln_http
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -83,7 +85,12 @@ class PacedTest(unittest.TestCase):
             slept.append(s)
             clock[0] += s
 
-        fetch = ln_http.paced(lambda u, t: b"{}", clock=lambda: clock[0], sleep=sleep)
+        fetch = ln_http.paced(
+            lambda u, t: b"{}",
+            clock=lambda: clock[0],
+            sleep=sleep,
+            last_sent=_ln_fixtures.MemoryRecord(),
+        )
         fetch("https://musicbrainz.org/ws/2/a", 1.0)
         clock[0] += 0.25
         fetch("https://musicbrainz.org/ws/2/b", 1.0)
@@ -94,7 +101,10 @@ class PacedTest(unittest.TestCase):
         clock = [0.0]
         slept: list[float] = []
         fetch = ln_http.paced(
-            lambda u, t: b"", clock=lambda: clock[0], sleep=slept.append
+            lambda u, t: b"",
+            clock=lambda: clock[0],
+            sleep=slept.append,
+            last_sent=_ln_fixtures.MemoryRecord(),
         )
         fetch("https://musicbrainz.org/a", 1.0)
         clock[0] += 5
@@ -184,6 +194,28 @@ class UserAgentTest(unittest.TestCase):
         self.assertEqual(
             ln_http.user_agent(pyproject), f"listensmith-linernotes/{version}"
         )
+
+    def test_an_unreadable_or_versionless_pyproject_is_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "pyproject.toml"
+            for text in ("[project\n", "[project]\n", None):
+                with self.subTest(text=text):
+                    if text is None:
+                        bad.unlink()
+                    else:
+                        bad.write_text(text, encoding="utf-8", newline="\n")
+                    self.assertEqual(
+                        ln_http.user_agent(bad), "listensmith-linernotes/unknown"
+                    )
+
+    def test_the_version_is_the_contracts_one_reader(self) -> None:
+        pyproject = PROJECT / "pyproject.toml"
+        with mock.patch.object(
+            contract, "project_version", return_value="9.9.9-reader"
+        ) as reader:
+            agent = ln_http.user_agent(pyproject)
+        self.assertEqual(agent, "listensmith-linernotes/9.9.9-reader")
+        reader.assert_called_once_with(pyproject)
 
 
 class IsImageTest(unittest.TestCase):

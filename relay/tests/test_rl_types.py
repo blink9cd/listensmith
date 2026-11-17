@@ -35,6 +35,8 @@ class ViewJsonSamplesTest(unittest.TestCase):
                     "album": "Saltwater Almanac",
                     "duration_seconds": 214.0,
                     "media_type": "music",
+                    "year": 2019,
+                    "favorited": True,
                 },
                 "key": "k_3f2b8c1e9a4d",
                 "lyrics": "timed",
@@ -63,6 +65,26 @@ class ViewJsonShapeTest(unittest.TestCase):
                 "media_type": "music",
             },
         )
+
+    def test_the_year_and_favorited_flag_are_carried(self) -> None:
+        record = _rl_fixtures.now_record(year=2021, favorited=True)
+        track = rl_types.track_json(record)
+        self.assertEqual((track["year"], track["favorited"]), (2021, True))
+
+    def test_a_false_favorited_flag_is_sent(self) -> None:
+        track = rl_types.track_json(_rl_fixtures.now_record(favorited=False))
+        self.assertIs(track["favorited"], False)
+        self.assertNotIn("year", track)
+
+    def test_a_year_alone_is_sent_without_a_favorited_flag(self) -> None:
+        track = rl_types.track_json(_rl_fixtures.now_record(year=1999))
+        self.assertEqual(track["year"], 1999)
+        self.assertNotIn("favorited", track)
+
+    def test_neither_key_is_sent_when_the_record_has_neither(self) -> None:
+        track = rl_types.track_json(_rl_fixtures.now_record())
+        self.assertNotIn("year", track)
+        self.assertNotIn("favorited", track)
 
     def test_a_view_without_track_info_carries_no_key(self) -> None:
         view = rl_types.View("stale", 5.0, 1.0, _rl_fixtures.now_record(), None)

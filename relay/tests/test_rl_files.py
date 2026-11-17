@@ -1,4 +1,4 @@
-"""Tests for rl_files: the one safe capped reader every relay file read goes through, and `sniff`."""
+"""Tests for rl_files: the one safe open and capped reads every relay file read goes through, and `sniff`."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _relay_fuzz_profile  # noqa: F401 - loads the deterministic profile before any @given
 import _rl_fixtures
 import rl_files
 from hypothesis import given
@@ -102,6 +103,87 @@ class ReadRegularCappedTest(unittest.TestCase):
                 ):
                     self.assertIsNone(self.read(self.path))
                 close.assert_called_once()
+
+
+class OpenRegularTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = _rl_fixtures.temp_home(self)
+        self.path = self.folder / "notes.txt"
+        self.path.write_bytes(DATA)
+
+    def test_a_regular_file_opens_to_a_descriptor_at_its_start(self) -> None:
+        descriptor = rl_files.open_regular(self.path)
+        try:
+            self.assertEqual(os.read(descriptor, 64), DATA)
+        finally:
+            os.close(descriptor)
+
+    def test_a_missing_file_raises_its_os_error(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            rl_files.open_regular(self.folder / "absent.txt")
+
+    def test_a_symlink_is_refused_unless_followed(self) -> None:
+        link = self.folder / "link.txt"
+        link.symlink_to(self.path)
+        with self.assertRaises(OSError) as caught:
+            rl_files.open_regular(link)
+        self.assertEqual(caught.exception.errno, errno.ELOOP)
+        descriptor = rl_files.open_regular(link, follow_symlinks=True)
+        os.close(descriptor)
+
+    def test_a_fifo_or_directory_is_not_regular_and_is_closed(self) -> None:
+        fifo = self.folder / "fifo.txt"
+        os.mkfifo(fifo)
+        for path in (fifo, self.folder):
+            with self.subTest(path=path.name):
+                with mock.patch.object(rl_files.os, "close", wraps=os.close) as close:
+                    with self.assertRaises(rl_files.NotRegularFileError):
+                        rl_files.open_regular(path)
+                close.assert_called_once()
+
+    def test_not_regular_is_no_os_error(self) -> None:
+        # A caller tells "not a regular file" from an I/O failure by the exception's type.
+        self.assertFalse(issubclass(rl_files.NotRegularFileError, OSError))
+
+    def test_a_stat_failure_closes_the_descriptor_and_propagates(self) -> None:
+        for error in (OSError(errno.EIO, "io"), MemoryError()):
+            with self.subTest(error=type(error).__name__):
+                with (
+                    mock.patch.object(rl_files.os, "fstat", side_effect=error),
+                    mock.patch.object(rl_files.os, "close", wraps=os.close) as close,
+                ):
+                    with self.assertRaises(type(error)):
+                        rl_files.open_regular(self.path)
+                close.assert_called_once()
+
+
+class ReadTextCappedTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = _rl_fixtures.temp_home(self)
+        self.path = self.folder / "notes.txt"
+
+    def read(self, data: bytes, cap: int = 1024) -> str | None:
+        self.path.write_bytes(data)
+        return rl_files.read_text_capped(self.path, cap)
+
+    def test_utf8_text_reads_and_a_bom_is_dropped(self) -> None:
+        self.assertEqual(self.read(DATA), DATA.decode())
+        self.assertEqual(self.read(b"\xef\xbb\xbf" + DATA), DATA.decode())
+
+    def test_a_body_that_is_not_utf8_is_none(self) -> None:
+        self.assertIsNone(self.read(b"caf\xe9\n"))
+
+    def test_the_cap_holds(self) -> None:
+        self.assertEqual(self.read(DATA, len(DATA)), DATA.decode())
+        self.assertIsNone(self.read(DATA, len(DATA) - 1))
+
+    def test_a_refused_file_is_none(self) -> None:
+        link = self.folder / "link.txt"
+        self.path.write_bytes(DATA)
+        link.symlink_to(self.path)
+        for path in (self.folder / "absent.txt", link, self.folder):
+            with self.subTest(path=path.name):
+                self.assertIsNone(rl_files.read_text_capped(path, 1024))
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

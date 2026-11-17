@@ -5,6 +5,7 @@ from __future__ import annotations
 import stat
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import _rl_host_fixtures
@@ -273,6 +274,26 @@ class RefusalTest(ConfigTestCase):
         path.mkdir(parents=True)
         with self.assertRaises(rl_config.RelayConfigError):
             rl_config.load_config(self.home, self.git_run)
+
+
+class StoreSharedNamesTest(ConfigTestCase):
+    """The config folder, the store's reader and the file mode are the store's one copy."""
+
+    def test_the_config_is_named_in_the_stores_config_folder(self) -> None:
+        moved = self.home / "moved"
+        with mock.patch.object(store_config, "config_dir", return_value=moved):
+            self.assertEqual(rl_config.config_path(self.home), moved / "relay.toml")
+
+    def test_the_stores_port_is_read_by_the_stores_reader(self) -> None:
+        stated = store_config.StoreConfig(self.home / "data", None, 48100, "05:40")
+        with mock.patch.object(store_config, "read_config_file", return_value=stated):
+            self.assertEqual(rl_config.store_port(self.home), 48100)
+
+    def test_the_config_takes_the_stores_one_file_mode(self) -> None:
+        with mock.patch.object(store_config, "FILE_MODE", 0o640):
+            rl_config.write_config(self.home, config_of(self.home), self.git_run)
+        path = rl_config.config_path(self.home)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

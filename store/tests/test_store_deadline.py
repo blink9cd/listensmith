@@ -7,6 +7,7 @@ drive `DeadlineReader` over a fake connection with a faked clock.
 
 from __future__ import annotations
 
+import http.server
 import select
 import socket
 import sys
@@ -172,3 +173,20 @@ class DeadlineReaderTest(unittest.TestCase):
         self.assertIsNone(reader.deadline)
         self.assertEqual(fake.timeouts, [30.0])
         self.assertEqual(reader.read(8), b"GET")
+
+
+class HeaderParseFailureTest(unittest.TestCase):
+    """A header parse that raises still lifts the deadline, as one that returns does."""
+
+    def test_a_header_parse_that_raises_still_lifts_the_deadline(self) -> None:
+        # The lift sits in a `finally`: a header read past the deadline raises out of
+        # the base parse, and the deadline must not stay set on the connection.
+        handler = object.__new__(store_deadline.DeadlineHandler)
+        handler.reader = mock.Mock()
+        failure = TimeoutError("the request's headers took too long")
+        base_parse = mock.patch.object(
+            http.server.BaseHTTPRequestHandler, "parse_request", side_effect=failure
+        )
+        with base_parse, self.assertRaises(TimeoutError):
+            handler.parse_request()
+        handler.reader.lift.assert_called_once_with()

@@ -20,7 +20,7 @@ P1 and P7 are the project's display rulings, and L1 to L7 its liner notes ruling
 | L1 | A first play starts a fetch through the watch agent, which reads new store rows read-only on a timer; the relay calls the same fetch (`fetch_now`) when a `playing_now` names an artist with no info. The store is unchanged. |
 | L2 | `cover_art` is imported in place, one copy, from its folder at the repository root; its relative location is named once, in `COVER_ART`. |
 | L3 | The cover lookup lives inside linernotes, sharing its agent, cache, review list and status. |
-| L4 | The User-Agent is `listensmith-linernotes/<version>`, read from this project's `pyproject.toml`, with no contact. A refusal (an HTTP status in `REFUSAL_STATUSES` from MusicBrainz or a Wikimedia host) is reported by name, saying a contact may be needed. |
+| L4 | The User-Agent is `listensmith-linernotes/<version>`, read from this project's `pyproject.toml` (`unknown` when it cannot be read), with no contact. A refusal (an HTTP status in `REFUSAL_STATUSES` from MusicBrainz or a Wikimedia host) is reported by name, saying a contact may be needed. |
 | L5 | Any lead image is kept with its credit: its license, or "non-free", with author and source. |
 | L6 | A match without a tagged ID is sure only when exactly one candidate has an album matching one of yours, by `cover_art`'s `pick_album` rule (qualifier veto included). Ties and misses go to review. |
 | L7 | Your answers live in a plain TOML file in the data folder, written by `override`, with supplied files copied beside it; the fetched cache stays a rebuildable SQLite file. |
@@ -38,7 +38,7 @@ row is held until an override clears it.
 | 4 | `review` | Each unsure artist's candidates (MBID, name, disambiguation, your albums each matched) with the exact `override` commands that answer it, and each missed cover with its reason, key and answering command. An entry the overrides file already answers (an MBID, a no-match or a cover image) is left out. | 0 |
 | 5 | `override` | Record your answer (L7) in the overrides file; see *The overrides file*. An MBID or a no-match clears the artist's cache row, and a cover image the cover's. The artist is then fetched with the answer by `fetch --artist NAME`, the next `bulk`, or a watch pass that meets a new listen of it; a held row that disagrees with an MBID ruling is fetched again too. | 0 saved, 1 refused |
 | 6 | `show` | What is held for an artist, overrides applied: state, MBID, summary, page, photo (a path inside the data folder) and credit. | 0, 1 not held |
-| 7 | `status` | The watch and daily agents, the config, the overrides file (refused needs attention: it stops every run), the counts of artists and covers by state, failures past their retry time (an artist only `bulk --retry-failed` can retry counted apart), and the last watch pass; a loaded watch agent with no good pass in `STALE_AFTER_S` needs attention. Text quoted into a reason is printable ASCII, cut to `QUOTED_REASON_MAX`. The review backlog is a row, never a fault. | 0 healthy, 1 needs attention, 2 not installed or cannot judge |
+| 7 | `status` | The watch and daily agents, the config, the overrides file (refused needs attention: it stops every run), the counts of artists and covers by state, failures past their retry time (an artist only `bulk --retry-failed` can retry counted apart), and the last watch pass; a loaded watch agent with no good pass in `STALE_AFTER_S` needs attention. Text quoted into a reason is printable ASCII, cut to `QUOTED_REASON_MAX`, and a time no calendar holds reads "out of range". The review backlog is a row, never a fault. | 0 healthy, 1 needs attention, 2 not installed or cannot judge |
 | 8 | `install` | Refuse a linked git worktree, write `linernotes.toml` when `--albums` is given, and load the watch agent; with `--daily`, a daily `bulk` at `DAILY_TIME` too, and without it remove one an earlier install loaded. | 0, 2 |
 | 9 | `uninstall` | Unload both agents; the cache, the overrides and the config stay. | 0, 2 |
 
@@ -103,24 +103,39 @@ hand is lost at the next `override`. Your files are copied into `overrides/` as
 `artist "<name>"` or `cover "<key>"`, never the value. A ruling never writes a file another
 entry names: one whose file name another entry holds, in any letter case (an entry edited
 by hand), is refused (`NAME_HELD`), and that entry's file is yours to rename. A photo
-ruled before the artist keys changed keeps its `artist-<hash>` name, which no new ruling writes.
+ruled before the artist keys changed keeps its `artist-<hash>` name, which no new ruling
+writes, and one ruled for a name holding a variation selector, or a letter or accent the
+key now composes, keeps the `photo-<hash>` name its old key gave: the entry names its
+file, so it still applies, and the next photo ruling for that artist writes today's name
+and removes the old file.
 
 Two entries for one artist are refused: the whole file, naming the second entry, until you
-merge them by hand. The artist key changed once (it now keeps every script's letters and
-a trailing qualifier, and composes accents with NFKC), so a file written before that change
-can hold two entries it now merges, such as "Café Lantern" spelled with a composed accent
-and with a decomposed one, as a macOS folder name may spell it.
-A cover filed under the album key before the change (a hash that left out the qualifier)
-still applies, as it did then, to that album whatever its qualifier, until you file one
-under the album's key that `review` prints today.
+merge them by hand. The artist key has changed three times. It now keeps every script's
+letters and a trailing qualifier, and composes accents with NFKC, so a file written before
+that can hold two entries it now merges, such as "Café Lantern" spelled with a composed
+accent and with a decomposed one, as a macOS folder name may spell it. And it now deletes
+emoji and ideographic variation selectors, so "I ❤️ NY" and "I ❤ NY" are one artist, as are
+"❤️" and "❤", while "❤️" and "⭐️", which the key before that merged, are two. And it now
+applies NFKC again after casefold and once more to the finished key, so a key always keys
+to itself: casefold can split a letter such as "ΐ" or "ǰ" into a base and marks, and a
+deleted apostrophe can leave a letter beside an accent, which the key before that left
+apart. So a file can again hold two entries it now merges, such as "ᾂ́" and "ἂί",
+which the key before that kept apart.
+A cover filed under an album key from before any of these changes still applies, as it did
+then: one from before the first (a hash that left out the qualifier) to that album whatever
+its qualifier, one from before the second to the album spelled with its selector, as it was
+filed, and, for an emoji-only name, to any name the key then merged with it, and one from
+before the third to the album as it was filed and any spelling that key read alike. File
+one under the album's key that `review` prints today to cover every spelling.
 
 ## Where things live
 
 Everything is under the listen store's data folder, in `linernotes/`: the cache (SQLite,
 rebuildable by fetching again), `overrides.toml` and `overrides/` (your answers, not
-rebuildable), the fetched `covers/` and `photos/`, the run lock (`run.lock`) and `logs/`. The role's
-settings are in `linernotes.toml` under `$HOME/.config/listensmith/`, which holds the albums
-folder `install --albums` was given. Private files are written atomically, mode 0600, inside
+rebuildable), the fetched `covers/` and `photos/`, the run lock (`run.lock`), beside it the
+last MusicBrainz request's time (`musicbrainz.last`), and `logs/`. The role's settings are
+in `linernotes.toml` under `$HOME/.config/listensmith/`, which holds the albums folder
+`install --albums` was given. Private files are written atomically, mode 0600, inside
 folders made 0700. The store itself is only ever opened read-only.
 
 ## What leaves the Mac
@@ -136,14 +151,17 @@ IDs, and never a listen, a path or a play count. Each goes only to the service t
 | Apple's artwork host (`COVER_HOST` and its subdomains) | Only the artwork URL Apple's search answered | The cover image itself, downloaded once. The host is checked on the first request only: a URL on any other host is a review and is not requested, while a redirect from Apple's host is followed as `bounded_fetch` documents (to https only, never to a refused URL) |
 
 Every request goes through `bounded_fetch` (https only, bounded body, `TIMEOUT_S` per call),
-MusicBrainz is paced at `MUSICBRAINZ_INTERVAL_S`, and every ID is checked before it enters a
-URL. A credit or page URL is kept, and a cover URL downloaded, only when `ln_http.https_host`
-finds a host in it and that host is on the allowed domain (Wikimedia, or Apple's artwork
-host). `https_host` requires `bounded_fetch.https_url_or_none` (https, no userinfo), no
-backslash in the authority, and a host that is a plain DNS name (`DNS_HOST`), with a port
-that is one number if it has one: on each of those, Python and a browser can read
-different hosts. Summaries, authors and license names are cut to `SUMMARY_MAX`,
-`AUTHOR_MAX` and `LICENSE_MAX`, and an English page title longer than `TITLE_MAX` is no page.
+MusicBrainz is paced at `MUSICBRAINZ_INTERVAL_S` on one clock shared by every process that
+fetches: each request reads and rewrites `musicbrainz.last` under the run lock (a missing
+file means no wait; an unreadable one, or one dated in the future, one whole interval), and
+every ID is checked before it enters a URL. A credit or page URL is kept, and a cover URL
+downloaded, only when `ln_http.https_host` finds a host in it and that host is on the
+allowed domain (Wikimedia, or Apple's artwork host). `https_host` requires
+`bounded_fetch.https_url_or_none` (https, no userinfo), no backslash in the authority, and a
+host that is a plain DNS name (`DNS_HOST`), with a port that is one number if it has one: on
+each of those, Python and a browser can read different hosts. Summaries, authors and license
+names are cut to `SUMMARY_MAX`, `AUTHOR_MAX` and `LICENSE_MAX`, and an English page title
+longer than `TITLE_MAX` is no page.
 
 ## How an artist is fetched
 
@@ -207,19 +225,19 @@ create it; both raise `OverrideError` when the overrides file is refused, and
 `sqlite3.Error` when the cache cannot be read.
 `fetch_now(home, seed)` fetches one artist now under the run lock, answers "skipped" at
 once when a run holds it, and returns a "failed" outcome rather than raising for a network
-failure. Left to itself it builds a new paced fetcher on every call, so MusicBrainz's one
-request a second holds only within a call: the relay should build one fetcher with
-`ln_host.real_fetch()` and pass it as `fetch=` every time.
+failure. Left to itself it builds the paced real fetcher (`ln_host.real_fetch(home)`), whose
+pacing lives in `musicbrainz.last` under the run lock, so MusicBrainz's one request a second
+holds across calls and across processes; a caller may still build one and pass it as `fetch=`.
 
 ## Layout
 
 | Module | Responsibility |
 | --- | --- |
-| `src/ln_libs.py` | Copies the store's library lookup in shape but imports `store_libs` once, because `store_config` needs the contract folder it puts on the path. Puts the shared libraries, the store's `src/` and `cover_art` on `sys.path`; `cover_art`'s location (ruling L2) is named once, in `COVER_ART`. |
+| `src/ln_libs.py` | Imports `store_libs` once, because `store_config` needs the contract folder it puts on the path, and finds each shared library with its one lookup. Puts the shared libraries, the store's `src/` and `cover_art` on `sys.path`; `cover_art`'s location (ruling L2) is named once, in `COVER_ART`. |
 | `src/ln_types.py` | The frozen dataclasses passed between modules. |
-| `src/ln_http.py` | The fetch seam: pacing (MusicBrainz at one request per second), failure wrapping into `FetchFailed` (its host and path printable and capped by `printable`), the User-Agent read from the project's `pyproject.toml`, the image signature check, and `remote_text`, which strips control and format characters from text a service sent. |
-| `src/ln_names.py` | The artist key (every script's letters, digits and marks, casefolded, the qualifier kept, "&" read as "and" and an apostrophe dropped, as `cover_art`'s matcher does; a name of punctuation alone keys by its text) and the cover keys, each name cut to `NAME_MAX_CHARS` first. |
-| `src/ln_cache.py` | The SQLite cache: artist and cover rows (a schema-1 cache's rows moved to today's keys on open, except one naming a file, which is dropped to be fetched again), the retry clock (a day, doubling to a week), the due failures a watch pass retries, the cursor, and the `meta` keys recording the last watch pass. |
+| `src/ln_http.py` | The fetch seam: pacing (MusicBrainz at one request per second, on one clock kept in a file across processes), failure wrapping into `FetchFailed` (its host and path printable and capped by `printable`), the User-Agent read from the project's `pyproject.toml` (`listensmith-linernotes/unknown` when it cannot be read), the image signature check, and `remote_text`, which strips control and format characters from text a service sent. |
+| `src/ln_names.py` | The artist key (every script's letters, digits and marks, casefolded after NFKC and composed by NFKC again, the qualifier kept, "&" read as "and", an apostrophe dropped and variation selectors deleted, as `cover_art`'s matcher does; a name of punctuation alone keys by its text), the frozen album keys of schemas 1, 2 and 3, and the cover keys, each name cut to `NAME_MAX_CHARS` first. |
+| `src/ln_cache.py` | The SQLite cache: artist and cover rows (an older schema's rows moved to today's keys on open, from any older schema in one pass, except one naming a file, which is dropped to be fetched again, its file left on disk), the retry clock (a day, doubling to a week), the due failures a watch pass retries, the cursor, and the `meta` keys recording the last watch pass. |
 | `src/ln_paths.py` | The data folder (the store's), the role's subfolders, and the `albums` setting in `linernotes.toml`. |
 | `src/ln_tags.py` | Artist seeds from the tags of an albums folder, read with mutagen (album artist first, a tagged MusicBrainz artist ID kept); only tags are read, nothing is written into an audio file (P1). |
 | `src/ln_musicbrainz.py` | The MusicBrainz client: artist search, release groups and the Wikidata relation, with parsers that never raise and an ID check that keeps a bad ID out of a URL. |
@@ -228,12 +246,12 @@ request a second holds only within a call: the relay should build one fetcher wi
 | `src/ln_overrides.py` | The overrides file: load, validate and save, with your files copied into `overrides/` after their suffix, size and magic bytes are checked. |
 | `src/ln_cover.py` | P7: a catalog ID (or artist and album) to a cover kept in `covers/`, a review when Apple has none. |
 | `src/ln_artist.py` | P1, one artist end to end: override, tagged ID, then L6's match; a sure identity fetches the Wikidata link, summary and credited photo into the cache, and a `FetchFailed` is recorded with its retry time. |
-| `src/ln_store_read.py` | New `listens` rows past the cursor, read through a read-only SQLite URI: one seed per artist key and one cover request per cover key (a catalog listen's `ls_catalog_id` read from the stored body, else the listen's artist and album), and the albums heard for an artist key, for a retry; a damaged catalog body costs that row's cover, never the pass. |
+| `src/ln_store_read.py` | `open_readonly`, the store's one read-only SQLite opener (defined in `store_db`), through which the cache's and the store's reads both open (a `mode=ro` URI that never creates the file, waiting up to the caller's timeout for a lock, which `status` clamps to its budget); and new `listens` rows past the cursor: one seed per artist key and one cover request per cover key (a catalog listen's `ls_catalog_id` read from the stored body, else the listen's artist and album), and the albums heard for an artist key, for a retry; a damaged catalog body costs that row's cover, never the pass. |
 | `src/ln_run.py` | L1, the bulk run over the albums folder and the watch pass and loop over the store, under one run lock; a line per artist as it finishes, the counts, due retries in each watch pass, and exit codes 0, 1 (a failure) and 2 (could not run). The loop notes each pass's outcome in the cache's `meta` table for `status`. |
 | `src/ln_host.py` | The process-level facts every command reads, in one injectable `Host` (the store's shape, plus the paced real `fetch`). |
 | `src/ln_read.py` | The relay's read API: `artist_info` and `cover_for`, read-only with overrides applied, and `fetch_now`, which skips at once when the run lock is held. |
 | `src/ln_agents.py` | The watch agent (kept alive) and the optional daily `bulk` agent at `DAILY_TIME`, logging into `<data_dir>/linernotes/logs`, refused from a linked worktree. |
-| `src/ln_status.py` | `status` and the session-start lines, clamped to `SESSION_BUDGET_S`. |
+| `src/ln_status.py` | `status`'s checks and the session-start lines, clamped to `SESSION_BUDGET_S`; the report's frame is the store's `store_report`. |
 | `src/ln_cli.py` | Every command's handler but `override`; `review` leaves out what the overrides file answers. |
 | `src/ln_cli_override.py` | `override`: your files copied in (a re-ruled photo's earlier file removed), the overrides file saved, the answered cache row cleared. |
 

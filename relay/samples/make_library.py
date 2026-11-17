@@ -4,10 +4,12 @@ No binary is committed: the audio (about a second of silent MPEG frames), the ID
 the cover are all made here, at run time. The three tracks exercise the relay's three
 lyrics paths: the first has a `.lrc` beside it whose lines carry word stamps, the second
 carries only a SYLT frame, and the third has no lyrics at all. The album folder's
-`cover.png` is every track's art. Every name, title and lyric is invented.
+`cover.png` is every track's art. Every name, title and lyric is invented. Its building
+blocks are public because they are a shared contract (`make_library.md` says why).
 
 Entry point assumptions: run as a script with the venv's Python (3.12 or newer), as
-`README.md` shows.
+`README.md` shows, or imported for its building blocks; importing it puts the relay's
+`src/` on `sys.path`.
 """
 
 from __future__ import annotations
@@ -61,6 +63,8 @@ MP3_FRAME_BYTES: Final = 417
 MP3_FRAMES: Final = 38
 #: ID3's UTF-8 text encoding, SYLT's millisecond stamps and its lyrics content type.
 UTF8, MILLISECONDS, LYRICS_TYPE = 3, 2, 1
+#: The eight bytes every PNG file opens with.
+PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 #: The cover's side, in pixels: big enough to see, small enough to build in code.
 COVER_SIDE: Final = 96
 
@@ -69,6 +73,19 @@ def silent_mp3() -> bytes:
     """About a second of zero-payload MPEG frames."""
     frame = MP3_HEADER + bytes(MP3_FRAME_BYTES - len(MP3_HEADER))
     return frame * MP3_FRAMES
+
+
+def sylt_frame(lines: Sequence[tuple[int, str]]) -> SYLT:
+    """An English SYLT lyrics frame of `(milliseconds, text)` lines, in UTF-8."""
+    # mutagen takes each line as (text, stamp), the reverse of the order a reader thinks in.
+    return SYLT(
+        encoding=UTF8,
+        lang="eng",
+        format=MILLISECONDS,
+        type=LYRICS_TYPE,
+        desc="",
+        text=[(text, ms) for ms, text in lines],
+    )
 
 
 def write_track(path: Path, title: str, number: int, *, sylt: bool) -> None:
@@ -80,17 +97,7 @@ def write_track(path: Path, title: str, number: int, *, sylt: bool) -> None:
     tags.add(TALB(encoding=UTF8, text=[ALBUM]))
     tags.add(TRCK(encoding=UTF8, text=[str(number)]))
     if sylt:
-        lines = [(text, ms) for ms, text in SYLT_LINES]
-        tags.add(
-            SYLT(
-                encoding=UTF8,
-                lang="eng",
-                format=MILLISECONDS,
-                type=LYRICS_TYPE,
-                desc="",
-                text=lines,
-            )
-        )
+        tags.add(sylt_frame(SYLT_LINES))
     tags.save(path, v2_version=4)
 
 
@@ -111,7 +118,7 @@ def cover_png(side: int = COVER_SIDE) -> bytes:
     )
     header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
     return (
-        b"\x89PNG\r\n\x1a\n"
+        PNG_SIGNATURE
         + png_chunk(b"IHDR", header)
         + png_chunk(b"IDAT", zlib.compress(rows))
         + png_chunk(b"IEND", b"")

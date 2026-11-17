@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -229,6 +230,38 @@ class KeyTests(unittest.TestCase):
         ingest(conn, record(entry))
         self.assertEqual(store_db.held_listen(conn, ("scrobbler", PLAY_A, 1)), entry)
         self.assertIsNone(store_db.held_listen(conn, ("scrobbler", PLAY_B, 1)))
+
+
+class OpenReadonlyTests(unittest.TestCase):
+    """The one read-only opener every reader outside the server shares."""
+
+    def setUp(self) -> None:
+        self.path = fixtures.store_path(self)
+        store_db.open_store(self.path).close()
+
+    def test_no_file_is_none_and_nothing_is_created(self) -> None:
+        absent = self.path.parent / "absent.db"
+        self.assertIsNone(store_db.open_readonly(absent, timeout=1.0))
+        self.assertFalse(absent.exists())
+        self.assertIsNone(store_db.open_readonly(self.path.parent, timeout=1.0))
+
+    def test_the_connection_is_read_only_with_named_rows(self) -> None:
+        conn = store_db.open_readonly(self.path, timeout=1.0)
+        assert conn is not None
+        self.addCleanup(conn.close)
+        self.assertIs(conn.row_factory, sqlite3.Row)
+        with self.assertRaises(sqlite3.OperationalError):
+            conn.execute("DELETE FROM listens")
+
+    def test_a_lock_is_waited_for_up_to_the_timeout(self) -> None:
+        real = sqlite3.connect
+        with mock.patch.object(
+            store_db.sqlite3, "connect", side_effect=real
+        ) as connect:
+            conn = store_db.open_readonly(self.path, timeout=0.25)
+        assert conn is not None
+        conn.close()
+        self.assertEqual(connect.call_args.kwargs["timeout"], 0.25)
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

@@ -8,7 +8,10 @@ still reads. Every artist, title, album, lyric and image is invented.
 
 from __future__ import annotations
 
+import errno
+import io
 import json
+import os
 import sys
 import tracemalloc
 import unittest
@@ -59,6 +62,26 @@ def declare_huge_covr(path: Path) -> None:
         (1).to_bytes(4, "big") + b"covr" + HUGE_ATOM_LENGTH.to_bytes(8, "big")
     )
     path.write_bytes(bytes(data))
+
+
+#: ext4's largest file, in bytes: a seek past it fails with EINVAL instead of moving.
+EXT4_MAX_OFFSET = 1 << 44
+
+
+class Ext4Reader(io.BufferedReader):
+    """A file object whose seek fails as ext4's does past its largest file."""
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        """Fail an offset past `EXT4_MAX_OFFSET` as ext4 does, else seek as usual."""
+        if offset > EXT4_MAX_OFFSET:
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+        return super().seek(offset, whence)
+
+
+def ext4_open(descriptor: int, mode: str) -> Ext4Reader:
+    """`open(descriptor, "rb")` as rl_tags calls it, on a file that seeks as ext4's."""
+    assert mode == "rb", mode
+    return Ext4Reader(io.FileIO(descriptor, "r"))
 
 
 #: The most the per-file read budget may be: parsed tags cost many times what was read.
@@ -112,6 +135,17 @@ class ReadCapTest(TagsCase):
         path = self.m4a()
         declare_huge_covr(path)
         tags = rl_tags.read_tags(path)
+        self.assertEqual(parts(tags), parts(EMPTY))
+        self.assertEqual(tags.problems, (rl_tags.OVER_CAP,))
+
+    def test_a_huge_covr_atom_is_a_problem_where_the_skip_itself_fails(self) -> None:
+        # Regression: mutagen skips an atom by seeking past its declared length; ext4
+        # refuses that seek with EINVAL, which mutagen re-raised as its own error, so
+        # on Linux the file read as `error` rather than over the cap.
+        path = self.m4a()
+        declare_huge_covr(path)
+        with mock.patch.object(rl_tags, "open", ext4_open, create=True):
+            tags = rl_tags.read_tags(path)
         self.assertEqual(parts(tags), parts(EMPTY))
         self.assertEqual(tags.problems, (rl_tags.OVER_CAP,))
 

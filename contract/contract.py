@@ -13,6 +13,7 @@ import argparse
 import functools
 import json
 import sys
+import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,11 @@ CONTRACT_DIR = Path(__file__).resolve().parent
 SCHEMA_DIR = CONTRACT_DIR / "schemas"
 SAMPLES_DIR = CONTRACT_DIR / "samples"
 DEFAULTS_FILE = CONTRACT_DIR / "defaults.json"
+#: The project manifest, whose `[project].version` `project_version` reads. It sits one
+#: level above this folder.
+PYPROJECT: Final = CONTRACT_DIR.parent / "pyproject.toml"
+#: What `project_version` answers when the manifest cannot be read.
+UNKNOWN_VERSION: Final = "unknown"
 #: The command a reader types, from the project's root, to run a role: the dispatcher run
 #: by the Python it names, since installing the project installs no command. Every
 #: command a role prints for its reader to run starts with it, and the dispatcher's suite
@@ -94,6 +100,21 @@ def read_json(path: Path) -> object:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ContractError(f"{path.name}: {exc}") from exc
+
+
+def project_version(path: Path = PYPROJECT) -> str:
+    """The manifest's `[project].version`, or `UNKNOWN_VERSION` when it cannot be read.
+
+    Tolerant on purpose: a version is shown or sent, never relied on, so a missing or
+    malformed manifest must not stop the command that wanted to print it.
+    """
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return UNKNOWN_VERSION
+    project = document.get("project")
+    version = project.get("version") if isinstance(project, dict) else None
+    return version if isinstance(version, str) else UNKNOWN_VERSION
 
 
 def load_schema(path: Path) -> dict[str, object]:

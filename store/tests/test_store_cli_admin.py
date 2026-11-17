@@ -6,7 +6,9 @@ the command line read from `sys.argv`. Every command runs on a fake host.
 
 from __future__ import annotations
 
+import argparse
 import os
+import re
 import sqlite3
 import sys
 import unittest
@@ -25,6 +27,33 @@ import store_token  # noqa: E402 - on sys.path once the fixtures are imported
 
 #: Every subcommand the store's command line offers.
 COMMANDS = ("serve", "import", "export", "correct", "status", "install", "uninstall")
+#: One row of store.md's command table: the command and its Exit cell.
+_COMMAND_ROW = re.compile(r"^\| `(?P<command>[a-z]+)` \|.*\| (?P<exits>[^|]*) \|$")
+#: An exit code as a help text states it.
+_STATED_CODE = re.compile(r"\b([0-2])\b")
+
+
+def documented_exit_codes() -> dict[str, set[str]]:
+    """Each command's exit codes as store.md's command table gives them."""
+    text = (Path(store.__file__).resolve().parent / "store.md").read_text("utf-8")
+    rows = (_COMMAND_ROW.match(line) for line in text.splitlines())
+    return {
+        row["command"]: set(re.findall(r"`([0-2])`", row["exits"]))
+        for row in rows
+        if row is not None and row["command"] in COMMANDS
+    }
+
+
+def parser_commands() -> set[str]:
+    """Every subcommand `store.build_parser` registers, so `COMMANDS` cannot fall behind."""
+    actions = store.build_parser()._actions
+    subparsers = [a for a in actions if isinstance(a, argparse._SubParsersAction)]
+    return set(subparsers[0].choices)
+
+
+def stated_exit_codes(help_text: str) -> set[str]:
+    """The exit codes a help text's `Exit codes:` sentence states."""
+    return set(_STATED_CODE.findall(help_text.split("Exit codes:", 1)[1]))
 
 
 class InstallTests(unittest.TestCase):
@@ -62,6 +91,54 @@ class InstallTests(unittest.TestCase):
         labels = {store_agents.SERVER_LABEL, store_agents.EXPORT_LABEL}
         self.assertEqual(self.kit.launchd.loaded, labels)
         self.assertIn("installed", ran.out)
+
+    def test_install_makes_a_missing_destination_owner_only(self) -> None:
+        # listensmith 26: install exited 0 on a folder that did not exist, and the export
+        # agent's run at load then failed on it.
+        ran = self.install("--export-destination", str(self.destination))
+        self.assertEqual(ran.code, 0, ran.err)
+        self.assertTrue(self.destination.is_dir())
+        self.assertEqual(
+            self.destination.stat().st_mode & 0o777, store_config.FOLDER_MODE
+        )
+
+    def test_install_refuses_a_destination_whose_parent_is_missing(self) -> None:
+        # An unmounted drive or a typo once built a whole local tree, and the export
+        # then went local while status read healthy: only the last folder is made.
+        parent = self.kit.home / "unmounted drive"
+        ran = self.assert_refused_unwritten(parent / "exports", "has no parent folder")
+        self.assertIn(f"has no parent folder {parent};", ran.err)
+        self.assertFalse(parent.exists())
+
+    def test_install_keeps_an_existing_destination_as_it_is(self) -> None:
+        self.destination.mkdir()
+        self.destination.chmod(0o755)
+        ran = self.install("--export-destination", str(self.destination))
+        self.assertEqual(ran.code, 0, ran.err)
+        self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
+
+    def assert_refused_unwritten(self, destination: Path, reason: str) -> cli.Ran:
+        """install refuses `destination` for `reason`, before anything is written."""
+        ran = self.install("--export-destination", str(destination))
+        self.assertEqual(ran.code, 2)
+        self.assertIn(f"export_destination {reason}", ran.err)
+        self.assertIn(str(destination), ran.err)
+        self.assertFalse(store_config.config_path(self.kit.home).exists())
+        self.assertEqual(self.kit.launchd.loaded, set())
+        return ran
+
+    def test_install_refuses_a_destination_that_is_a_file(self) -> None:
+        self.destination.touch()
+        self.assert_refused_unwritten(self.destination, "is not a folder")
+
+    def test_install_refuses_a_destination_that_is_a_dangling_link(self) -> None:
+        self.destination.symlink_to(self.kit.home / "nowhere")
+        self.assert_refused_unwritten(self.destination, "is not a folder")
+
+    def test_install_refuses_a_destination_it_cannot_make(self) -> None:
+        blocker = self.kit.home / "blocker"
+        blocker.touch()
+        self.assert_refused_unwritten(blocker / "exports", "cannot be made")
 
     def test_a_later_install_keeps_what_it_is_not_given(self) -> None:
         data = self.kit.home / "listen data"
@@ -115,6 +192,12 @@ class InstallTests(unittest.TestCase):
         self.assertIn("linked git worktree", ran.err)
         self.assertFalse(store_config.config_path(self.kit.home).exists())
         self.assertFalse(store_token.token_path(self.kit.home).exists())
+
+    def test_install_asks_git_about_the_worktree_once(self) -> None:
+        ran = self.install("--export-destination", str(self.destination))
+        self.assertEqual(ran.code, 0, ran.err)
+        asked = [call for call in self.kit.git.calls if "--git-common-dir" in call]
+        self.assertEqual(len(asked), 1)
 
     def test_a_config_that_reads_back_otherwise_is_refused(self) -> None:
         wrong = kits.default_config(self.kit)
@@ -206,6 +289,30 @@ class ParserTests(unittest.TestCase):
         status = " ".join(cli.run_cli(self.kit, "status", "--help").out.split())
         self.assertIn("nothing when healthy or not installed;", status)
 
+    def test_the_help_names_each_file_from_the_config_folder_as_a_tilde(self) -> None:
+        text = " ".join(cli.run_cli(self.kit, "install", "--help").out.split())
+        shown = store_config.HELP_HOME
+        for path in (
+            store_config.config_path(shown),
+            store_token.token_path(shown),
+            store_config.default_data_dir(shown),
+        ):
+            with self.subTest(path=path):
+                self.assertIn(str(path), text)
+        self.assertNotIn(str(self.kit.home), text)
+
+    def test_every_subcommand_help_states_the_exit_codes_store_md_gives(self) -> None:
+        documented = documented_exit_codes()
+        self.assertEqual(parser_commands(), set(COMMANDS))
+        self.assertEqual(set(documented), set(COMMANDS))
+        for command in COMMANDS:
+            with self.subTest(command=command):
+                text = " ".join(cli.run_cli(self.kit, command, "--help").out.split())
+                self.assertIn("Exit codes:", text)
+                self.assertEqual(stated_exit_codes(text), documented[command])
+        top = " ".join(cli.run_cli(self.kit, "--help").out.split())
+        self.assertEqual(stated_exit_codes(top), set().union(*documented.values()))
+
     def test_the_top_level_help_lists_the_commands(self) -> None:
         ran = cli.run_cli(self.kit, "--help")
         self.assertEqual(ran.code, 0)
@@ -224,15 +331,28 @@ class ParserTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertEqual(cli.run_cli(self.kit, *argv).code, 2)
 
-    def test_no_argv_reads_the_command_line(self) -> None:
+    def test_no_argv_and_no_host_read_the_command_line_and_the_real_host(self) -> None:
         argv = ["store.py", "status", "--session-check"]
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(store, "real_host", return_value=self.kit.host),
+            mock.patch.object(store, "real_host", return_value=self.kit.host) as real,
             mock.patch.object(store.stdio_utf8, "force_utf8_streams") as forced,
         ):
             self.assertEqual(store.main(), 0)
+        real.assert_called_once_with()
         forced.assert_called_once_with(sys.stdout, sys.stderr)
+
+    def test_main_runs_on_the_host_it_is_given(self) -> None:
+        built = AssertionError("main built the real host")
+        with (
+            mock.patch.object(store, "real_host", side_effect=built),
+            mock.patch.object(store.stdio_utf8, "force_utf8_streams"),
+        ):
+            code = store.main(["status"], prog="listensmith store", host=self.kit.host)
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "listensmith store: CANNOT JUDGE (exit 2)", self.kit.out.getvalue()
+        )
 
     def test_a_launchd_error_is_one_error_line(self) -> None:
         error = launchd_agent.LaunchdError("invented")

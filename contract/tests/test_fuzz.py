@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import _contract_fuzz_profile  # noqa: E402, F401 - loads the deterministic profile before any @given
 import contract  # noqa: E402 - import follows the sys.path bootstrap above
 from hypothesis import given, settings  # noqa: E402 - position only; keep below the subject import
 from hypothesis import strategies as st  # noqa: E402 - position only; keep below the subject import

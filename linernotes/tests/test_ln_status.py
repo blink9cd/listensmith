@@ -19,12 +19,15 @@ import ln_cache
 import ln_http
 import ln_paths
 import ln_status
+import store_report
 from _ln_host_fixtures import NOW_EPOCH, Kit
 
 import store_db
 
 #: A URL whose path carries an ANSI color escape and a zero-width space.
 HOSTILE_URL = "https://e.org/a\x1b[31m\u200bb" + "/c" * 100
+#: Epoch seconds far past the last year any calendar shows.
+FAR = 10**30
 
 
 class StatusCase(unittest.TestCase):
@@ -42,7 +45,7 @@ class StatusCase(unittest.TestCase):
         self.addCleanup(conn.close)
         return conn
 
-    def gather(self) -> ln_status.StatusReport:
+    def gather(self) -> store_report.StatusReport:
         return ln_status.gather(self.kit.host)
 
     def texts(self) -> list[str]:
@@ -348,7 +351,7 @@ class StaleWatchTest(StatusCase):
         self.assertEqual(self.gather().exit_code, 1)
         self.assertIn(
             "the watch agent has not finished a pass since "
-            + ln_status.local_time_text(old, _ln_host_fixtures.NOW),
+            + store_report.shown_time(old, _ln_host_fixtures.NOW),
             self.texts(),
         )
 
@@ -416,7 +419,7 @@ class SessionLinesTest(StatusCase):
             argv: Sequence[str], timeout: float
         ) -> subprocess.CompletedProcess[str]:
             seen.append(timeout)
-            self.kit.launchd.time += ln_status.SESSION_BUDGET_S
+            self.kit.launchd.time += store_report.SESSION_BUDGET_S
             return real_run(argv, timeout)
 
         launchctl = dataclasses.replace(self.kit.host.launchctl, run=slow)
@@ -429,9 +432,9 @@ class SessionLinesTest(StatusCase):
 
 class FormatTest(unittest.TestCase):
     def test_verdict_then_reasons_then_the_table(self) -> None:
-        report = ln_status.StatusReport(
+        report = store_report.StatusReport(
             (("watch agent", "loaded"),),
-            (ln_status.Reason(ln_status.NEEDS_ATTENTION, "invented"),),
+            (store_report.Reason(store_report.NEEDS_ATTENTION, "invented"),),
         )
         self.assertEqual(
             ln_status.format_lines(report),
@@ -446,25 +449,35 @@ class FormatTest(unittest.TestCase):
         )
 
 
-class LocalTimeTest(unittest.TestCase):
-    def test_in_range_and_out_of_range(self) -> None:
-        now = _ln_host_fixtures.NOW
-        self.assertEqual(
-            ln_status.local_time_text(NOW_EPOCH, now), "2026-11-09T09:30:00-05:00"
+class OutOfRangeTest(StatusCase):
+    """A time no calendar holds reads "out of range": its raw seconds mean nothing."""
+
+    def test_a_good_pass_no_calendar_holds(self) -> None:
+        self.install()
+        ln_cache.set_meta(self.cache(), ln_cache.PASS_OK_AT, str(FAR))
+        lines = ln_status.format_lines(self.gather())
+        self.assertIn("| last watch pass | ok at out of range |", lines)
+        self.assertNotIn(str(FAR), "\n".join(lines))
+
+    def test_a_failed_pass_no_calendar_holds(self) -> None:
+        self.install()
+        conn = self.cache()
+        ln_cache.set_meta(conn, ln_cache.PASS_FAILED_AT, str(FAR))
+        ln_cache.set_meta(conn, ln_cache.PASS_FAILED_REASON, "OperationalError")
+        self.assertIn(
+            "- needs attention: the last watch pass failed (OperationalError) at "
+            "out of range; the watch log has the detail",
+            ln_status.format_lines(self.gather()),
         )
-        self.assertEqual(ln_status.local_time_text(10**30, now), str(10**30))
 
-
-class BudgetTest(unittest.TestCase):
-    def test_unbounded_and_clamped_and_spent(self) -> None:
-        now = [0.0]
-        self.assertEqual(ln_status.Budget(lambda: now[0], None).timeout(5.0), 5.0)
-        budget = ln_status.Budget(lambda: now[0], 3.0)
-        self.assertEqual(budget.timeout(5.0), 3.0)
-        now[0] = 4.0
-        clamped = budget.clamp(lambda argv, timeout: _ln_host_fixtures.done(argv, 0))
-        with self.assertRaises(subprocess.TimeoutExpired):
-            clamped(["x"], 1.0)
+    def test_a_stale_pass_no_calendar_holds(self) -> None:
+        self.install()
+        ln_cache.set_meta(self.cache(), ln_cache.PASS_OK_AT, str(-FAR))
+        self.assertIn(
+            "- needs attention: the watch agent has not finished a pass since "
+            "out of range",
+            ln_status.format_lines(self.gather()),
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

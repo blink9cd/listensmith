@@ -90,6 +90,119 @@ export function artistInfo(overrides) {
   };
 }
 
+/** The fake layout's sizes, in pixels: the anchor is a third of PANE_PX. */
+export const PANE_PX = 600;
+export const LINE_PX = 40;
+export const BLOCK_PX = 900;
+
+/**
+ * Give `dom` a layout, since jsdom has none: the lyrics pane PANE_PX tall,
+ * each timed line LINE_PX tall at its index, untimed text BLOCK_PX tall.
+ * Every read is counted, so a suite can prove a frame read nothing.
+ * @returns {{count: number}}
+ */
+export function fakeLayout(dom) {
+  const reads = { count: 0 };
+  const proto = dom.window.HTMLElement.prototype;
+  const has = (node, name) => node.classList.contains(name);
+  // Every item of the timed list, its lines and the end mark alike.
+  const isItem = (node) => node.tagName === "LI";
+  const sizes = {
+    clientHeight: (node) => (has(node, "lyrics-pane") ? PANE_PX : 0),
+    offsetTop: (node) =>
+      isItem(node)
+        ? [...node.parentElement.children].indexOf(node) * LINE_PX
+        : 0,
+    offsetHeight: (node) => {
+      if (isItem(node)) {
+        return LINE_PX;
+      }
+      if (has(node, "lyrics-timed")) {
+        return node.children.length * LINE_PX;
+      }
+      return has(node, "lyrics-untimed") ? BLOCK_PX : 0;
+    },
+  };
+  for (const [name, size] of Object.entries(sizes)) {
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      get() {
+        reads.count += 1;
+        return size(this);
+      },
+    });
+  }
+  return reads;
+}
+
+/**
+ * A stand-in for the page's host: a clock the test moves, timers that run
+ * when it passes them, and a count of redraws asked for. With `earlyMs`, a
+ * timer longer than that fires that much early, as one can by a coarsened
+ * browser clock; a shorter one fires on time, so a re-armed wait ends.
+ * @param {{earlyMs?: number}} [options]
+ */
+export function fakeHost({ earlyMs = 0 } = {}) {
+  const timers = [];
+  const host = {
+    nowMs: 0,
+    redraws: 0,
+    now: () => host.nowMs,
+    after: (ms, run) => {
+      const wait = ms > earlyMs ? ms - earlyMs : ms;
+      const timer = { at: host.nowMs + wait, run };
+      timers.push(timer);
+      return () => {
+        if (timers.includes(timer)) {
+          timers.splice(timers.indexOf(timer), 1);
+        }
+      };
+    },
+    redraw: () => {
+      host.redraws += 1;
+    },
+    /** How many timers are waiting to run. */
+    pending: () => timers.length,
+    /** Move the clock on by `ms`, running every timer it passes, in turn. */
+    advance(ms) {
+      const until = host.nowMs + ms;
+      for (;;) {
+        const due = timers
+          .filter((t) => t.at <= until)
+          .sort((a, b) => a.at - b.at)[0];
+        if (!due) {
+          break;
+        }
+        timers.splice(timers.indexOf(due), 1);
+        host.nowMs = Math.max(host.nowMs, due.at);
+        due.run();
+      }
+      host.nowMs = until;
+    },
+  };
+  return host;
+}
+
+/**
+ * Record every DOM change under `root`; `take()` returns those since the last.
+ */
+export function watchMutations(dom, root) {
+  const observer = new dom.window.MutationObserver(() => {});
+  observer.observe(root, {
+    attributes: true,
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  return { take: () => observer.takeRecords() };
+}
+
+/** The lyrics' written shift in pixels, read back from the moving element. */
+export function shiftOf(root) {
+  const body = root.querySelector(".lyrics-timed, .lyrics-untimed");
+  return body.style.getPropertyValue("--lyrics-shift");
+}
+
 /** Normalized visible text of `node`. */
 export function text(node) {
   return node.textContent.replace(/\s+/g, " ").trim();

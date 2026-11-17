@@ -49,7 +49,6 @@ import base64
 import binascii
 import errno
 import os
-import stat
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -75,8 +74,8 @@ from rl_capped import BoundedZlib, CappedReader
 from rl_types import Art, Line, TimedLyrics
 
 if sys.platform == "win32":
-    # The relay runs on macOS only; this arm also lets a win32 type-check pass treat the
-    # POSIX open flags below as unreachable rather than missing.
+    # The relay runs on macOS only. A backstop: `rl_files`, imported above, refuses
+    # win32 first, since `open_regular` uses POSIX open flags.
     raise ImportError("listensmith relay needs POSIX")
 
 #: The most bytes of lyrics read from one tag, SYLT and unsynced alike.
@@ -119,8 +118,6 @@ NOT_IMAGE: Final = "not_image"
 NOT_REGULAR_FILE: Final = "not_regular_file"
 UNKNOWN_FORMAT: Final = "unknown_format"
 BAD_PICTURE_BLOCK: Final = "bad_picture_block"
-#: How the file is opened: read-only, no final symlink, and no wait on a FIFO's writer.
-OPEN_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 @dataclass(frozen=True)
@@ -309,9 +306,13 @@ def _load(path: Path, problems: list[str]) -> Any:
     when wrapping it in a file object fails.
     """
     try:
-        descriptor = os.open(path, OPEN_FLAGS)
+        descriptor = rl_files.open_regular(path)
+    except rl_files.NotRegularFileError:
+        problems.append(NOT_REGULAR_FILE)  # a FIFO, device or directory
+        return None
     except OSError as error:
-        problems.append(problem_class(error))  # missing, unreadable, or a symlink
+        # missing, unreadable, a symlink, or an I/O error on the open file
+        problems.append(problem_class(error))
         return None
     try:
         handle = open(descriptor, "rb")
@@ -323,14 +324,6 @@ def _load(path: Path, problems: list[str]) -> Any:
         os.close(descriptor)  # likewise, before the error goes on
         raise
     with handle:
-        try:
-            mode = os.fstat(descriptor).st_mode
-        except OSError as error:
-            problems.append(problem_class(error))  # an I/O error on the open file
-            return None
-        if not stat.S_ISREG(mode):
-            problems.append(NOT_REGULAR_FILE)  # a FIFO, device or directory
-            return None
         # mutagen picks a format partly by file name, which an open descriptor lacks.
         reader = CappedReader(
             handle,

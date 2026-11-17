@@ -36,6 +36,7 @@ import ln_cli  # noqa: E402 - on sys.path above
 import ln_cli_override  # noqa: E402 - on sys.path above
 import ln_host  # noqa: E402 - on sys.path above
 import ln_overrides  # noqa: E402 - on sys.path above
+import ln_paths  # noqa: E402 - on sys.path above
 import ln_run  # noqa: E402 - on sys.path above
 import stdio_utf8  # noqa: E402 - on sys.path once ln_libs is imported
 import store_config  # noqa: E402 - on sys.path once ln_libs is imported
@@ -53,7 +54,8 @@ REFUSALS: Final = (
 _PREREQUISITES: Final = (
     "Prerequisites: the Python release requires-python names in the project's "
     "pyproject.toml, with its pinned mutagen; macOS for the agents (install, uninstall, "
-    "status). The config is ~/.config/listensmith/linernotes.toml; the cache, photos, "
+    f"status). The config is {ln_paths.config_path(store_config.HELP_HOME)}; the "
+    "cache, photos, "
     "covers and overrides are in the store's data folder, under linernotes/. "
     "See linernotes.md."
 )

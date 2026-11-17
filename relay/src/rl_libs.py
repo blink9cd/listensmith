@@ -1,13 +1,11 @@
 """Put the shared libraries, the store, the contract and linernotes the relay imports on `sys.path`.
 
-Importing this module is its whole job. For each library named in `LIBRARIES` it appends
-the folder of that name at the repository root, two levels above this file's folder,
-when it holds `<name>.py` (the shape of the store's own lookup, copied rather than
-imported because the store's list names the store's libraries). It then appends
-linernotes' `src/` folder, two levels up, and imports `ln_libs` last: that puts the
-store's `src/` on the path, imports `store_libs` (which adds the contract), and adds
-`cover_art` by linernotes' own lookup, so `cover_art` resolves exactly as linernotes'
-ruling L2 says.
+Importing this module is its whole job. It appends linernotes' `src/` folder, two levels
+up, and imports `ln_libs` first: that puts the store's `src/` on the path, imports
+`store_libs` (which adds the contract), and adds `cover_art` by linernotes' own lookup,
+so `cover_art` resolves exactly as linernotes' ruling L2 says. For each library named in
+`LIBRARIES` it then appends the folder `store_libs.library_folders` finds, the folder of
+that name at the repository root.
 
 The relay's own modules carry the `rl_` prefix, because linernotes' and `cover_art`'s
 modules share `sys.path` with them.
@@ -20,7 +18,6 @@ for, so a broken tree fails at once rather than at first use.
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -41,25 +38,6 @@ LINERNOTES_SRC: Final = PurePosixPath("linernotes/src")
 LINERNOTES_MODULE: Final = "ln_libs.py"
 
 
-def nearest_library(name: str, start: Path) -> Path | None:
-    """The root's `<name>` folder, two above `start`'s folder, if it holds `<name>.py`."""
-    folder = start.parents[2] / name
-    return folder if (folder / f"{name}.py").is_file() else None
-
-
-def library_folders(names: Iterable[str], start: Path) -> list[Path]:
-    """The root folder of each library in `names`; ImportError for the first missing."""
-    folders = []
-    for name in names:
-        folder = nearest_library(name, start)
-        if folder is None:
-            raise ImportError(
-                f"listensmith relay: shared library {name} not found above {start}"
-            )
-        folders.append(folder)
-    return folders
-
-
 def linernotes_src_folder(start: Path) -> Path:
     """The `src/` folder of linernotes, two levels above `start`'s folder."""
     folder = start.parents[2].joinpath(*LINERNOTES_SRC.parts)
@@ -69,9 +47,9 @@ def linernotes_src_folder(start: Path) -> Path:
 
 
 _HERE = Path(__file__).resolve()
-sys.path += [
-    str(folder)
-    for folder in [*library_folders(LIBRARIES, _HERE), linernotes_src_folder(_HERE)]
-]
+sys.path.append(str(linernotes_src_folder(_HERE)))
 
-import ln_libs  # noqa: E402, F401 - last, per linernotes' L2: adds store, contract, cover_art
+import ln_libs  # noqa: E402, F401 - first, per linernotes' L2: adds store, contract, cover_art
+import store_libs  # noqa: E402 - on sys.path once ln_libs is; the one library lookup
+
+sys.path += [str(folder) for folder in store_libs.library_folders(LIBRARIES, _HERE)]

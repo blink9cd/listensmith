@@ -1,11 +1,10 @@
-"""`store_agents`: both plists exactly, install and uninstall order, the worktree refusal."""
+"""`store_agents`: both plists exactly, and the install and uninstall order."""
 
 from __future__ import annotations
 
 import dataclasses
 import plistlib
 import stat
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -33,7 +32,7 @@ class PlistTests(unittest.TestCase):
     def setUp(self) -> None:
         self.kit = kits.make_kit(self)
         self.config = kits.default_config(self.kit)
-        self.script = self.kit.host.store_script
+        self.script = self.kit.host.script
         self.logs = store_config.state_dir(self.config) / "logs"
 
     def test_the_server_plist(self) -> None:
@@ -72,11 +71,6 @@ class PlistTests(unittest.TestCase):
         self.assertEqual(
             decoded(store_agents.export_plist(self.kit.host, config)), expected
         )
-
-    def test_an_export_time_no_schedule_reads_is_refused(self) -> None:
-        config = dataclasses.replace(self.config, export_time="noon")
-        with self.assertRaisesRegex(store_config.ConfigError, "export_time"):
-            store_agents.export_plist(self.kit.host, config)
 
 
 class InstallTests(unittest.TestCase):
@@ -123,61 +117,6 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(launchd_agent.LaunchdError):
             store_agents.install(self.kit.host, self.config)
         self.assertFalse(self.plist(store_agents.EXPORT_LABEL).exists())
-
-    def test_a_linked_worktree_is_refused_before_anything_is_written(self) -> None:
-        self.kit.git.git_dir = "/repo/.git/worktrees/lane"
-        self.kit.git.common_dir = "/repo/.git"
-        with self.assertRaisesRegex(
-            store_agents.InstallError,
-            "run install from a clone, not a linked git worktree",
-        ):
-            store_agents.install(self.kit.host, self.config)
-        self.assertEqual(self.kit.launchd.calls, [])
-        self.assertFalse(self.plist(store_agents.SERVER_LABEL).exists())
-        call = self.kit.git.calls[0]
-        self.assertEqual(
-            call[:3], ["git", "-C", str(self.kit.host.store_script.parent)]
-        )
-
-    def test_relative_git_answers_resolve_against_the_script_folder(self) -> None:
-        self.kit.git.git_dir = "../.git"
-        self.kit.git.common_dir = str(self.kit.host.store_script.parent.parent / ".git")
-        store_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_a_folder_outside_any_repository_may_install(self) -> None:
-        self.kit.git.dir_rc = kits.NOT_A_REPO_RC
-        store_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_a_mount_point_variant_may_install(self) -> None:
-        self.kit.git.dir_rc = kits.NOT_A_REPO_RC
-        self.kit.git.dir_err = kits.MOUNT_POINT_ERR
-        store_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_a_pruned_linked_worktree_refuses(self) -> None:
-        self.kit.git.dir_rc = kits.NOT_A_REPO_RC
-        self.kit.git.dir_err = kits.PRUNED_WORKTREE_ERR
-        with self.assertRaisesRegex(store_agents.InstallError, "git could not say"):
-            store_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_a_git_failure_other_than_not_a_repository_refuses(self) -> None:
-        self.kit.git.dir_rc = kits.NOT_A_REPO_RC
-        self.kit.git.dir_err = kits.OTHER_FAILURE_ERR
-        with self.assertRaisesRegex(store_agents.InstallError, "git could not say"):
-            store_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_a_short_git_answer_refuses(self) -> None:
-        for out in ("", ".git\n"):
-            self.kit.git.dir_out = out
-            with (
-                self.subTest(out=out),
-                self.assertRaisesRegex(store_agents.InstallError, "git could not say"),
-            ):
-                store_agents.refuse_linked_worktree(self.kit.host)
-
-    def test_git_that_cannot_answer_refuses_the_install(self) -> None:
-        self.kit.git.error = subprocess.TimeoutExpired(["git"], 5.0)
-        with self.assertRaisesRegex(store_agents.InstallError, "could not ask git"):
-            store_agents.install(self.kit.host, self.config)
 
     def test_uninstall_removes_the_export_then_the_server(self) -> None:
         store_agents.install(self.kit.host, self.config)

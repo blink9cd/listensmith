@@ -7,6 +7,9 @@ file is opened without following a
 symlink and without blocking on a FIFO, then the open descriptor itself is checked with
 `fstat`, so the file checked is the file read.
 
+The file and its folder take `store_config`'s `FILE_MODE` and `FOLDER_MODE`, and the
+folder is made by its `make_private_folder`, which leaves one already there as it is.
+
 Entry point assumptions: imported only, with `store_libs` already imported so
 `atomic_write` is on `sys.path`. The caller names the file and the uid; nothing here reads
 a default location. A refusal names the path and the rule broken, never the content.
@@ -23,10 +26,9 @@ from pathlib import Path
 from typing import Final
 
 import store_libs  # noqa: F401 - puts atomic_write on sys.path
-from atomic_write import replace_bytes
+import store_config
+from atomic_write import create_bytes
 
-TOKEN_FILE_MODE: Final = 0o600
-TOKEN_FOLDER_MODE: Final = 0o700
 TOKEN_BYTES: Final = 32
 #: The largest file read. A token file is 65 bytes; a bigger file is not one.
 MAX_TOKEN_FILE_BYTES: Final = 4096
@@ -51,7 +53,7 @@ class TokenError(Exception):
 
 def token_path(home: Path) -> Path:
     """The token file under `home`."""
-    return home / ".config" / "listensmith" / "token"
+    return store_config.config_dir(home) / "token"
 
 
 def token_text(data: bytes, path: Path) -> str:
@@ -106,30 +108,25 @@ def read_token(path: Path, *, uid: int) -> str:
     return token_text(data, path)
 
 
-def make_folder(folder: Path) -> None:
-    """Create `folder` owner-only when absent; an existing folder is left as it is."""
-    if folder.exists():
-        return
-    folder.mkdir(mode=TOKEN_FOLDER_MODE, parents=True, exist_ok=True)
-    # mkdir's mode passes through the umask, so the mode is set again to be exact.
-    folder.chmod(TOKEN_FOLDER_MODE)
-
-
 def ensure_token(path: Path, *, uid: int) -> tuple[str, bool]:
     """The token at `path`, made first when no file is there; also whether it was made.
 
-    Act, then confirm: a new token is written atomically and read back through
+    Act, then confirm: a new token is created atomically and read back through
     `read_token`. Anything already at the path, a dangling symlink included, is never
-    rewritten, and a file another process makes during the write wins over this one.
+    rewritten, and of two first runs at once exactly one makes the file: the other reads
+    that one's token, so both return the token the file holds.
     """
-    created = False
-    if not os.path.lexists(path):
-        make_folder(path.parent)
-        data = (secrets.token_hex(TOKEN_BYTES) + "\n").encode("ascii")
-        created = replace_bytes(
-            path,
-            data,
-            mode=TOKEN_FILE_MODE,
-            before_rename=lambda _staging: not os.path.lexists(path),
-        )
+    created = not os.path.lexists(path) and create_token_file(path)
     return read_token(path, uid=uid), created
+
+
+def create_token_file(path: Path) -> bool:
+    """Make the token file at `path` with a fresh token; False when another got there first."""
+    store_config.make_private_folder(path.parent, keep_existing=True)
+    data = (secrets.token_hex(TOKEN_BYTES) + "\n").encode("ascii")
+    try:
+        create_bytes(path, data, mode=store_config.FILE_MODE)
+    except FileExistsError:
+        # Another process made the file since the check: its token is the one kept.
+        return False
+    return True

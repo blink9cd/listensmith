@@ -2,16 +2,15 @@
 """Aggregator for launchd_agent's grouped suites -- bare-runnable, 100% branch.
 
 This file holds no tests of its own beyond its guards. The real suites live in the sibling
-``tests/`` directory, grouped by concern, because the suite outgrew the file-length bar and
-the standing rule is to DECOMPOSE it rather than compress it -- squeezing a suite to fit a line
+``tests/`` directory, grouped by concern, because one file holding them all grew too long to
+review, and a long suite is split rather than compressed -- squeezing a suite to fit a line
 cap trades reviewability for a mechanical measurement, which is the opposite of what the cap is
-for. This file is the folder's ``test_<folder>.py`` aggregator: it runs the
-suites in its ``tests/`` folder.
+for. This file is the ``test_<folder>.py`` aggregator that pairs the grouped suites with the
+module they test, so a runner pairing a suite with its subject by name finds them.
 
-Entry point assumptions: run bare, or as ``python -m unittest test_launchd_agent`` from this
-folder, under coverage scoped to ``launchd_agent`` if wanted.
-Both put this directory on ``sys.path``; the insert below makes that explicit rather than
-inherited, so the aggregator also works from another directory.
+Entry point assumptions: run bare, or under a test runner that runs it from this folder with
+coverage scoped to ``launchd_agent``. Both put this directory on ``sys.path``; the insert below makes
+that explicit rather than inherited, so the aggregator also works from another directory.
 """
 
 from __future__ import annotations
@@ -92,13 +91,13 @@ class GroupedSuiteDiscoveryTest(unittest.TestCase):
         A guard calling ``_grouped_suite()`` directly shares its subject's failure mode:
         deleting or renaming ``load_tests`` stops every grouped suite running in the real
         invocation, while such a guard re-derives the same count fresh off disk and stays
-        green. ``loadTestsFromModule`` is what a bare run and ``unittest`` actually use,
+        green. ``loadTestsFromModule`` is what a bare run and a test runner actually use,
         and it honors the ``load_tests`` protocol, so this depends on that wiring.
 
         The two populations are counted APART, never summed: a single total carries the
         grouped suites' growth as slack, and a deleted guard here disappears into it.
         ``__name__`` is what separates them, and it holds under both invocations --
-        ``__main__`` when run bare, the module name when imported -- because a class
+        ``__main__`` when run bare, the module name under a runner -- because a class
         takes its ``__module__`` from the module that defines it.
         """
         loaded = _tests_by_module(
