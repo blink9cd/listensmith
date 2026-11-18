@@ -2,10 +2,10 @@
 
 A streamed listen has no file to read a cover from, only (sometimes) an Apple catalog ID.
 `names_for` asks Apple's lookup endpoint for the artist and album behind the ID, then
-`cover_art.artwork_url` (imported in place, ruling L2) finds the cover and `fetch_cover`
+`cover_art.artwork_url` (imported in place) finds the cover and `fetch_cover`
 downloads it once to `covers/<key>.jpg`, only from Apple's artwork host (`COVER_HOST`): a
 cover URL elsewhere is a review. Only the catalog ID or the artist and album names
-leave the Mac, never a listen or a path (P7). A search that finds nothing is a review, not
+leave the Mac, never a listen or a path. A search that finds nothing is a review, not
 a failure: fetching again would not change the answer, so the listener rules on it instead. A
 search Apple did not answer is a failure, retried on the clock. The listener's cover image is
 answered at once and never written to the cache, because every read applies it anyway.

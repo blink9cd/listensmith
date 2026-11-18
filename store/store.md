@@ -35,12 +35,12 @@ client that sent the listen.
 | Command | Does | Exit |
 | --- | --- | --- |
 | `serve` | makes the token when absent, opens the store, binds `127.0.0.1`, and serves until SIGTERM or SIGINT (*Endpoint*) | `0` on a signal; `2` when it cannot start |
-| `import` | imports a record file, a folder of them, a baseline or an export generation, one line per item (*Import* in [store-files.md](store-files.md)) | `0` every item ok; `1` any refused, an existing path that cannot be read included (one refused item); `2` a path that does not exist, or it could not run |
+| `import` | imports a record file, a folder of them, a baseline, or an export generation, one line per item (*Import* in [store-files.md](store-files.md)) | `0` every item ok; `1` any refused, an existing path that cannot be read included (one refused item); `2` a path that does not exist, or it could not run |
 | `export` | writes one export generation into the configured destination (*Export* in [store-files.md](store-files.md)) | `0` written or skipped; `1` another export holds the lock; `2` no destination, or it could not run |
 | `correct` | ignores or amends a play, undoes a correction, or lists them (*Corrections* in [store-data.md](store-data.md)) | `0`; `1` refused; `2` it could not run |
 | `status` | prints the store's health (*Status*) | `0` healthy, `1` needs attention, `2` cannot judge; always `0` with `--session-check` |
-| `install` | writes the config, makes the token when absent and loads both agents (*Install*) | `0`; `2` refused |
-| `uninstall` | unloads both agents and removes their plists, keeping the data, the config and the token | `0`; `2` launchd did not confirm |
+| `install` | writes the config, makes the token when absent, and loads both agents (*Install*) | `0`; `2` refused |
+| `uninstall` | unloads both agents and removes their plists, keeping the data, the config, and the token | `0`; `2` launchd did not confirm |
 
 Any command's misuse (an unknown option, a missing required one) exits `2` with
 argparse's usage line.
@@ -71,7 +71,7 @@ exit: the generation was written, and the next export retries.
 
 ### correct arguments
 
-Exactly one of `--ignore`, `--amend-json`, `--undo` and `--list`; `--client` and
+Exactly one of `--ignore`, `--amend-json`, `--undo`, and `--list`; `--client` and
 `--play-id` come together, with `--ignore` or `--amend-json` and never with the other two.
 
 | Option | Default | Meaning |
@@ -94,6 +94,7 @@ never runs under launchd.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--session-check` | off | Print one line per reason and nothing when healthy or not installed; always exit `0`. |
+| `--json` | off | Print the health as one JSON object (*The JSON form*, under *Status*); the same exit codes. Not with `--session-check`. |
 
 ### install arguments
 
@@ -132,9 +133,9 @@ lands and both agents would then run nothing. In order, it:
    `launchd_agent`'s read-back.
 
 `install` makes a missing export folder instead of refusing it because the export's run
-at load fails on a missing one, and a refusal would only hand the owner a `mkdir` to
-type. It stops at the last folder because a whole tree built under an unmounted drive's
-path would take every export locally while `status` read healthy.
+at load fails on a missing one, and a refusal would only leave a `mkdir` to type. It
+stops at the last folder because a whole tree built under an unmounted drive's path would
+take every export locally while `status` read healthy.
 
 | Agent | Label | Runs | When |
 | --- | --- | --- | --- |
@@ -202,19 +203,19 @@ Each check adds a row and, when something is wrong, a reason;
 | Config | refused: cannot judge, naming the rule, and nothing else is checked |
 | Server agent state | not loaded: needs attention |
 | Token file passes `read_token` | refused: needs attention, naming the rule; the server is then not asked |
-| Server answers `GET /1/validate-token` on `127.0.0.1:<port>` within `PROBE_TIMEOUT_S`, sent `PROBE_TOKEN`, never the real token | no answer: needs attention; a 503: needs attention, read as the store being busy (every one of its `MAX_HANDLERS` slots taken), though the check cannot tell that from another program answering 503; any other answer that is not the store's refusal (a JSON object with `valid` false): needs attention, as something else holds the port |
+| Server answers `GET /1/validate-token` on `127.0.0.1:<port>` within one of the waits `PROBE_TIMEOUTS_S` names (2, 4, then 8 s, the next tried only after a late answer, and a refused connection never retried), sent `PROBE_TOKEN`, never the real token | no answer: needs attention; a 503: needs attention, read as the store being busy (every one of its `MAX_HANDLERS` slots taken), though the check cannot tell that from another program answering 503; any other answer that is not the store's refusal (a JSON object with `valid` false): needs attention, as something else holds the port |
 | Export destination set | unset: needs attention, saying how to set one |
 | Export agent state | not loaded: needs attention |
 | Last successful export | none, unreadable (a time no calendar holds included), or `EXPORT_STALE_HOURS` old or more: needs attention |
 | `conflicts` rows | any: needs attention, with the count |
-| Newest listen, listen and play counts, baselines held | rows only: until the scrobbler exists an empty store is healthy; a newest listen no calendar holds reads "out of range" |
+| Newest listen, listen and play counts, baselines held | rows only: an empty store is healthy, since no client may have written yet; a newest listen no calendar holds reads "out of range" |
 
 The probe sends a throwaway token because whatever holds the port receives what it is
 sent, so status never judges which token the server holds; the token file is still
 checked, by `read_token`.
 
 Cannot judge outranks needs attention. The database is opened read-only through a
-`mode=ro` URI (`open_readonly` in `src/store_db.py`), so status never creates, migrates
+`mode=ro` URI (`open_readonly` in `src/store_db.py`), so status never creates, migrates,
 or writes it; a database that cannot be read needs attention.
 
 **The session line.** `store.py status --session-check` is the quiet form, for a hook
@@ -229,11 +230,30 @@ should give it a `timeout` above that budget.
 The database read itself, once the database is open, is not bounded: its queries over a
 large store could outlast the budget, and the hook's own timeout is then what stops it.
 
+**The JSON form.** `status --json` prints the same report as exactly one JSON object on
+one line, for a program (the Listensmith Monitor) rather than a person, and exits with
+the text form's code. `report_json` in `src/store_report.py` builds it for every
+listensmith role, so the relay and linernotes print the same shape. Its launchctl and git
+calls, server probe, and database wait share one budget, `JSON_BUDGET_S` in
+`src/store_report.py`, under the Monitor's 20-second limit on a status command:
+
+```json
+{"format": 1, "tool": "store", "exit_code": 1, "verdict": "needs attention",
+ "summary": "<the first reason's text>", "rows": [["listens", "<count>"]],
+ "reasons": [{"kind": "needs attention", "text": "<the first reason's text>"}]}
+```
+
+`verdict` is the text form's verdict line in lower case (`healthy`, `needs attention`,
+or `cannot judge`); `summary` is the first reason's text, or `healthy` when there is
+none; `rows` and `reasons` are the text form's, in order. `--json` with
+`--session-check` is refused (exit `2`), since one is for a program and one for a
+person.
+
 ## Endpoint
 
 The store answers a ListenBrainz-style API on the Mac itself, for the local scrobbler. It
-serves two paths and nothing else: local readers use the store's Python API,
-and a read endpoint for the home network waits for its first consumer. The server is
+serves two paths and nothing else: local readers use the store's Python API, and there is
+no read endpoint for the home network. The server is
 `store_server.py`; `make_server` opens the store once, so a schema step runs at start and
 not per request, and every request opens its own connection.
 
@@ -343,5 +363,5 @@ The config refuses a `data_dir` or an export destination inside a git work
 tree, as *The config* above describes, so neither the database nor an export generation
 can land where it could be staged and committed. No log line or refusal carries a listen's
 content, and a contract finding, which can, goes only to a caller allowed to see it
-(*Where a contract finding may go*, above). Every listen, baseline and correction in the samples and the test
-fixtures is invented: no listen in any fixture is real.
+(*Where a contract finding may go*, above). Every listen, baseline, and correction in the samples and the
+test fixtures is invented: no listen in any fixture is real.

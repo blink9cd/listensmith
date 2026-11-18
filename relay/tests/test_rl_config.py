@@ -276,6 +276,67 @@ class RefusalTest(ConfigTestCase):
             rl_config.load_config(self.home, self.git_run)
 
 
+class BindTest(ConfigTestCase):
+    """`bind`: the one address the agent's `serve` listens on, every interface when unset."""
+
+    def test_the_bind_takes_an_ip_literal_or_every_interface(self) -> None:
+        for text in ("", "127.0.0.1", "::1", "192.0.2.4"):
+            with self.subTest(text=text):
+                self.assertEqual(rl_config.bind_address(text), text)
+        with self.assertRaises(ValueError):
+            rl_config.bind_address("invented-mac.local")
+
+    def test_unset_is_every_interface(self) -> None:
+        self.write_config_text(self.roots_line() + 'local_name = "a.local"\n')
+        config = rl_config.load_config(self.home, self.git_run)
+        assert config is not None
+        self.assertEqual(config.bind, rl_config.EVERY_INTERFACE)
+
+    def test_the_installed_bind_is_127_0_0_1_or_every_interface_only(self) -> None:
+        for text in ("", "127.0.0.1"):
+            with self.subTest(text=text):
+                self.assertEqual(rl_config.loopback_bind(text), text)
+        # The clients post to 127.0.0.1: another loopback form strands them, and
+        # 127.0.0.2 does not even bind on macOS.
+        refused = ("127.0.0.2", "::1", "::1%lo0", "::ffff:127.0.0.1", "192.0.2.4", "::",
+                   "0.0.0.0", "invented-mac.local")  # fmt: skip
+        for text in refused:
+            with (
+                self.subTest(text=text),
+                self.assertRaisesRegex(ValueError, r"127\.0\.0\.1.*writes"),
+            ):
+                rl_config.loopback_bind(text)
+
+    def test_a_network_bind_is_refused_as_a_config_problem(self) -> None:
+        for bind in ("192.0.2.4", "::1"):
+            with self.subTest(bind=bind):
+                line = f'local_name = "a.local"\nbind = "{bind}"\n'
+                self.assert_refused(self.roots_line() + line, "127.0.0.1")
+        with self.assertRaises(rl_config.RelayConfigError):
+            rl_config.write_config(
+                self.home, config_of(self.home, bind="192.0.2.4"), self.git_run
+            )
+
+    def test_a_bind_reads_back(self) -> None:
+        config = config_of(self.home, bind="127.0.0.1")
+        rl_config.write_config(self.home, config, self.git_run)
+        self.assertEqual(rl_config.load_config(self.home, self.git_run), config)
+
+    def test_every_interface_writes_no_bind_line(self) -> None:
+        self.assertNotIn("bind", rl_config.config_text(config_of(self.home)))
+        text = rl_config.config_text(config_of(self.home, bind="127.0.0.1"))
+        self.assertIn('bind = "127.0.0.1"\n', text)
+
+    def test_a_bind_that_is_not_an_ip_address_is_refused(self) -> None:
+        line = 'local_name = "a.local"\n'
+        self.assert_refused(self.roots_line() + line + 'bind = "a.local"\n', "bind")
+        self.assert_refused(self.roots_line() + line + "bind = 1\n", "bind")
+        with self.assertRaises(rl_config.RelayConfigError):
+            rl_config.write_config(
+                self.home, config_of(self.home, bind="not-an-ip"), self.git_run
+            )
+
+
 class StoreSharedNamesTest(ConfigTestCase):
     """The config folder, the store's reader and the file mode are the store's one copy."""
 

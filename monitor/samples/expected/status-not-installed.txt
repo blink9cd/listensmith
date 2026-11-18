@@ -1,0 +1,6 @@
+listensmith monitor: CANNOT JUDGE (exit 2)
+- cannot judge: not installed
+
+| Item | State |
+| --- | --- |
+| agent | not installed |

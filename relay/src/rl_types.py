@@ -66,7 +66,7 @@ class Art:
 
 @dataclass(frozen=True)
 class PlayerKey:
-    """Which player a record came from (H7): `submission_client` and `media_player`.
+    """Which player a record came from: `submission_client` and `media_player`.
 
     `player` is "" when the record names no `media_player`.
     """
@@ -81,7 +81,7 @@ class NowRecord:
 
     `state` is the contract's `ls_state`; `rate` is 1.0 when `ls_rate` is absent;
     `duration_s` is `duration_ms` / 1000, or `duration`; `media_type` is "music" when
-    `ls_media_type` is absent (C7). `year` is `ls_year` and `favorited` is
+    `ls_media_type` is absent. `year` is `ls_year` and `favorited` is
     `ls_music_favorited` (Music.app's heart, read when the play started); each is None
     when the record leaves it out, so a `False` favorited is kept apart from an absent one.
     """

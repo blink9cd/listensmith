@@ -3,11 +3,13 @@
 `artist_info` and `cover_for` read the cache through `ln_store_read`'s read-only opener,
 waiting up to `READ_TIMEOUT_S` for a lock, with the listener's overrides applied, so a
 summary or photo override shows without a fetch and removing it restores what was
-fetched. Neither creates the cache: with nothing held they answer None. `fetch_now` is L1's entry point for `playing_now`: it takes the run lock as a
-watch pass does and, finding it held, answers "skipped" at once rather than block the
-relay; a network failure comes back as a "failed" outcome, never an exception.
+fetched. Neither creates the cache: with nothing held they answer None. `recent_albums`
+reads the store's newest albums the same way, for the live page's cover wall, and answers
+`()` with no store. `fetch_now` is the entry point for `playing_now`: it takes the run
+lock as a watch pass does and, finding it held, answers "skipped" at once rather than
+block the relay; a network failure comes back as a "failed" outcome, never an exception.
 
-Every read raises `OverrideError` when the overrides file cannot be read or holds a bad
+Every cache read raises `OverrideError` when the overrides file cannot be read or holds a bad
 entry, because the listener's answers are the one thing linernotes will not guess past.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`.
@@ -31,6 +33,7 @@ import ln_run
 import ln_store_read
 from ln_http import Fetcher
 from ln_names import artist_key
+from ln_store_read import RecentAlbum
 from ln_types import ArtistOverride, ArtistSeed, Context, Credit, Outcome, Paths
 
 import run_lock
@@ -38,7 +41,7 @@ import store_config
 
 #: The detail of a fetch-now that found a bulk run or a watch pass holding the lock.
 LOCK_HELD: Final = "a run holds the lock; try again in a minute"
-#: How long a read waits for a writer's lock on the cache.
+#: How long a read waits for a writer's lock on the cache or the store.
 READ_TIMEOUT_S: Final = 2.0
 #: The state of an artist the listener has ruled on but no run has fetched yet.
 PENDING: Final = "pending"
@@ -213,6 +216,17 @@ def cover_for(
     finally:
         if conn is not None:
             conn.close()
+
+
+def recent_albums(paths: Paths, *, limit: int) -> tuple[RecentAlbum, ...]:
+    """The store's `limit` most recently heard albums, newest first, read-only.
+
+    The cover wall's list: corrections applied, waiting up to `READ_TIMEOUT_S` for the
+    store's lock; no store yet gives `()`.
+    """
+    return ln_store_read.recent_albums(
+        paths.store_db, limit=limit, timeout_s=READ_TIMEOUT_S
+    )
 
 
 def fetch_now(

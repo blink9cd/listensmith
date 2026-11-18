@@ -1,8 +1,8 @@
 """The lyrics and pictures a playing file carries in its tags, read through mutagen.
 
-`read_tags` answers three parts: an ID3 SYLT frame's line times (H8, an MP3's ID3 frames
+`read_tags` answers three parts: an ID3 SYLT frame's line times (an MP3's ID3 frames
 only, no word timing), the unsynced lyrics (ID3 USLT, MP4 `©lyr`, Vorbis `LYRICS`), and
-the embedded pictures, front cover first (P4). A part that cannot be had is empty: a file
+the embedded pictures, front cover first. A part that cannot be had is empty: a file
 mutagen cannot read, lyrics past `MAX_TAG_LYRICS_BYTES`, a picture past `MAX_ART_BYTES`,
 or one whose first bytes are neither JPEG nor PNG. A SYLT frame's lines stop at the
 `.lrc` reader's line and text caps (`_sylt_lines`). It never raises for a bad file; each
@@ -21,8 +21,10 @@ the `over_cap` problem. So a hostile file makes the relay read at most the per-f
 budget, however large a size it declares, and the 32 MiB picture cap applies to what is
 kept after that. The budget bounds bytes read, not memory: what mutagen builds from them
 costs about 14 to 35 times as much for a file of many tiny frames or entries. The bound is
-per read, and reads run concurrently (loopback peers share one `rl_serving.MAX_PER_PEER`
-of connections), so several reads may each cost that much.
+per read, and reads run concurrently, so several reads may each cost that much: a loopback
+write resolving a track (it needs the token, and loopback holds at most
+`rl_serving.LOOPBACK_MAX` connections), and a `/cover/<key>` read from any home-network peer, of which
+`rl_recent.COVER_READS_MAX` run at once.
 
 mutagen also inflates a compressed ID3 frame (v2.3 and v2.4) whole, with no bound, so a
 tag of a few kilobytes could declare a frame of any size. Importing this module puts
@@ -100,7 +102,8 @@ PICTURE_BLOCK_SLACK: Final = 64 * 1024
 #: frame the relay keeps is a picture, so this is the picture cap plus a picture frame's
 #: slack: no frame inflating past it could be kept anyway.
 MAX_TAG_INFLATE_BYTES: Final = MAX_ART_BYTES + PICTURE_BLOCK_SLACK
-#: SYLT's timestamp format for milliseconds, the one lyricsmith writes.
+#: SYLT's timestamp format for milliseconds, the one lyricsmith (a separate lyrics tool)
+#: writes.
 SYLT_MILLISECONDS: Final = 2
 #: The picture type ID3 and FLAC both give a front cover.
 FRONT_COVER: Final = 3

@@ -1,4 +1,4 @@
-"""Tests for ln_match: the album match through cover_art, and ruling L6's decision."""
+"""Tests for ln_match: the album match through cover_art, and the identity decision."""
 
 from __future__ import annotations
 

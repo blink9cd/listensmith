@@ -1,7 +1,7 @@
-# The listen store: data model, corrections and counting
+# The listen store: data model, corrections, and counting
 
 Part of the listen store's companion, [store.md](store.md), which covers the commands,
-install and status. This page holds what the database keeps, how a correction reads over
+install, and status. This page holds what the database keeps, how a correction reads over
 it, and how plays are counted.
 
 ## Data model
@@ -23,7 +23,7 @@ The **derived tables** are an index filled from `submissions` alone:
 
 | Table | Holds |
 | --- | --- |
-| `listens` | one row per listen key, with the searchable columns (artist, title, time, media type, source, length and time heard) |
+| `listens` | one row per listen key, with the searchable columns (artist, title, time, media type, source, length, and time heard) |
 | `conflicts` | each later claim on a held key whose content differs |
 
 Because the index is derived, `rebuild_derived` can drop both tables and refill them by
@@ -35,14 +35,14 @@ listen sent milliseconds or seconds.
 
 ### Listen keys and first-wins
 
-A listen is identified by its key: `submission_client`, `ls_play_id` and `ls_piece`.
+A listen is identified by its key: `submission_client`, `ls_play_id`, and `ls_piece`.
 An absent `ls_piece` reads as 1, the contract's default. The store
 keeps only listens that carry `ls_play_id`; a body holding a listen without one is refused
 whole, with a finding for each such listen and nothing stored, because a
 source without play IDs has no repeat rule yet.
 
 The store also refuses, after the contract's own check, any integer it would bind that
-SQLite cannot hold: `listened_at`, `ls_piece` and each duration must be a whole JSON
+SQLite cannot hold: `listened_at`, `ls_piece`, and each duration must be a whole JSON
 integer, never a float, within signed 64 bits once seconds are scaled to milliseconds.
 The contract bounds these fields far inside 64 bits, and the store's check stays as a
 backstop: it still refuses a whole-valued float the contract's integer type
@@ -58,7 +58,7 @@ with every conflict already listed for that key:
   restored conflict is therefore a repeat too: it is listed once, not
   once per resend;
 - other text is a **conflict**: its submission is still stored, and a `conflicts` row
-  names the submission, the payload index and the key, so the difference can be shown and
+  names the submission, the payload index, and the key, so the difference can be shown and
   settled later. The held listen keeps its row.
 
 `ingest` classifies each entry against the store and against the entries before it in
@@ -82,7 +82,7 @@ code writes. `open_store` reads it on every open:
 - **the same version** opens the store as it is;
 - **a lower version, 0 included**, runs one `BEGIN IMMEDIATE` transaction that creates any
   missing truth table, drops and recreates the derived tables, refills them with
-  `rebuild_derived` and sets the version. A new store takes this path from nothing. A
+  `rebuild_derived`, and sets the version. A new store takes this path from nothing. A
   failure rolls the whole step back, so a store is never left half migrated;
 - **a higher version** is refused with a `StoreError` naming both versions, because an
   older listensmith cannot know what a newer one's tables mean.
@@ -100,7 +100,7 @@ versions.
 A correction is the user's "ignore listen X" or "read listen X as Y". It is a
 row in the `corrections` truth table, never an edit: the submission stays byte for byte as
 received, and every view reads the correction over it when asked. `store_correct` makes,
-undoes and lists them.
+undoes, and lists them.
 
 - **One active correction per play.** A correction names a play by its
   `submission_client` and play ID, so it covers every piece of that play. Making a new one
@@ -110,12 +110,12 @@ undoes and lists them.
 - **Undo restores the original.** `undo_correction` stamps a correction's `undone_at`, and
   the play then reads as received. Undoing does not revive the correction it superseded. An
   unknown ID, or one already undone, is refused.
-- **What an amend may set.** `artist_name`, `track_name`, `release_name` and keys of
+- **What an amend may set.** `artist_name`, `track_name`, `release_name`, and keys of
   `additional_info`. Top-level fields are replaced, `additional_info` keys are merged, and a
   `null` removes an optional key. The keys that identify a listen (`submission_client`,
-  `submission_client_version`, `ls_play_id` and `ls_piece`) and `listened_at` can never be
+  `submission_client_version`, `ls_play_id`, and `ls_piece`) and `listened_at` can never be
   amended, because the repeat key and a play's start depend on them.
-- **Durations cannot be amended.** `duration`, `duration_ms`, `duration_played` and
+- **Durations cannot be amended.** `duration`, `duration_ms`, `duration_played`, and
   `duration_played_ms` are refused at the top level and inside `additional_info`. Heard
   time and length are measurements of each piece, while an amend covers the
   whole play: one amended heard time would be copied into every piece and summed, and an

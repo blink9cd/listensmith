@@ -1,8 +1,8 @@
-"""P1: fetch one artist end to end and write the result to the cache.
+"""Fetch one artist end to end and write the result to the cache.
 
-The identity comes from the listener's override, else a tagged MusicBrainz ID, else ruling
-L6's search (`ln_match.decide`). A sure identity then fetches the Wikidata link, the English
-Wikipedia summary and the credited lead photo (L5). An artist with no Wikidata link or no
+The identity comes from the listener's override, else a tagged MusicBrainz ID, else the
+album-backed search (`ln_match.decide`). A sure identity then fetches the Wikidata link,
+the English Wikipedia summary and the credited lead photo. An artist with no Wikidata link or no
 article is held as sure with nothing more: that is an answer, not a failure. A photo whose
 credit or download fails once the page is found costs only the photo: the artist is held as
 sure with its summary, and the photo is not fetched again unless the row is. A

@@ -1,0 +1,114 @@
+// The SwiftUI side's handle on the tested controller, and the menu's actions.
+//
+// Excluded from coverage as a real-host seam: it wires the live seams together and calls
+// AppKit. What the menu shows is MonitorCore's `MenuModel`, tested there.
+import AppKit
+import Foundation
+import MonitorCore
+import SystemConfiguration
+import os
+
+/// The controller, observed: each change bumps `revision`, which redraws every view.
+@MainActor
+public final class AppState: ObservableObject {
+  /// Bumped on every change the controller reports.
+  @Published public private(set) var revision = 0
+  /// The tested controller everything is drawn from.
+  public let controller: MonitorController
+
+  /// State over `controller`, redrawing on each change it reports.
+  public init(controller: MonitorController) {
+    self.controller = controller
+    controller.onChange = { [weak self, unowned controller] in
+      self?.revision += 1
+      self?.keepTimersPrompt(controller.followingLyrics)
+    }
+    // How late each lyric-line timer ran, so a late menu-bar line can be measured afterward:
+    // `/usr/bin/log show --info --predicate 'subsystem == "local.listensmith.monitor" && category == "lyrics"'`.
+    controller.onLineTimerLate = { late in
+      Self.lyricsLog.info(
+        "line timer fired \(late, format: .fixed(precision: 3), privacy: .public) s late")
+    }
+    // Each light change goes to the Mac's own log, so a dot that came and went can be
+    // read back afterward: `/usr/bin/log show --predicate 'subsystem == "local.listensmith.monitor"'`.
+    controller.onLightChange = { row in
+      let light = String(describing: row.light)
+      Self.healthLog.notice(
+        "\(row.tool.rawValue, privacy: .public): \(light, privacy: .public), \(row.detail, privacy: .public)"
+      )
+    }
+  }
+
+  /// The log every light change is written to.
+  private static let healthLog = Logger(subsystem: "local.listensmith.monitor", category: "health")
+  /// The log each lyric-line timer's lateness is written to.
+  private static let lyricsLog = Logger(subsystem: "local.listensmith.monitor", category: "lyrics")
+  /// Why the timers are kept prompt, as the system's activity list shows it.
+  private static let promptReason = "Following the playing song's lyric lines"
+
+  /// The activity keeping App Nap off while a song's lines are followed, else nil.
+  private var promptActivity: NSObjectProtocol?
+
+  /// Hold or release the activity that keeps the timers prompt. With no window on screen,
+  /// macOS naps a menu-bar app and lets its timers run seconds late, so the menu-bar line
+  /// lagged the music; the activity is held only while lines are followed, so the app
+  /// naps as before the rest of the time. Idle sleep stays allowed.
+  private func keepTimersPrompt(_ needed: Bool) {
+    if needed, promptActivity == nil {
+      promptActivity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+        reason: Self.promptReason)
+    } else if !needed, let activity = promptActivity {
+      ProcessInfo.processInfo.endActivity(activity)
+      promptActivity = nil
+    }
+  }
+
+  /// The live state: the settings under the user's home, over real processes, the relay's
+  /// stream and lyrics, the app's own defaults, and the run loop, already started.
+  public static func live() -> AppState {
+    let paths = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
+    let controller = MonitorController(
+      settings: SettingsLoad.read(from: paths.settingsFile), runner: ProcessCommandRunner(),
+      source: URLSessionEventSource(), clock: RunLoopClock(), fetcher: URLSessionFetcher(),
+      preferences: UserDefaultsPreferenceStore(), hostName: localHostName())
+    let state = AppState(controller: controller)
+    controller.start()
+    return state
+  }
+
+  /// The Mac's Bonjour name (`<name>.local`), which a tablet on the same network can
+  /// resolve; the system host name when no local name is set.
+  static func localHostName() -> String {
+    guard let name = SCDynamicStoreCopyLocalHostName(nil) as String? else {
+      return ProcessInfo.processInfo.hostName
+    }
+    return "\(name).local"
+  }
+
+  /// The menu opened: refresh health and redraw.
+  func menuOpened() {
+    controller.menuOpened()
+    revision += 1
+  }
+}
+
+/// What the menu's items do.
+@MainActor
+enum MenuActions {
+  /// Open the live page in the default browser.
+  static func openPage(_ url: URL) {
+    NSWorkspace.shared.open(url)
+  }
+
+  /// Put `address` on the pasteboard, for typing into a tablet.
+  static func copyAddress(_ address: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(address, forType: .string)
+  }
+
+  /// Quit; the launch agent leaves it quit until the next login.
+  static func quit() {
+    NSApp.terminate(nil)
+  }
+}

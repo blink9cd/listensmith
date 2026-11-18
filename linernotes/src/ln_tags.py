@@ -8,7 +8,7 @@ for an album artist, the artist ID tag for a track artist, and never the other's
 guest's track the artist ID names the guest. A file mutagen cannot read is reported to `on_skip` by file name only
 and passed over, so one bad file costs one entry, never the walk.
 
-Only tags are read: nothing is written into an audio file (P1).
+Only tags are read: nothing is written into an audio file.
 
 Entry point assumptions: imported only; `root` is an existing albums folder.
 """

@@ -1,5 +1,6 @@
 // The lyrics pane under a fake layout: the anchor a third down, the end
-// mark, the time header, and manual scrolling with its snap-back.
+// mark, the time header, and manual scrolling with its
+// snap-back.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -70,23 +71,24 @@ test("the anchor is a third of the pane", () => {
 
 test("the current line's center sits at the anchor", () => {
   const { root } = timedPage(61.25);
-  // Line 2's center is at 100 px: shifted down 100 px to 200.
-  assert.equal(shiftOf(root), "100px");
+  // Line 2 is item 3, after the intro mark: its center at 140 px, shifted 60 px to 200.
+  assert.equal(shiftOf(root), "60px");
 });
 
-test("before the first line, line 0 waits at the anchor, unmarked", () => {
+test("before the first line, the intro mark is current, at the anchor", () => {
   const { root } = timedPage(1);
   assert.equal(shiftOf(root), "180px");
-  assert.equal(root.querySelector(".is-current"), null);
+  assert.ok(root.querySelector(".is-current").classList.contains("intro-mark"));
 });
 
-test("the end mark closes the list, dim, a centered note", () => {
+test("the end mark closes the list, dim, a square", () => {
   const { root } = timedPage(61.25);
   const items = root.querySelectorAll(".lyrics-timed > li");
-  assert.equal(items.length, timedLyrics().lines.length + 1);
+  // The intro mark (the first line starts late), the lines, the end mark.
+  assert.equal(items.length, timedLyrics().lines.length + 2);
   const mark = items[items.length - 1];
   assert.ok(mark.classList.contains("end-mark"));
-  assert.equal(mark.textContent, "♪");
+  assert.equal(mark.textContent, "■");
   assert.equal(mark.getAttribute("aria-hidden"), "true");
   assert.ok(!mark.classList.contains("is-current"));
 });
@@ -97,7 +99,8 @@ test("past the end mark's start it is current, at the anchor", () => {
   assert.equal(text(root.querySelector(".is-current")), "Ferry bells");
   redraw(120);
   assert.ok(root.querySelector(".is-current").classList.contains("end-mark"));
-  assert.equal(shiftOf(root), `${200 - (4 * 40 + 20)}px`);
+  // The end mark is item 5, after the intro mark and the four lines.
+  assert.equal(shiftOf(root), `${200 - (5 * 40 + 20)}px`);
 });
 
 test("the time header reads elapsed / total and fills its bar", () => {
@@ -163,13 +166,13 @@ test("a drag moves the lyrics with the pointer, and snaps back later", () => {
   assert.deepEqual(captured, [7]);
   pointer(dom, pane, "pointermove", 340);
   assert.ok(pane.classList.contains("is-dragging"));
-  assert.equal(shiftOf(root), "140px");
+  assert.equal(shiftOf(root), "100px");
   pointer(dom, pane, "pointerup", 340);
   assert.ok(!pane.classList.contains("is-dragging"));
   host.advance(SNAP_BACK_MS - 1);
-  assert.equal(shiftOf(root), "140px");
-  host.advance(1);
   assert.equal(shiftOf(root), "100px");
+  host.advance(1);
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("while manual, a new line moves the marks but not the text", () => {
@@ -178,7 +181,7 @@ test("while manual, a new line moves the marks but not the text", () => {
   pointer(dom, pane, "pointermove", 320);
   redraw(91);
   assert.equal(text(root.querySelector(".is-current")), "Ferry bells");
-  assert.equal(shiftOf(root), "120px");
+  assert.equal(shiftOf(root), "80px");
 });
 
 test("a drag cannot take the text wholly out of the pane", () => {
@@ -188,8 +191,8 @@ test("a drag cannot take the text wholly out of the pane", () => {
   // The list's top may come down to the anchor, no further.
   assert.equal(shiftOf(root), "200px");
   pointer(dom, pane, "pointermove", -5000);
-  // Its bottom (five 40 px items) may rise to the anchor, no further.
-  assert.equal(shiftOf(root), "0px");
+  // Its bottom (six 40 px items) may rise to the anchor, no further.
+  assert.equal(shiftOf(root), "-40px");
 });
 
 test("a canceled pointer ends the drag like a lift", () => {
@@ -199,14 +202,14 @@ test("a canceled pointer ends the drag like a lift", () => {
   pointer(dom, pane, "pointercancel", 310);
   assert.ok(!pane.classList.contains("is-dragging"));
   host.advance(SNAP_BACK_MS);
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("a move or lift with no pointer pressed does nothing", () => {
   const { dom, root, pane } = timedPage(61.25);
   pointer(dom, pane, "pointermove", 999);
   pointer(dom, pane, "pointerup", 999);
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("a wheel scrolls, each turn restarting the snap-back wait", () => {
@@ -214,14 +217,14 @@ test("a wheel scrolls, each turn restarting the snap-back wait", () => {
   const turn = (deltaY) =>
     pane.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY }));
   turn(30);
-  assert.equal(shiftOf(root), "70px");
+  assert.equal(shiftOf(root), "30px");
   host.advance(SNAP_BACK_MS - 1000);
   turn(-10);
-  assert.equal(shiftOf(root), "80px");
+  assert.equal(shiftOf(root), "40px");
   host.advance(1000);
-  assert.equal(shiftOf(root), "80px");
+  assert.equal(shiftOf(root), "40px");
   host.advance(SNAP_BACK_MS);
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("untimed text can be dragged too", () => {
@@ -266,7 +269,7 @@ test("with no host the pane takes no input", () => {
   const pane = root.querySelector(".lyrics-pane");
   pointer(dom, pane, "pointerdown", 100);
   pointer(dom, pane, "pointermove", 150);
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("a snap-back timer that fires early waits out the rest", () => {
@@ -277,9 +280,9 @@ test("a snap-back timer that fires early waits out the rest", () => {
   pointer(dom, pane, "pointermove", 340);
   pointer(dom, pane, "pointerup", 340);
   host.advance(SNAP_BACK_MS - 1);
-  assert.equal(shiftOf(root), "140px");
-  host.advance(1);
   assert.equal(shiftOf(root), "100px");
+  host.advance(1);
+  assert.equal(shiftOf(root), "60px");
   assert.equal(host.pending(), 0);
 });
 
@@ -317,10 +320,10 @@ test("a dropped pane mid-drag takes no more input and arms no timer", () => {
 test("a wheel is taken from the page, but a pinch is left to it", () => {
   const { dom, root, pane } = timedPage(61.25);
   const pinch = turnWheel(dom, pane, { deltaY: 30, ctrlKey: true });
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
   assert.equal(pinch.defaultPrevented, false);
   const scroll = turnWheel(dom, pane, { deltaY: 30 });
-  assert.equal(shiftOf(root), "70px");
+  assert.equal(shiftOf(root), "30px");
   assert.equal(scroll.defaultPrevented, true);
 });
 
@@ -330,7 +333,7 @@ test("a wheel reads no layout: it uses the pane height already measured", () => 
   // One page down: the 600 px pane, clamped to the list's bottom.
   turnWheel(dom, pane, { deltaY: 1, deltaMode: 2 });
   assert.equal(reads.count, 0);
-  assert.equal(shiftOf(root), "0px");
+  assert.equal(shiftOf(root), "-40px");
 });
 
 test("a second pointer neither moves nor ends the first one's drag", () => {
@@ -338,12 +341,12 @@ test("a second pointer neither moves nor ends the first one's drag", () => {
   pointer(dom, pane, "pointerdown", 300);
   pointer(dom, pane, "pointerdown", 100, { pointerId: 8 });
   pointer(dom, pane, "pointermove", 999, { pointerId: 8 });
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
   pointer(dom, pane, "pointermove", 340);
   pointer(dom, pane, "pointerup", 340, { pointerId: 8 });
   assert.ok(pane.classList.contains("is-dragging"));
   pointer(dom, pane, "pointermove", 350);
-  assert.equal(shiftOf(root), "150px");
+  assert.equal(shiftOf(root), "110px");
 });
 
 test("losing the pointer capture ends the drag", () => {
@@ -353,16 +356,16 @@ test("losing the pointer capture ends the drag", () => {
   pointer(dom, pane, "lostpointercapture", 340);
   assert.ok(!pane.classList.contains("is-dragging"));
   pointer(dom, pane, "pointermove", 400);
-  assert.equal(shiftOf(root), "140px");
-  host.advance(SNAP_BACK_MS);
   assert.equal(shiftOf(root), "100px");
+  host.advance(SNAP_BACK_MS);
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("a secondary button does not drag", () => {
   const { dom, root, pane } = timedPage(61.25);
   pointer(dom, pane, "pointerdown", 300, { button: 2 });
   pointer(dom, pane, "pointermove", 340, { button: 2 });
-  assert.equal(shiftOf(root), "100px");
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("a tap does not freeze the lyrics", () => {
@@ -373,8 +376,8 @@ test("a tap does not freeze the lyrics", () => {
   pointer(dom, pane, "pointerup", 302);
   assert.equal(host.pending(), 0);
   redraw(91);
-  // The last line's center (140 px) comes to the anchor at once.
-  assert.equal(shiftOf(root), "60px");
+  // The last line's center (180 px, item 4) comes to the anchor at once.
+  assert.equal(shiftOf(root), "20px");
 });
 
 test("the lyrics pane is named for assistive technology", () => {

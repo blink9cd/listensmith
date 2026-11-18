@@ -27,10 +27,10 @@ import relay  # noqa: E402 - the subject
 #: The number of test methods each grouped file under tests/ must yield. Restated rather
 #: than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_rl_config.py": 34,
+    "test_rl_config.py": 41,
     "test_rl_feed.py": 42,
     "test_rl_fixtures.py": 18,
-    "test_rl_libs.py": 6,
+    "test_rl_libs.py": 11,
     "test_rl_lrc.py": 43,
     "test_rl_record.py": 16,
     "test_rl_types.py": 13,
@@ -50,12 +50,17 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_rl_relay.py": 28,
     "test_rl_resources.py": 3,
     "test_rl_server.py": 36,
-    "test_rl_server_reads.py": 22,
-    "test_rl_server_limits.py": 31,
-    "test_rl_agents.py": 19,
-    "test_rl_status.py": 22,
-    "test_rl_serving.py": 9,
-    "test_rl_cli.py": 19,
+    "test_rl_server_reads.py": 32,
+    "test_rl_server_limits.py": 30,
+    "test_rl_agents.py": 28,
+    "test_rl_app.py": 34,
+    "test_rl_app_install.py": 18,
+    "test_rl_app_live.py": 1,
+    "test_rl_status.py": 32,
+    "test_rl_serving.py": 14,
+    "test_rl_recent.py": 31,
+    "test_rl_recent_bounds.py": 16,
+    "test_rl_cli.py": 33,
 }
 
 

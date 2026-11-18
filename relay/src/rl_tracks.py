@@ -1,7 +1,7 @@
 """The relay's track table: each shown track's opaque key and what it resolved to.
 
 `Tracks.resolve` turns a `playing_now` record into a `Resolved`: its lyrics (`rl_lyrics`),
-its art (`rl_art`) and, only when it has no lyrics (M15), what linernotes holds for its
+its art (`rl_art`) and, only when it has no lyrics, what linernotes holds for its
 artist. A record's `ls_file_path` is confined by `rl_roots.resolve_inside` first; a path
 refused or missing resolves with no lyrics and the stream's art lookup, so a stream cover
 linernotes holds still shows.

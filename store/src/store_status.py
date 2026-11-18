@@ -7,8 +7,8 @@ last successful export, and the database. Each check adds a row and, when someth
 wrong, a reason. The server probe never sends the real token: whatever holds the port
 is sent `PROBE_TOKEN`, which no token file can hold, and the store's well-formed refusal
 of it (`valid: false`) is what "the server answers" means; a 503 is the store, busy.
-The database's counts are rows only: until the scrobbler exists an empty store is
-healthy. The database is opened through `store_db.open_readonly`, so status never
+The database's counts are rows only: an empty store is healthy, since no client may
+have written yet. The database is opened through `store_db.open_readonly`, so status never
 creates, migrates or writes it.
 
 `session_lines` is the quiet form, for a hook run at session start: nothing when the server
@@ -48,8 +48,13 @@ from store_config import ConfigError, StoreConfig
 from store_host import Host
 
 EXPORT_STALE_HOURS: Final = 48
-#: The bound on the server probe and on waiting for the database.
+#: The bound on waiting for the database, and on the server probe's first try.
 PROBE_TIMEOUT_S: Final = 2.0
+#: Each try's wait for the server: a store starved by a busy machine answers late, not
+#: never, so a try that times out is followed by a longer one. Their
+#: 14 s fit inside `store_report.JSON_BUDGET_S`, all the time `status --json` (which the
+#: Monitor runs under its 20 s limit) spends on blocking calls; a budget clamps each one.
+PROBE_TIMEOUTS_S: Final = (PROBE_TIMEOUT_S, 2 * PROBE_TIMEOUT_S, 4 * PROBE_TIMEOUT_S)
 #: The most of the probe's answer that is read.
 MAX_PROBE_BYTES: Final = 4096
 #: The token the probe sends: never the real one, which another account listening on
@@ -80,6 +85,7 @@ class Answer(enum.Enum):
     """What the probe heard on the store's port."""
 
     SILENT = "no answer"
+    LATE = "no answer in time"
     STORE = "the store's refusal of the probe token"
     BUSY = "the store's busy answer"
     OTHER = "an answer that is not the store's"
@@ -87,6 +93,9 @@ class Answer(enum.Enum):
 
 def probe(port: int, timeout: float) -> Answer:
     """What answers on `port`: the store, the store too busy to ask, another, or nothing.
+
+    A connection or answer that takes longer than `timeout` is `LATE`; a refused one, or
+    any other failure, is `SILENT`, since nothing that refuses will answer a second try.
 
     The store's answer to `PROBE_TOKEN` is a JSON object whose `valid` is `false`;
     anything else, an acceptance included, is not the store. A 503 is read as the store
@@ -106,6 +115,8 @@ def probe(port: int, timeout: float) -> Answer:
         )
         response = connection.getresponse()
         body = response.read(MAX_PROBE_BYTES)
+    except TimeoutError:
+        return Answer.LATE
     except (OSError, http.client.HTTPException):
         return Answer.SILENT
     finally:
@@ -118,6 +129,21 @@ def probe(port: int, timeout: float) -> Answer:
         return Answer.OTHER
     refused = isinstance(document, dict) and document.get("valid") is False
     return Answer.STORE if refused else Answer.OTHER
+
+
+def probe_patiently(port: int, budget: store_report.Budget) -> Answer:
+    """`probe`, retried at each of `PROBE_TIMEOUTS_S` while it is late and budget remains.
+
+    Never `LATE`: a server late at every wait, or one the budget ran out on, is `SILENT`.
+    """
+    for limit in PROBE_TIMEOUTS_S:
+        timeout = budget.timeout(limit)
+        if timeout <= 0:
+            break
+        answer = probe(port, timeout)
+        if answer is not Answer.LATE:
+            return answer
+    return Answer.SILENT
 
 
 def not_the_store(where: str) -> str:
@@ -145,7 +171,7 @@ def check_server(
         return
     found.row("token", "readable")
     where = f"{store_server.LOOPBACK_HOST}:{config.port}"
-    answer = probe(config.port, budget.timeout(PROBE_TIMEOUT_S))
+    answer = probe_patiently(config.port, budget)
     if answer is Answer.SILENT:
         found.row("server", "no answer", f"the server does not answer on {where}")
     elif answer is Answer.STORE:

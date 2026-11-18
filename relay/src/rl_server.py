@@ -1,23 +1,23 @@
-"""The relay's HTTP server: the scrobbler's write, the live page, its stream and its reads.
+"""The relay's HTTP server: the scrobbler's write, the live page, its stream, and its reads.
 
-One port, bound to every interface in real life (M11), with the routes `rl_routes`
-names; `relay.md` lists what each answers. The write
-checks run in this order: the peer is loopback (403), the `Host` is the relay's own
-loopback origin (403), the token matches in constant time (401), the body is at most the
-contract's `MAX_LISTEN_SIZE` (413), and the contract accepts it (400, with the findings).
-A Host or token refusal first reads a body within the cap, so the client receives its
-answer rather than a reset; a peer refusal reads nothing. A read `rl_net` refuses
-is 403. At most `MAX_CONNECTIONS` connections are handled at once, off this Mac only a
-live stream keeps its connection, and HTTP/0.9 is refused.
+One port, bound to every interface in real life, with the routes `rl_routes`
+names; `relay.md` lists what each answers. The write checks run in this order: the peer
+is loopback (403), the `Host` is the relay's own loopback origin (403), the token
+matches in constant time (401), the body is at most the contract's `MAX_LISTEN_SIZE`
+(413), and the contract accepts it (400, with the findings). A Host or token refusal
+first reads a body within the cap, so the client receives its answer rather than a
+reset; a peer refusal reads nothing. A read `rl_net` refuses is 403. At most
+`MAX_CONNECTIONS` connections are handled at once, off this Mac only a live stream keeps
+its connection, and HTTP/0.9 is refused.
 
 Every answer carries `X-Content-Type-Options: nosniff` and `rl_resources.CSP`. The log
-line is the method class, the route class and the status, as the store's is, plus an
-unexpected exception's type name: never a path, a key, a header or a body, so no artist,
-title or file path reaches it (M13).
+line is the method class, the route class, and the status, as the store's is, plus an
+unexpected exception's type name: never a path, a key, a header, or a body, so no artist,
+title, or file path reaches it.
 
 Entry point assumptions: imported only, with `src/` on `sys.path` through `rl_libs`. The
 caller names the port, the bind address, the token, the relay, the `.local` name, the
-page's files as read and the log stream; nothing here reads a default location.
+page's files as read, and the log stream; nothing here reads a default location.
 """
 
 from __future__ import annotations
@@ -36,14 +36,16 @@ import contract
 import rl_art
 import rl_events
 import rl_net
+import rl_recent
 import rl_record
 import rl_relay
 import rl_serving
 import store_deadline
 import store_serving
-from rl_resources import CSP, artist_json
+from rl_resources import CSP, artist_json, build_frame
 from rl_relay import Relay
 from rl_routes import (
+    COVER_ROUTE,
     KEYED_ROUTES,
     LIVE_PREFIX,
     OTHER,
@@ -54,7 +56,7 @@ from rl_routes import (
 from rl_tracks import Resolved
 from rl_types import view_json
 
-#: An image names one track, so a page may keep it for a day.
+#: An image names one track or one album, so a page may keep it for a day.
 IMAGE_CACHE: Final = "private, max-age=86400"
 #: The most connections handled at once; one more is closed unanswered. Read when
 #: a server is built, so a test can lower it.
@@ -102,6 +104,7 @@ class RelayServer(rl_serving.BoundedServer):
         self.relay = relay
         self.local_name = local_name
         self.static = static
+        self.build_frame = build_frame(static)
         self.log = log
         super().__init__(address, RelayHandler, max_connections=MAX_CONNECTIONS)
 
@@ -140,7 +143,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
         return target.partition("?")[0].partition("#")[0]
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
-        """The method class, the route class and the status; never the path itself."""
+        """The method class, the route class, and the status; never the path itself."""
         command = getattr(self, "command", None)
         method = command if command in _LOGGED_METHODS else OTHER
         store_serving.write_line(
@@ -368,6 +371,10 @@ class RelayHandler(store_deadline.DeadlineHandler):
             self.serve_static(path[len(LIVE_PREFIX) :])
         elif kind == "events":
             self.stream_events()
+        elif kind == "recent":
+            self.send_json(HTTPStatus.OK, self.relay_server().relay.recent.answer())
+        elif kind == COVER_ROUTE:
+            self.serve_cover(path[len(COVER_ROUTE) + 2 :])
         elif kind in KEYED_ROUTES:
             self.serve_keyed(kind, path[len(kind) + 2 :])
         else:
@@ -389,6 +396,17 @@ class RelayHandler(store_deadline.DeadlineHandler):
         if not answered:
             self.answer_error(HTTPStatus.NOT_FOUND, "nothing held for this key")
 
+    def serve_cover(self, key: str) -> None:
+        """A listed album's art, read now; 404 when unknown or none, 503 when reads are busy."""
+        try:
+            art = self.relay_server().relay.recent.cover(key, peer=self.peer())
+        except rl_recent.CoversBusy:  # shed as a stream past MAX_CLIENTS is: try later
+            return self.answer_error(HTTPStatus.SERVICE_UNAVAILABLE, "covers busy")
+        if art is None:
+            self.answer_error(HTTPStatus.NOT_FOUND, "nothing held for this key")
+            return
+        self.send_bytes(HTTPStatus.OK, art.data, art.content_type, IMAGE_CACHE)
+
     def answer_resource(self, kind: str, resolved: Resolved) -> bool:
         """Answer `kind` for `resolved`; False when the track has none to answer."""
         tracks = self.relay_server().relay.tracks
@@ -407,18 +425,16 @@ class RelayHandler(store_deadline.DeadlineHandler):
                 self.send_json(HTTPStatus.OK, artist_json(info))
                 return True
             # linernotes wrote the photo or the listener named it, so a symlink is followed.
-            art = (
-                None
-                if info.photo is None
-                else rl_art.read_image(info.photo, follow_symlinks=True)
-            )
+            if info.photo is None:
+                return False
+            art = rl_art.read_image(info.photo, follow_symlinks=True)
         if art is None:
             return False
         self.send_bytes(HTTPStatus.OK, art.data, art.content_type, IMAGE_CACHE)
         return True
 
     def stream_events(self) -> None:
-        """The event stream: the current view, each newer frame, a keepalive when quiet."""
+        """The stream: the page files' build id, the current view, each newer frame."""
         relay = self.relay_server().relay
         # Subscribe before reading the view on purpose: a duplicate frame is harmless,
         # while the reverse order would lose an update published in between.
@@ -429,11 +445,10 @@ class RelayHandler(store_deadline.DeadlineHandler):
         try:
             self.start_answer(HTTPStatus.OK, _EVENT_STREAM, "no-store")
             self.end_headers()
-            self.wfile.write(
-                rl_events.frame_event(
-                    rl_relay.NOW_EVENT, view_json(relay.current_view())
-                )
+            now = rl_events.frame_event(
+                rl_relay.NOW_EVENT, view_json(relay.current_view())
             )
+            self.wfile.write(self.relay_server().build_frame + now)
             while True:
                 frame = subscription.next_frame(rl_events.KEEPALIVE_S)
                 if subscription.closed:

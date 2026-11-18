@@ -189,9 +189,9 @@ crontab line only. `samples/README.md` has a run to check by hand against commit
 ## Why cron is emit-only
 
 `BACKEND_CRON_EMIT` is not an install backend. A `.timer` or `.plist` is a per-job file
-this family wholly authors, so installing and removing one touches only what we wrote.
+the tool wholly authors, so installing and removing one touches only what it wrote.
 `crontab -` is a read-modify-write of **one shared file** that also holds the operator's
-unrelated jobs, so a bug there destroys entries we never wrote. That asymmetry, not any
+unrelated jobs, so a bug there destroys entries it never wrote. That asymmetry, not any
 difference in expressiveness, is why cron gets a line to paste.
 
 ## What the builders refuse and escape

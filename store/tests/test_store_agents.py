@@ -43,7 +43,7 @@ class PlistTests(unittest.TestCase):
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": 10,
-            "ProcessType": "Background",
+            "ProcessType": "Standard",
             "StandardOutPath": str(self.logs / "server.out.log"),
             "StandardErrorPath": str(self.logs / "server.err.log"),
             "EnvironmentVariables": {"PATH": "/usr/bin:/bin"},

@@ -1,7 +1,8 @@
 """The relay's own `.lrc` reader: timed lines, and the enhanced-LRC word stamps inside them.
 
-The line grammar matches lyricsmith's `parse_lrc`, which the suite pins by test; nothing is
-imported from lyricsmith (M16). Unlike lyricsmith, which removes word stamps, this reader
+The line grammar matches the `parse_lrc` of lyricsmith, a separate lyrics tool that is not
+part of this repository, and the suite pins it by test; nothing is imported from
+lyricsmith. Unlike lyricsmith, which removes word stamps, this reader
 keeps each one as a `Word`, so the live page can light the words as they are sung.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`; reads only the file

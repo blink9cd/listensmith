@@ -29,13 +29,15 @@ for the common always-running case.
 | `agent_state(ctl, label)` | one `launchctl print`, read as an `AgentState` |
 | `ServicePrint` | one `launchctl print`: its state, its stdout when loaded, and why when unknown |
 | `print_service(ctl, label)` | one `launchctl print`, kept whole |
+| `print_fields(stdout)` · `PrintFields` | a loaded print's `state`, `last exit code`, `last terminating signal`, `pid`, and `runs`, each None when absent: the repository's one reader of that text |
 | `wait_for(ctl, label, wanted, deadline_s)` | poll until launchd reports `wanted` |
-| `install_agent(ctl, label=, plist_path=, plist=)` | write, replace and confirm loaded |
+| `install_agent(ctl, label=, plist_path=, plist=)` | write, replace, and confirm loaded |
 | `uninstall_agent(ctl, label=, plist_path=)` | unload, confirm absent, then remove the plist |
 | `stop_agent(ctl, label=)` | unload and confirm absent, keeping the plist |
 | `kickstart_argv(uid, label)` | the command that starts the agent now; never run here |
 | `build_keepalive_plist(...)` | the plist of an agent launchd keeps running, under a restart policy |
 | `KEEP_ALIVE_ALWAYS` · `RESTART_AFTER_FAILURE` | the two restart policies: after every exit, or only after a failed one |
+| `PROCESS_TYPES` · `PROCESS_TYPE_BACKGROUND` · `PROCESS_TYPE_STANDARD` · `PROCESS_TYPE_INTERACTIVE` | the `ProcessType` values launchd documents, the default, the one for a server others wait on, and the one for an app a person clicks |
 | `real_launchctl()` | the real host seam: `run_bounded`, `os.getuid()` and real time |
 
 ## The sequence, and why each wait exists
@@ -93,14 +95,15 @@ not launchd:
   already unloaded; only the stale plist remains.
 
 `build_keepalive_plist` sets `RunAtLoad` and `KeepAlive`, a `ThrottleInterval` of 10 seconds
-so a crashing agent is not restarted in a tight loop, `ProcessType` `Background`, the two log
-paths, and the agent's whole `PATH`, since launchd's own is minimal. launchd opens the log
-paths at spawn and does not create their folder, so the caller creates it. It refuses a label
-that `os_schedule_gen.launchd_plist_path` would refuse, by calling it, so a label cannot name
-a file outside `~/Library/LaunchAgents`. `service_target` applies the same rule, and every
-verb builds its target through it, so a label with a `/`, which would name another service
-target, or a leading `-`, which `launchctl` would read as an option, is refused with
-`ValueError` before `launchctl` runs, and before `install_agent` writes the plist.
+so a crashing agent is not restarted in a tight loop, a `ProcessType` (`Background` unless
+`process_type` says otherwise), the two log paths, and the agent's whole `PATH`, since
+launchd's own is minimal. launchd opens the log paths at spawn and does not create their
+folder, so the caller creates it. It refuses a label that `os_schedule_gen.launchd_plist_path`
+would refuse, by calling it, so a label cannot name a file outside `~/Library/LaunchAgents`.
+`service_target` applies the same rule, and every verb builds its target through it, so a
+label with a `/`, which would name another service target, or a leading `-`, which
+`launchctl` would read as an option, is refused with `ValueError` before `launchctl` runs,
+and before `install_agent` writes the plist.
 
 Its `keep_alive` argument is the restart policy, `KEEP_ALIVE_ALWAYS` (`KeepAlive` `true`) by
 default: launchd restarts the agent after every exit, a clean one included, which suits a
@@ -110,6 +113,32 @@ and leaves it loaded but stopped after exit 0, until its next load. Under plain 
 agent that cannot recover from a failure (a folder it may not use, say) is restarted every
 throttle interval forever, each start appending to its error log, which launchd never
 rotates; under `RESTART_AFTER_FAILURE` it ends that loop by exiting 0.
+
+Its `environment` argument holds further variables for the agent, written into
+`EnvironmentVariables` beside `PATH`: a Python agent run by an interpreter outside its
+virtual environment, say, passes `PYTHONPATH`. It is empty by default, so every caller
+written before the option keeps its plist. It may not name `PATH`, which `path_value` alone
+sets; one that does is a `ValueError`.
+
+Its `process_type` argument is the plist's `ProcessType`, `PROCESS_TYPE_BACKGROUND` by
+default, so every caller written before the option keeps its plist. launchd may throttle a
+`Background` job's CPU and I/O, which suits work nobody waits on, such as a nightly job.
+A server other programs wait on passes `PROCESS_TYPE_STANDARD`: on a busy machine a
+`Background` server can be starved for seconds at a time, long enough for its clients'
+checks to call it down. An app a person clicks, such as a menu-bar app, passes
+`PROCESS_TYPE_INTERACTIVE`, which gets the limits an app gets. A value outside `PROCESS_TYPES` (`Background`, `Standard`, `Adaptive`,
+`Interactive`, the four launchd.plist(5) documents, spelled exactly) is a `ValueError`,
+so a misspelled value never reaches a plist.
+
+`print_fields` reads what a loaded agent's `launchctl print` says of its process: the
+top-level `state`, `last exit code`, `last terminating signal`, `pid`, and `runs`, each None
+when absent. A number field reads the number its value starts with, so `78: EX_CONFIG` is
+78, and one that starts with none (`(never exited)`) is None. Only fields one tab deep
+count, the first of a repeated key winning; a nested block's are deeper and never the
+agent's own. It is the repository's one reader of that text: agent_status's `parse_print`
+is built on it. The print's text is not a documented format, so a caller treats a None as
+no signal, never as a fault; the print's exit code, read by `print_service`, remains the
+documented answer to whether the agent is loaded.
 
 ## Using it
 
@@ -142,11 +171,10 @@ its own file (`_nearest_library`): it looks for each library in its own folder a
 parent, trying each as `<ancestor>/<name>`, and appends the nearest folder holding
 `<name>.py` to `sys.path`.
 
-- **One shape covers both layouts the module ships in.** In the repository it comes from,
-  each library is a folder under `utilities/`, beside this module's own folder; an export
-  that vendors them, like this one, ships each folder flattened at its root, again beside
-  this module's folder. So the parent holds every library in either layout, and a
-  `<ancestor>/utilities/<name>` candidate could never match in either.
+- **One shape covers both layouts the module ships in.** Whether the libraries sit in a
+  shared `utilities/` folder or, as here, directly under the repository root, each one is
+  a folder beside this module's own folder. So the parent holds every library in either
+  layout, and a `<ancestor>/utilities/<name>` candidate could never match in either.
 - **Two ancestors, and no more** (`_ANCESTORS_SEARCHED`): the module's own folder and its
   parent. Searching every ancestor would also reach the folders above an
   export's root, where a same-named folder beside a clone would be imported in place of

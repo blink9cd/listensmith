@@ -47,3 +47,31 @@ test("the stylesheet sizes text with clamp()", () => {
   assert.match(CSS, /font-size:\s*clamp\(/);
   assert.match(CSS, /\.layout-split\b/);
 });
+
+test("the end mark sits left, like the lines, not centered", () => {
+  const rule = CSS.match(/\.end-mark\s*\{([^}]*)\}/);
+  assert.ok(rule);
+  assert.doesNotMatch(rule[1], /text-align/);
+});
+
+test("the wall has one look: no ?wall= parameter is read", () => {
+  // A URL with ?wall=drift or ?wall=swap draws the page as no parameter
+  // does: main.js asks the query only for ?awake=, and the stylesheet has
+  // no per-mode wall rule.
+  const main = readFileSync(join(LIVE_DIR, "page", "main.js"), "utf8");
+  assert.doesNotMatch(main, /wallMode|["']wall["']/);
+  assert.doesNotMatch(CSS, /\.wall-(drift|swap)\b/);
+  const drift = CSS.match(/\.wall-grid\s*\{([^}]*)\}/);
+  assert.match(drift[1], /animation:\s*wall-drift/);
+});
+
+test("the wall's tiles are fixed squares in centered, wrapping rows", () => {
+  const grid = CSS.match(/\.wall-grid\s*\{([^}]*)\}/)[1];
+  assert.match(grid, /flex-wrap:\s*wrap/);
+  assert.match(grid, /justify-content:\s*center/);
+  assert.match(grid, /align-content:\s*center/);
+  assert.doesNotMatch(grid, /grid-template/);
+  const tile = CSS.match(/\.wall-tile\s*\{([^}]*)\}/)[1];
+  assert.match(tile, /width:\s*var\(--wall-tile\)/);
+  assert.match(tile, /height:\s*var\(--wall-tile\)/);
+});

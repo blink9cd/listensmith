@@ -8,6 +8,7 @@ import {
   RECONNECT_SCHEDULE_MS,
   connect,
   fetchOnce,
+  getFresh,
   keepAwake,
 } from "./stream.js";
 
@@ -63,6 +64,35 @@ test("each now event's view reaches onView; a non-JSON one is skipped", () => {
     assert.deepEqual(seen, [{ state: "idle" }]);
     assert.equal(warn.mock.callCount(), 1);
     warn.mock.restore();
+  });
+});
+
+test("each build event's id reaches onBuild; a non-JSON one is skipped", () => {
+  withFakes(() => {
+    const builds = [];
+    const views = [];
+    const warn = mock.method(console, "warn", () => {});
+    connect(
+      "/events",
+      (view) => views.push(view),
+      (id) => builds.push(id),
+    );
+    const [source] = FakeEventSource.made;
+    source.fire("build", FakeEventSource.OPEN, '{"id":"a1b2c3d4e5f60718"}');
+    source.fire("build", FakeEventSource.OPEN, "not json");
+    source.fire("build", FakeEventSource.OPEN, "{}");
+    assert.deepEqual(builds, ["a1b2c3d4e5f60718", undefined]);
+    assert.deepEqual(views, []);
+    assert.equal(warn.mock.callCount(), 1);
+    warn.mock.restore();
+  });
+});
+
+test("without onBuild a build event is ignored", () => {
+  withFakes(() => {
+    connect("/events", () => {});
+    const [source] = FakeEventSource.made;
+    assert.equal(source.listeners.has("build"), false);
   });
 });
 
@@ -150,6 +180,29 @@ test("past the cap the oldest cached record is dropped", async (t) => {
   await fetchOnce(keys[0], wants);
   assert.equal(calls.length, CACHE_CAP + 2);
   assert.equal(calls.at(-1), "/lyrics/k_cap0");
+});
+
+test("getFresh asks every time, past the browser's cache too", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    calls.push({ path, cache: options.cache });
+    return { ok: true, json: async () => ({ albums: [] }) };
+  });
+  assert.deepEqual(await getFresh("/recent"), { albums: [] });
+  await getFresh("/recent");
+  assert.deepEqual(calls, [
+    { path: "/recent", cache: "no-store" },
+    { path: "/recent", cache: "no-store" },
+  ]);
+});
+
+test("getFresh answers undefined when refused or offline", async (t) => {
+  fakeFetch(t, false);
+  assert.equal(await getFresh("/recent"), undefined);
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("offline");
+  });
+  assert.equal(await getFresh("/recent"), undefined);
 });
 
 /** A stand-in WakeLockSentinel: release() fires its release listeners. */

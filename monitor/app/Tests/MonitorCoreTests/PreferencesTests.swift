@@ -1,0 +1,92 @@
+import Testing
+
+@testable import MonitorCore
+
+@Test func theDefaultsHideTheBarLineAndShowTheMenuLyrics() {
+  #expect(
+    MonitorPreferences.defaults == MonitorPreferences(showBarLine: false, showMenuLyrics: true))
+}
+
+@Test func theKeysAreTheAppsOwn() {
+  #expect(PreferenceKey.showBarLine == "showLyricLineInMenuBar")
+  #expect(PreferenceKey.showMenuLyrics == "showLyricsInMenu")
+}
+
+@Test func thePreferencesWordingReadsAsPlaced() {
+  #expect(PreferencesText.windowTitleSuffix == "Settings")
+  #expect(PreferencesText.showBarLine == "Show the current lyric line in the menu bar")
+  #expect(PreferencesText.showMenuLyrics == "Show the lyrics box in the menu")
+}
+
+@MainActor
+@Test func anEmptyStoreGivesTheDefaults() {
+  let book = PreferencesBook(store: FakePreferenceStore())
+  #expect(book.current == .defaults)
+}
+
+@MainActor
+@Test func aStoredBarLineOverridesItsDefault() {
+  let store = FakePreferenceStore(values: [PreferenceKey.showBarLine: true])
+  let book = PreferencesBook(store: store)
+  #expect(book.current == MonitorPreferences(showBarLine: true, showMenuLyrics: true))
+}
+
+@MainActor
+@Test func aStoredMenuLyricsOverridesItsDefault() {
+  let store = FakePreferenceStore(values: [PreferenceKey.showMenuLyrics: false])
+  let book = PreferencesBook(store: store)
+  #expect(book.current == MonitorPreferences(showBarLine: false, showMenuLyrics: false))
+}
+
+@MainActor
+@Test func aWritePersistsThroughAFreshBook() {
+  let store = FakePreferenceStore()
+  let book = PreferencesBook(store: store)
+  book.setShowBarLine(true)
+  book.setShowMenuLyrics(false)
+  #expect(book.current == MonitorPreferences(showBarLine: true, showMenuLyrics: false))
+  #expect(
+    store.writes == [
+      FakePreferenceStore.Write(key: PreferenceKey.showBarLine, value: true),
+      FakePreferenceStore.Write(key: PreferenceKey.showMenuLyrics, value: false),
+    ])
+  #expect(PreferencesBook(store: store).current == book.current)
+}
+
+@MainActor
+@Test func aChangedBarLineTellsTheListenerOnce() {
+  let book = PreferencesBook(store: FakePreferenceStore())
+  var calls = 0
+  book.onChange = { calls += 1 }
+  book.setShowBarLine(true)
+  #expect(calls == 1)
+}
+
+@MainActor
+@Test func aChangedMenuLyricsTellsTheListenerOnce() {
+  let book = PreferencesBook(store: FakePreferenceStore())
+  var calls = 0
+  book.onChange = { calls += 1 }
+  book.setShowMenuLyrics(false)
+  #expect(calls == 1)
+}
+
+@MainActor
+@Test func aSameValueSetIsSilentAndUnwritten() {
+  let store = FakePreferenceStore()
+  let book = PreferencesBook(store: store)
+  var calls = 0
+  book.onChange = { calls += 1 }
+  book.setShowBarLine(false)
+  book.setShowMenuLyrics(true)
+  #expect(calls == 0)
+  #expect(store.writes.isEmpty)
+}
+
+@MainActor
+@Test func aChangeWithNoListenerStillWrites() {
+  let store = FakePreferenceStore()
+  let book = PreferencesBook(store: store)
+  book.setShowBarLine(true)
+  #expect(store.bool(forKey: PreferenceKey.showBarLine) == true)
+}

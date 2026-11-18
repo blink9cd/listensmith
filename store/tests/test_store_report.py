@@ -80,6 +80,51 @@ class FormatTests(unittest.TestCase):
         )
 
 
+class JsonTests(unittest.TestCase):
+    """`report_json`: the text form's verdict, rows, and reasons as one JSON object."""
+
+    def test_a_healthy_report(self) -> None:
+        report = StatusReport((("listens", "3"),), ())
+        self.assertEqual(
+            store_report.report_json(report, tool="store"),
+            {
+                "format": 1,
+                "tool": "store",
+                "exit_code": 0,
+                "verdict": "healthy",
+                "summary": "healthy",
+                "rows": [["listens", "3"]],
+                "reasons": [],
+            },
+        )
+
+    def test_the_worst_reason_sets_the_verdict_and_the_first_the_summary(
+        self,
+    ) -> None:
+        report = StatusReport(
+            (("agent", "loaded"), ("token", "refused")), (ATTENTION, JUDGE)
+        )
+        made = store_report.report_json(report, tool="relay")
+        self.assertEqual((made["exit_code"], made["verdict"]), (2, "cannot judge"))
+        self.assertEqual(made["summary"], "a")
+        self.assertEqual(
+            made["reasons"],
+            [
+                {"kind": "needs attention", "text": "a"},
+                {"kind": "cannot judge", "text": "b"},
+            ],
+        )
+        self.assertEqual(made["rows"], [["agent", "loaded"], ["token", "refused"]])
+
+    def test_the_verdict_is_the_text_forms_in_lower_case(self) -> None:
+        for reasons in ((), (ATTENTION,), (JUDGE,)):
+            report = StatusReport((), reasons)
+            with self.subTest(reasons=reasons):
+                first = store_report.format_lines(STEM, report)[0]
+                made = store_report.report_json(report, tool="store")
+                self.assertIn(f": {str(made['verdict']).upper()} (exit", first)
+
+
 class FoundTests(unittest.TestCase):
     """A row, and a needs-attention reason only when one is given."""
 

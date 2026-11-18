@@ -47,7 +47,7 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_store_agents.py": 6,
     "test_store_baseline_files.py": 7,
     "test_store_cli.py": 33,
-    "test_store_cli_admin.py": 26,
+    "test_store_cli_admin.py": 28,
     "test_store_config.py": 42,
     "test_store_config_shared.py": 15,
     "test_store_correct.py": 23,
@@ -68,6 +68,7 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_store_serving.py": 9,
     "test_store_report.py": 13,
     "test_store_status.py": 33,
+    "test_store_probe.py": 8,
     "test_store_token.py": 21,
 }
 

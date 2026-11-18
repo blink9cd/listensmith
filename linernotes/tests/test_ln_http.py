@@ -121,7 +121,7 @@ class RefusalTest(unittest.TestCase):
             ln_http.get_json(fetch, "https://musicbrainz.org/ws/2/artist?query=x")
         self.assertTrue(caught.exception.refused)
         self.assertEqual(caught.exception.status, 503)
-        self.assertIn("(L4)", str(caught.exception))
+        self.assertIn("contact in the User-Agent", str(caught.exception))
         self.assertNotIn("query=", str(caught.exception))
 
     def test_a_404_is_not_a_refusal(self) -> None:
@@ -129,7 +129,7 @@ class RefusalTest(unittest.TestCase):
         with self.assertRaises(ln_http.FetchFailed) as caught:
             ln_http.get_bytes(raising(error), "https://en.wikipedia.org/w/x")
         self.assertFalse(caught.exception.refused)
-        self.assertNotIn("(L4)", str(caught.exception))
+        self.assertNotIn("contact in the User-Agent", str(caught.exception))
 
     def test_a_403_from_another_host_is_not_a_refusal(self) -> None:
         error = urllib.error.HTTPError("u", 403, "no", Message(), None)

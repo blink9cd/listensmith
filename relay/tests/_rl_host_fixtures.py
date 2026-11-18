@@ -1,11 +1,12 @@
 """Fake host seams for the relay's suites: launchd, git, the clock and HOME.
 
 `make_kit` builds an `rl_host.Host` whose home is a fresh temporary folder, whose
-`launchctl` is a scripted `FakeLaunchd`, whose `run` is a scripted `FakeGit` and whose
-clock is a `FakeClock`, so no test reaches the real HOME, `~/Library/LaunchAgents`,
-launchd or a real repository. The interpreter and script paths it names are invented and
-never run. The shapes are linernotes' host fixtures', copied rather than imported because
-those build linernotes' `Host`.
+`launchctl` is a scripted `FakeLaunchd`, whose `run` is a scripted `FakeGit`, whose
+`run_tool` and interpreter are `_rl_app_fixtures`' fakes, and whose clock is a
+`FakeClock`, so no test reaches the real HOME, `~/Library/LaunchAgents`, launchd, a
+real repository, a real interpreter or the real signing setting. The script path it
+names is invented and never run. The shapes are linernotes' host fixtures', copied
+rather than imported because those build linernotes' `Host`.
 
 Entry point assumptions: imported only, after `_rl_fixtures`.
 """
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+import _rl_app_fixtures
 import _rl_fixtures
 import rl_host
 
@@ -33,8 +35,8 @@ if sys.platform == "win32":
 
 #: launchctl print's answer for a label it does not hold.
 ABSENT_RC: Final[int] = launchd_agent.PRINT_ABSENT_RC
-#: An invented interpreter path the plists name; nothing runs it.
-PYTHON: Final[str] = "/usr/local/invented/bin/python3"
+#: An invented pid, naming the app build's staging folder.
+PID: Final[int] = 31337
 #: git's exit and stderr for a folder outside every repository.
 NOT_A_REPO_RC: Final[int] = 128
 NOT_A_REPO_ERR: Final = (
@@ -142,23 +144,34 @@ class Kit:
     clock: _rl_fixtures.FakeClock
     out: io.StringIO
     err: io.StringIO
+    #: The app build's tools and the invented interpreter it copies.
+    tools: _rl_app_fixtures.FakeTools
+    interpreter: rl_host.Interpreter
 
 
 def make_kit(test: unittest.TestCase) -> Kit:
-    """A host on a temporary home, removed when `test` ends, with fresh fakes."""
+    """A host on a temporary home, removed when `test` ends, with fresh fakes.
+
+    The home holds an invented signing setting, so an install signs with a fake identity.
+    """
     home = _rl_fixtures.temp_home(test) / "home"
     home.mkdir()
     launchd, git, clock = FakeLaunchd(), FakeGit(), _rl_fixtures.FakeClock()
     out, err = io.StringIO(), io.StringIO()
+    tools = _rl_app_fixtures.FakeTools()
+    interpreter = _rl_app_fixtures.make_interpreter(home.parent / "interpreter")
+    _rl_app_fixtures.write_signing_config(home)
     host = rl_host.Host(
         home=home,
         uid=os.getuid(),
-        python=PYTHON,
+        pid=PID,
         script=home.parent / "checkout" / "relay" / "relay.py",
         clock=clock,
         launchctl=launchd.launchctl(),
         run=git.run,
+        run_tool=tools.run,
+        interpreter=interpreter,
         out=out,
         err=err,
     )
-    return Kit(host, home, launchd, git, clock, out, err)
+    return Kit(host, home, launchd, git, clock, out, err, tools, interpreter)

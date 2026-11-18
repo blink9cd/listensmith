@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import plistlib
 import subprocess
 import unittest
 from collections.abc import Sequence
@@ -10,8 +11,10 @@ from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import _rl_host_fixtures
+import atomic_write
 import contract
 import rl_agents
+import rl_app
 import rl_config
 import rl_status
 import store_report
@@ -41,6 +44,7 @@ class StatusTestCase(unittest.TestCase):
         plist.parent.mkdir(parents=True)
         plist.write_bytes(rl_agents.plist_bytes(self.kit.host))
         self.kit.launchd.loaded.add(rl_agents.LABEL)
+        rl_app.install_app(self.kit.host)
 
     def gather(self) -> rl_status.StatusReport:
         return rl_status.gather(self.kit.host)
@@ -116,6 +120,60 @@ class ExitCodeTest(StatusTestCase):
         self.assertEqual(report.exit_code, store_report.EXIT_CANNOT_JUDGE)
 
 
+class AppCheckTest(StatusTestCase):
+    """The agent must run the installed Listensmith Relay.app."""
+
+    def write_plist(self, document: dict[str, object] | list[str]) -> None:
+        rl_agents.plist_path(self.home).write_bytes(plistlib.dumps(document))
+
+    def app_row(self, report: rl_status.StatusReport) -> tuple[str, str]:
+        return next(row for row in report.rows if row[0] == "app")
+
+    def test_a_healthy_install_has_the_app_present(self) -> None:
+        self.assertEqual(self.app_row(self.gather()), ("app", "present"))
+
+    def test_a_missing_app_is_1(self) -> None:
+        rl_app.remove_app(self.home)
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        self.assertEqual(self.app_row(report), ("app", "missing"))
+        self.assertIn("Listensmith Relay.app is missing", report.reasons[0].text)
+        self.assertIn("relay install", report.reasons[0].text)
+
+    def test_a_plist_that_runs_another_program_is_1(self) -> None:
+        plist = plistlib.loads(rl_agents.plist_path(self.home).read_bytes())
+        plist["ProgramArguments"][0] = "/usr/local/invented/bin/python3"
+        self.write_plist(plist)
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        self.assertEqual(self.app_row(report), ("app", "not run by the agent"))
+        self.assertIn("does not run Listensmith Relay.app", report.reasons[0].text)
+
+    def test_a_plist_with_no_program_is_not_the_apps(self) -> None:
+        for arguments in ([], "not a list", [7]):
+            with self.subTest(arguments=arguments):
+                self.write_plist(
+                    {"Label": rl_agents.LABEL, "ProgramArguments": arguments}
+                )
+                report = self.gather()
+                self.assertEqual(self.app_row(report), ("app", "not run by the agent"))
+
+    def test_a_plist_that_is_not_a_dictionary_is_not_the_apps(self) -> None:
+        self.write_plist(["invented"])
+        self.assertEqual(self.app_row(self.gather()), ("app", "not run by the agent"))
+
+    def test_an_unreadable_plist_is_1(self) -> None:
+        for text in (b"not a plist", b'<?xml version="1.0"?><plist><dict><key>a</key>'):
+            with self.subTest(text=text):
+                rl_agents.plist_path(self.home).write_bytes(text)
+                report = self.gather()
+                self.assertEqual(report.exit_code, 1)
+                self.assertEqual(self.app_row(report), ("app", "unknown"))
+                self.assertIn(
+                    "the agent's plist cannot be read", report.reasons[0].text
+                )
+
+
 class FormatTest(StatusTestCase):
     def test_the_lines_carry_the_verdict_both_addresses_and_the_rows(self) -> None:
         lines = rl_status.format_lines(self.gather())
@@ -124,6 +182,32 @@ class FormatTest(StatusTestCase):
         self.assertIn(f"page: http://127.0.0.1:{self.port}/", lines)
         self.assertIn("| agent | loaded |", lines)
         self.assertIn("| token | readable |", lines)
+
+    def test_the_bind_row_says_every_interface_when_unset(self) -> None:
+        lines = rl_status.format_lines(self.gather())
+        self.assertIn("| bind | every interface |", lines)
+
+    def rebind(self, bind: str) -> list[str]:
+        """The status lines after the config is rewritten to bind `bind`."""
+        config = dataclasses.replace(self.config, bind=bind)
+        rl_config.write_config(self.home, config, self.kit.git.run)
+        return rl_status.format_lines(self.gather())
+
+    def test_a_loopback_bind_lists_only_its_own_address(self) -> None:
+        lines = self.rebind("127.0.0.1")
+        self.assertIn("| bind | 127.0.0.1 |", lines)
+        pages = [line for line in lines if line.startswith("page:")]
+        self.assertEqual(pages, [f"page: http://127.0.0.1:{self.port}/"])
+
+    def test_an_edited_bind_other_than_127_0_0_1_cannot_be_judged(self) -> None:
+        path = rl_config.config_path(self.home)
+        text = path.read_text()
+        for bind in ("192.0.2.4", "::1"):
+            with self.subTest(bind=bind):
+                atomic_write.replace_text(path, text + f'bind = "{bind}"\n')
+                lines = rl_status.format_lines(self.gather())
+                self.assertEqual(lines[0], "listensmith relay: CANNOT JUDGE (exit 2)")
+                self.assertIn("127.0.0.1", lines[1])
 
     def test_a_reason_is_listed_under_the_verdict(self) -> None:
         self.kit.launchd.loaded.clear()
@@ -136,6 +220,28 @@ class FormatTest(StatusTestCase):
         lines = rl_status.format_lines(self.gather())
         self.assertEqual(lines[0], "listensmith relay: CANNOT JUDGE (exit 2)")
         self.assertFalse(any(line.startswith("page:") for line in lines))
+
+
+class JsonTest(StatusTestCase):
+    def test_the_addresses_follow_the_rows_as_page_rows(self) -> None:
+        report = self.gather()
+        made = rl_status.report_json(report)
+        self.assertEqual((made["tool"], made["verdict"]), ("relay", "healthy"))
+        self.assertEqual(
+            made["rows"],
+            [
+                *([label, value] for label, value in report.rows),
+                ["page", f"http://invented-mac.local:{self.port}/"],
+                ["page", f"http://127.0.0.1:{self.port}/"],
+            ],
+        )
+        self.assertIn(("bind", "every interface"), report.rows)  # so a JSON row too
+
+    def test_a_reason_is_carried(self) -> None:
+        self.kit.launchd.loaded.clear()
+        made = rl_status.report_json(self.gather())
+        self.assertEqual(made["exit_code"], 1)
+        self.assertTrue(str(made["summary"]).startswith("the agent is absent"))
 
 
 class SessionLinesTest(StatusTestCase):

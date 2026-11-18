@@ -66,12 +66,50 @@ class LinernotesFolderTest(unittest.TestCase):
         self.assertIn("linernotes", str(caught.exception))
 
 
+class SignedAppFolderTest(unittest.TestCase):
+    """signed_app is found at the repository root, and only there."""
+
+    def touch(self, relative: str) -> Path:
+        """Make an empty file at `relative` under a temporary root; return it."""
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+        return path
+
+    def setUp(self) -> None:
+        self.root = _rl_fixtures.temp_home(self)
+
+    def test_finds_the_real_folder_and_puts_it_on_the_path(self) -> None:
+        folder = rl_libs.signed_app_folder(_SRC)
+        self.assertTrue((folder / "signed_app.py").is_file())
+        self.assertIn(str(folder), sys.path)
+
+    def test_a_folder_above_the_root_is_never_taken(self) -> None:
+        self.touch("signed_app/signed_app.py")
+        with self.assertRaises(ImportError):
+            rl_libs.signed_app_folder(self.root / "project/relay/src/rl_libs.py")
+
+    def test_the_folder_at_the_root(self) -> None:
+        found = self.touch("signed_app/signed_app.py")
+        start = self.root / "relay/src/rl_libs.py"
+        self.assertEqual(rl_libs.signed_app_folder(start), found.parent)
+
+    def test_a_tree_without_one_raises_import_error(self) -> None:
+        with self.assertRaises(ImportError) as caught:
+            rl_libs.signed_app_folder(self.root / "a" / "b" / "c.py")
+        self.assertIn("signed_app", str(caught.exception))
+
+
 class ImportedModulesTest(unittest.TestCase):
     def test_the_store_the_contract_and_linernotes_are_importable(self) -> None:
         import contract  # noqa: F401 - the import is the assertion
         import ln_read  # noqa: F401 - the import is the assertion
         import store_config  # noqa: F401 - the import is the assertion
         import store_token  # noqa: F401 - the import is the assertion
+
+    def test_signed_apps_modules_are_importable(self) -> None:
+        import app_bundle  # noqa: F401 - the import is the assertion
+        import app_install  # noqa: F401 - the import is the assertion
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

@@ -11,7 +11,7 @@ import _ln_fixtures
 import cover_art  # noqa: F401 - its import puts artwork_match on sys.path
 import ln_names
 import stdio_utf8
-from hypothesis import assume, example, given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 #: A name far past the bound, and how many key calls on one must finish in the budget: the
@@ -456,16 +456,16 @@ class OneCharacterRuleTest(unittest.TestCase):
             artwork_match._join_words(text),  # noqa: SLF001 - to its source
         )
 
-    # Where the two are meant to agree: a name with a letter or mark the folds keep,
-    # and no bracket, so the matcher strips no qualifier. A name of apostrophes alone
-    # differs by design: the matcher keeps a modifier apostrophe's own text.
+    # Where the two are meant to agree: any name with no bracket, so the matcher strips
+    # no qualifier. A name of apostrophes alone agrees too: both key a modifier
+    # apostrophe the folds would erase by its own text.
     @given(st.text(st.sampled_from(_CASEFOLD_ALPHABET), max_size=20))
     @example("\u1f82\u0301")
     @example("Writer\u2019\u0301s")
+    @example("\u02bc")
     def test_a_worded_name_keys_as_the_matcher_reads_it(self, name: str) -> None:
         import artwork_match
 
-        assume(any(c not in _APOSTROPHES for c in name))
         self.assertEqual(ln_names.name_key(name), artwork_match.normalize(name))
 
 

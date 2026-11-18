@@ -10,6 +10,8 @@ import contextlib
 import dataclasses
 import errno
 import io
+import json
+import re
 import subprocess
 import sys
 import unittest
@@ -22,13 +24,16 @@ import _rl_fixtures  # the tripwire, src/ on sys.path, and a temporary folder
 import _rl_host_fixtures
 import contract
 import rl_agents
+import rl_app
 import rl_cli
 import rl_config
 import rl_fetch
 import rl_relay
 import rl_resources
 import rl_server
+import rl_status
 import store_config
+import store_report
 import store_token
 from _rl_host_fixtures import done
 
@@ -39,6 +44,10 @@ import relay  # noqa: E402 - the subject, on sys.path above
 LOCAL = "invented-mac.local"
 #: What the fake builder hands back in place of a server; only its identity is checked.
 SERVER = object()
+#: The Monitor's source holding its limit on a status command, from the project root.
+_STATUS_COMMANDS = Path("monitor/app/Sources/MonitorCore/StatusCommands.swift")
+#: That limit's declaration, in seconds.
+_MONITOR_LIMIT = re.compile(r"static let timeoutSeconds: Double = (?P<seconds>[0-9.]+)")
 
 
 class CliTestCase(unittest.TestCase):
@@ -106,7 +115,11 @@ class ParserTest(unittest.TestCase):
                 self.assertIn(str(path), text)
 
     def test_no_command_and_a_bad_bind_are_usage_errors(self) -> None:
-        for argv in ([], ["serve", "--bind", "not-an-address"]):
+        for argv in (
+            [],
+            ["serve", "--bind", "not-an-address"],
+            ["install", "--bind", "not-an-address"],
+        ):
             with (
                 self.subTest(argv=argv),
                 contextlib.redirect_stderr(io.StringIO()),
@@ -114,13 +127,6 @@ class ParserTest(unittest.TestCase):
             ):
                 relay.main(argv, prog="listensmith relay")
             self.assertEqual(stop.exception.code, 2)
-
-    def test_the_bind_takes_an_ip_literal_or_every_interface(self) -> None:
-        self.assertEqual(rl_cli.bind_address(""), "")
-        self.assertEqual(rl_cli.bind_address("127.0.0.1"), "127.0.0.1")
-        self.assertEqual(rl_cli.bind_address("::1"), "::1")
-        with self.assertRaises(ValueError):
-            rl_cli.bind_address("invented-mac.local")
 
 
 class InstallCommandTest(CliTestCase):
@@ -130,6 +136,65 @@ class InstallCommandTest(CliTestCase):
         self.assertIn(f"installed: {rl_agents.LABEL}", out)
         port = contract.load_defaults().relay_port
         self.assertIn(f"http://{LOCAL}:{port}/", out)
+
+    def test_install_refuses_a_bind_off_loopback_saying_why(self) -> None:
+        argv = ("install", "--music-root", str(self.music), "--local-name", LOCAL)
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            self.main(*argv, "--bind", "192.0.2.4")
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("127.0.0.1", err.getvalue())
+        self.assertIn("writes", err.getvalue())
+        self.assertFalse(rl_config.config_path(self.home).exists())
+
+    def test_install_takes_127_0_0_1_only(self) -> None:
+        argv = ("install", "--music-root", str(self.music), "--local-name", LOCAL)
+        for address in ("::1", "127.0.0.2"):
+            with (
+                self.subTest(address=address),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as stop,
+            ):
+                self.main(*argv, "--bind", address)
+            self.assertEqual(stop.exception.code, 2)
+        self.assertFalse(rl_config.config_path(self.home).exists())
+
+    def test_serve_by_hand_still_takes_any_address(self) -> None:
+        with mock.patch.object(rl_cli, "serve", return_value=0) as served:
+            self.assertEqual(self.main("serve", "--bind", "192.0.2.4"), 0)
+        self.assertEqual(served.call_args.kwargs["bind"], "192.0.2.4")
+
+    def test_install_bind_records_it_and_lists_only_that_page(self) -> None:
+        argv = ("install", "--music-root", str(self.music), "--local-name", LOCAL)
+        self.assertEqual(self.main(*argv, "--bind", "127.0.0.1"), 0)
+        config = rl_config.load_config(self.home, self.kit.git.run)
+        assert config is not None
+        self.assertEqual(config.bind, "127.0.0.1")
+        port = contract.load_defaults().relay_port
+        out = self.kit.out.getvalue()
+        self.assertIn(f"page: http://127.0.0.1:{port}/", out)
+        self.assertNotIn(f"http://{LOCAL}:{port}/", out)
+        self.assertIn("bind: 127.0.0.1\n", out)
+
+    def test_install_says_it_binds_every_interface_and_an_empty_bind_returns_there(
+        self,
+    ) -> None:
+        argv = ("install", "--music-root", str(self.music), "--local-name", LOCAL)
+        self.assertEqual(self.main(*argv, "--bind", "127.0.0.1"), 0)
+        self.assertEqual(self.main(*argv, "--bind", ""), 0)
+        config = rl_config.load_config(self.home, self.kit.git.run)
+        assert config is not None
+        self.assertEqual(config.bind, rl_config.EVERY_INTERFACE)
+        self.assertIn("bind: every interface\n", self.kit.out.getvalue())
+
+    def test_install_names_the_app_it_built_with_the_home_redacted(self) -> None:
+        self.install()
+        shown = str(rl_app.app_path(self.home)).replace(str(self.home), "$HOME")
+        self.assertIn(f"app: {shown}\n", self.kit.out.getvalue())
+        self.assertNotIn(str(self.home), self.kit.out.getvalue())
 
     def test_a_refusal_is_one_error_line_and_exit_2_with_the_home_redacted(
         self,
@@ -160,6 +225,17 @@ class InstallCommandTest(CliTestCase):
         self.assertTrue(rl_config.config_path(self.home).is_file())
         self.assertNotIn(rl_agents.LABEL, self.kit.launchd.loaded)
 
+    def test_uninstall_says_it_removed_the_app(self) -> None:
+        self.install()
+        self.assertEqual(self.main("uninstall"), 0)
+        shown = str(rl_app.app_path(self.home)).replace(str(self.home), "$HOME")
+        self.assertIn(f"removed: {shown}\n", self.kit.out.getvalue())
+        self.assertFalse(rl_app.app_path(self.home).exists())
+
+    def test_uninstall_with_no_app_removes_nothing(self) -> None:
+        self.assertEqual(self.main("uninstall"), 0)
+        self.assertNotIn("removed:", self.kit.out.getvalue())
+
 
 class StatusCommandTest(CliTestCase):
     def test_a_status_that_cannot_judge_says_so_and_exits_2(self) -> None:
@@ -187,6 +263,41 @@ class StatusCommandTest(CliTestCase):
         self.kit.out.truncate(0)
         self.kit.out.seek(0)
         self.assertEqual(self.main("status", "--session-check"), 0)
+        self.assertEqual(self.kit.out.getvalue(), "")
+
+    def test_json_is_one_line_with_the_text_forms_exit(self) -> None:
+        self.install()
+        store_token.token_path(self.home).unlink()
+        self.kit.out.truncate(0)
+        self.kit.out.seek(0)
+        code = self.main("status", "--json")
+        lines = self.kit.out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        made = json.loads(lines[0])
+        self.assertEqual((code, made["tool"], made["exit_code"]), (1, "relay", 1))
+        self.assertNotIn("listensmith relay:", self.kit.out.getvalue())
+        self.assertEqual(self.main("status"), code)
+
+    def test_json_gathers_within_the_json_budget_and_text_unbounded(self) -> None:
+        self.install()
+        with mock.patch.object(rl_status, "gather", wraps=rl_status.gather) as gathered:
+            self.main("status", "--json")
+            self.main("status")
+        budgets = [call.kwargs.get("budget_s") for call in gathered.call_args_list]
+        self.assertEqual(budgets, [store_report.JSON_BUDGET_S, None])
+
+    def test_the_json_budget_fits_inside_the_monitors_limit(self) -> None:
+        root = Path(relay.__file__).resolve().parents[1]
+        limit = _MONITOR_LIMIT.search((root / _STATUS_COMMANDS).read_text("utf-8"))
+        assert limit is not None, f"no timeoutSeconds in {_STATUS_COMMANDS}"
+        self.assertLess(store_report.JSON_BUDGET_S, float(limit["seconds"]))
+
+    def test_json_with_the_session_check_is_refused(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            self.main("status", "--json", "--session-check")
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("not allowed with", err.getvalue())
         self.assertEqual(self.kit.out.getvalue(), "")
 
 
@@ -259,6 +370,14 @@ class ServeTest(CliTestCase):
         ((server, relay_),) = self.looped
         self.assertIs(server, SERVER)
         self.assertIsInstance(relay_, rl_relay.Relay)
+
+    def test_the_relay_holds_a_recent_table_over_the_home_s_store(self) -> None:
+        self.install()
+        self.make_token()
+        self.assertEqual(self.serve(), 0)
+        ((_, relay_),) = self.looped
+        assert relay_.recent is not None
+        self.assertEqual(relay_.recent.refresh(), {"albums": []})  # no store yet
 
     def test_a_fetcher_starts_the_relay_with_its_worker(self) -> None:
         self.install()
@@ -339,8 +458,27 @@ class ServeTest(CliTestCase):
         first, second = served.call_args_list
         self.assertEqual(first.kwargs["bind"], "127.0.0.1")
         self.assertIsNone(first.kwargs["fetch"])
-        self.assertEqual(second.kwargs["bind"], "")
+        self.assertIsNone(second.kwargs["bind"])  # the config's, read by serve
         self.assertTrue(callable(second.kwargs["fetch"]))
+
+    def serve_bound(self, bind: str | None) -> str:
+        """The address `serve` binds, given `bind`, over a config binding loopback."""
+        self.assertEqual(self.main("install", "--music-root", str(self.music),
+                                   "--local-name", LOCAL, "--bind", "127.0.0.1"), 0)  # fmt: skip
+        self.make_token()
+        self.assertEqual(
+            rl_cli.serve(self.host, bind=bind, fetch=None, build=self.build,
+                         loop=self.loop, has_ipv6=True),
+            0,
+        )  # fmt: skip
+        (kwargs,) = self.built
+        return str(kwargs["bind"])
+
+    def test_serve_with_no_bind_takes_the_config_s(self) -> None:
+        self.assertEqual(self.serve_bound(None), "127.0.0.1")
+
+    def test_a_given_bind_wins_over_the_config_s(self) -> None:
+        self.assertEqual(self.serve_bound("::1"), "::1")
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

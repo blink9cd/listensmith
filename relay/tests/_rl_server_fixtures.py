@@ -17,6 +17,7 @@ import json
 import secrets
 import threading
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -25,10 +26,12 @@ import ln_paths
 import rl_events
 import rl_feed
 import rl_net
+import rl_recent
 import rl_relay
 import rl_resources
 import rl_server
 import rl_tracks
+from ln_store_read import RecentAlbum
 from rl_types import Art
 
 ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALBUM
@@ -86,12 +89,23 @@ class ServerCase(unittest.TestCase):
         )
         self.clock = _rl_fixtures.FakeClock()
         self.hub = rl_events.Hub()
+        #: What the fake store read answers; an exception here is raised instead.
+        self.recent_albums: Sequence[RecentAlbum] | Exception = ()
+        self.recent = rl_recent.RecentTable(
+            read=self.read_recent,
+            roots=[self.root],
+            ln_paths=self.paths,
+            clock=self.clock,
+            mint=self.mint,
+            on_problem=self.problems.append,
+        )
         self.relay = rl_relay.Relay(
             feed=rl_feed.Feed(stale_after_s=75.0, idle_after_s=300.0),
             tracks=self.tracks,
             hub=self.hub,
             worker=None,
             clock=self.clock,
+            recent=self.recent,
         )
         self.token = secrets.token_hex(16)
         self.log = io.StringIO()
@@ -120,6 +134,12 @@ class ServerCase(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.addCleanup(self.hub.close)
         return server
+
+    def read_recent(self, _limit: int) -> Sequence[RecentAlbum]:
+        """The fake store read: `recent_albums`, or raise it when it is an exception."""
+        if isinstance(self.recent_albums, Exception):
+            raise self.recent_albums
+        return self.recent_albums
 
     def mint(self) -> str:
         self.counter += 1

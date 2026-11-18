@@ -1,18 +1,20 @@
 """The relay's LaunchAgent: `relay.py serve`, kept alive, installed and removed.
 
-`plist_bytes` runs `relay.py serve` under the interpreter and from the checkout `install`
-runs from; launchd starts it at load and restarts it whenever it exits. Its output goes
-to `<data_dir>/relay/logs`, beside linernotes' folder in the store's data folder, which
-`install` makes because launchd does not.
+`plist_bytes` runs `relay.py serve` from the checkout `install` runs from, under
+Listensmith Relay.app's executable (`rl_app`), a signed copy of the interpreter, with the
+installing environment's site-packages as its PYTHONPATH; launchd starts it at load and
+restarts it whenever it exits. Its output goes to `<data_dir>/relay/logs`, beside the
+app, in the store's data folder, which `install` makes because launchd does not.
 
 `install` refuses a script in a linked git worktree (often removed with its branch, which
 would leave the agent running nothing), works out the music roots (the ones given, else
 linernotes' albums folder) and the `.local` name (the one given, else the Mac's
 `LocalHostName` from `scutil`, lower-cased, with `.local`), keeps the port and idle
 window of a config already there, refuses unless the store's token reads (the store
-installs first), writes the config, and loads the agent, confirmed by
-`launchd_agent.install_agent`'s read-back. `uninstall` unloads the agent and keeps the
-config. Every git and scutil call goes through `Host.run`, bounded.
+installs first), builds and swaps in the app (`rl_app.install_app`), so a failed build
+writes no config and loads nothing, writes the config, and loads the agent, confirmed by
+`launchd_agent.install_agent`'s read-back. `uninstall` unloads the agent and removes the
+app, keeping the config. Every git and scutil call goes through `Host.run`, bounded.
 
 The linked-worktree rule is the store's `store_config.refuse_linked_worktree`, which every
 role's install runs.
@@ -29,7 +31,9 @@ from typing import Final
 
 import rl_libs  # noqa: F401 - puts the store, linernotes and the libraries on sys.path
 import ln_paths
+import rl_app
 import rl_config
+from rl_app import InstallError
 from rl_host import Host
 
 import contract
@@ -39,10 +43,9 @@ import store_config
 import store_token
 
 LABEL: Final = "local.listensmith.relay"
-#: The agent's whole PATH: launchd's own is minimal, and the relay needs nothing more.
-PATH_VALUE: Final = "/usr/bin:/bin"
-#: The relay's folder inside the store's data folder, and its log folder inside that.
-RELAY_NAME: Final = "relay"
+#: The agent's whole PATH, the one the app is confirmed under.
+PATH_VALUE: Final = rl_app.AGENT_PATH
+#: The log folder inside the relay's folder.
 LOGS_NAME: Final = "logs"
 #: The bound on one scutil call; git's is the store's `store_config.GIT_TIMEOUT_S`.
 RUN_TIMEOUT_S: Final = 5.0
@@ -55,10 +58,6 @@ _NO_ROOT: Final = (
 )
 
 
-class InstallError(Exception):
-    """The agent cannot be installed as asked from this checkout."""
-
-
 def plist_path(home: Path) -> Path:
     """Where the agent's plist lives under `home`."""
     return os_schedule_gen.launchd_plist_path(home, LABEL)
@@ -66,18 +65,23 @@ def plist_path(home: Path) -> Path:
 
 def logs_dir(home: Path) -> Path:
     """Where the agent's output goes: the relay's folder in the store's data folder."""
-    return ln_paths.store_data_dir(home) / RELAY_NAME / LOGS_NAME
+    return rl_app.relay_dir(home) / LOGS_NAME
 
 
 def plist_bytes(host: Host) -> bytes:
-    """The agent's plist: `relay.py serve`, kept alive, logging into `logs_dir`."""
+    """The agent's plist: the app running `relay.py serve`, kept alive, logging into `logs_dir`."""
     logs = logs_dir(host.home)
+    executable = rl_app.app_executable(host.home)
     return launchd_agent.build_keepalive_plist(
         label=LABEL,
-        program_arguments=[host.python, str(host.script), "serve"],
+        program_arguments=[str(executable), str(host.script), "serve"],
         working_directory=str(host.script.parent),
         log_paths=(str(logs / "relay.out.log"), str(logs / "relay.err.log")),
         path_value=PATH_VALUE,
+        environment=rl_app.agent_environment(host.interpreter),
+        # The live page and the Monitor wait on it; a Background job is throttled under
+        # load until it misses them.
+        process_type=launchd_agent.PROCESS_TYPE_STANDARD,
     )
 
 
@@ -124,17 +128,23 @@ def mac_local_name(host: Host) -> str:
     return name.lower() + LOCAL_SUFFIX
 
 
-def kept_settings(home: Path) -> tuple[int, int]:
-    """The port and idle window of the config already in `home`, else the defaults.
+def kept_settings(home: Path) -> tuple[int, int, str]:
+    """The port, idle window, and bind of the config already in `home`, else the defaults.
 
-    So a reinstall (new roots, say) keeps a hand-set port. A config that cannot be read
-    is refused rather than replaced: it says what is wrong with it.
+    So a reinstall (new roots, say) keeps a hand-set port, and keeps a relay bound to this
+    Mac bound there: `status` tells a reader to install again, which must not open the relay
+    to the network. A config that cannot be read is refused rather than replaced: it says
+    what is wrong with it.
     """
     document = rl_config.read_document(rl_config.config_path(home))
     if document is None:
-        return contract.load_defaults().relay_port, rl_config.DEFAULT_IDLE_AFTER_S
+        return (
+            contract.load_defaults().relay_port,
+            rl_config.DEFAULT_IDLE_AFTER_S,
+            rl_config.EVERY_INTERFACE,
+        )
     config = rl_config.parse_document(document)
-    return config.port, config.idle_after_s
+    return config.port, config.idle_after_s, config.bind
 
 
 def require_store_token(host: Host) -> None:
@@ -152,14 +162,26 @@ def require_store_token(host: Host) -> None:
         ) from None
 
 
-def install(host: Host, *, roots: Sequence[Path], local_name: str | None) -> None:
-    """Write the config, make the log folder, and load the agent, confirmed."""
+def install(
+    host: Host,
+    *,
+    roots: Sequence[Path],
+    local_name: str | None,
+    bind: str | None = None,
+) -> None:
+    """Build the app, write the config, make the log folder, and load the agent, confirmed.
+
+    `bind` None keeps the bind an earlier install recorded (every interface on a first
+    install); "" is every interface.
+    """
     store_config.refuse_linked_worktree(host.script, host.run, InstallError)
     chosen = music_roots(host, roots)
     name = mac_local_name(host) if local_name is None else local_name.lower()
-    port, idle_after_s = kept_settings(host.home)
-    config = rl_config.RelayConfig(port, chosen, name, idle_after_s)
+    port, idle_after_s, kept_bind = kept_settings(host.home)
+    chosen_bind = kept_bind if bind is None else bind
+    config = rl_config.RelayConfig(port, chosen, name, idle_after_s, chosen_bind)
     require_store_token(host)
+    rl_app.install_app(host)
     rl_config.write_config(host.home, config, host.run)
     store_config.make_private_folder(logs_dir(host.home).parent)
     store_config.make_private_folder(logs_dir(host.home))
@@ -171,8 +193,12 @@ def install(host: Host, *, roots: Sequence[Path], local_name: str | None) -> Non
     )
 
 
-def uninstall(host: Host) -> None:
-    """Unload the agent and remove its plist; the config stays."""
+def uninstall(host: Host) -> bool:
+    """Unload the agent, remove its plist, then the app; whether there was an app.
+
+    The config stays.
+    """
     launchd_agent.uninstall_agent(
         host.launchctl, label=LABEL, plist_path=plist_path(host.home)
     )
+    return rl_app.remove_app(host.home)

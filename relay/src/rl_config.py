@@ -1,18 +1,21 @@
 """The relay's config file, `~/.config/listensmith/relay.toml`.
 
-Four keys: `roots` (the music folders the relay reads lyrics and art from, at least one,
+Five keys: `roots` (the music folders the relay reads lyrics and art from, at least one,
 each absolute) and `local_name` (the Mac's `.local` name a page's `Host` header may carry)
-are required; `port` (the contract's relay port when unset) and `idle_after_seconds` (five
-minutes when unset) are optional. A missing file is no config: the relay is not installed.
+are required; `port` (the contract's relay port when unset), `idle_after_seconds` (five
+minutes when unset), and `bind` (`127.0.0.1`, which `serve` then listens on alone; every
+interface when unset) are optional. A missing file is no config: the relay is not installed.
 
 Every value is checked when read and before it is written: no unknown key, the right
 type, a port the contract's `check_defaults` accepts as `relay_port` beside the store's
 port (its own `store.toml`'s, else the contract default): in the contract's user range
 and not the store's, a lower-case DNS label ending `.local`, an idle window from 60 to 86400
-seconds, and the config file outside every git work tree, by the store's `check_path`
+seconds, a bind of `127.0.0.1` alone (`loopback_bind`, which `install --bind` checks
+too), and the config file outside every git work tree, by the store's `check_path`
 rule applied to the file's folder (as the store applies it).
 
-The writer emits TOML by hand, one `key = value` line per key, each string through
+The writer emits TOML by hand, one `key = value` line per key (`bind` only when set),
+each string through
 `store_config.toml_string`, atomically and owner-only in an owner-only folder.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`.
@@ -21,6 +24,7 @@ Entry point assumptions: imported only, with `src/` on `sys.path`.
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import re
 import tomllib
 from dataclasses import dataclass
@@ -28,6 +32,7 @@ from pathlib import Path
 from typing import Final
 
 import rl_libs  # noqa: F401 - puts the store, the contract and the libraries on sys.path
+import rl_serving
 
 import atomic_write
 import contract
@@ -36,12 +41,22 @@ import store_config
 
 #: The config file's name, which every refusal of its content starts with.
 CONFIG_NAME: Final = store_config.RELAY_CONFIG_NAME
-#: The idle window when the config names none: five minutes (M14).
+#: The idle window when the config names none: five minutes.
 DEFAULT_IDLE_AFTER_S: Final = 300
 #: The idle windows the config may name, in seconds: a minute to a day.
 IDLE_RANGE: Final = range(60, 86400 + 1)
 #: The keys the config may hold, in the order the writer emits them.
-CONFIG_KEYS: Final = ("port", "roots", "local_name", "idle_after_seconds")
+CONFIG_KEYS: Final = ("port", "roots", "local_name", "idle_after_seconds", "bind")
+#: The bind when the config names none: every interface, dual-stack.
+EVERY_INTERFACE: Final = rl_serving.EVERY_INTERFACE
+#: The one address the agent's relay may be bound to: the one its clients post to.
+LOOPBACK_BIND: Final = "127.0.0.1"
+#: Why the agent's bind takes `LOOPBACK_BIND` only, as `install --bind` and the config say.
+LOOPBACK_ONLY: Final = (
+    f"must be {LOOPBACK_BIND}, or empty for every interface: the scrobbler, the Monitor, "
+    f"and the other clients post to {LOOPBACK_BIND}, so any other address would stop "
+    "their writes"
+)
 #: One lower-case DNS label, then `.local` (mDNS), as a page's `Host` header carries it.
 LOCAL_NAME: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local")
 
@@ -58,6 +73,27 @@ class RelayConfig:
     roots: tuple[Path, ...]
     local_name: str
     idle_after_s: int
+    bind: str = EVERY_INTERFACE
+
+
+def bind_address(text: str) -> str:
+    """`text` when it is "" (every interface) or an IP literal; ValueError otherwise."""
+    if text:
+        ipaddress.ip_address(text)
+    return text
+
+
+def loopback_bind(text: str) -> str:
+    """`text` when it is "" (every interface) or exactly `LOOPBACK_BIND`.
+
+    Raises ValueError saying `LOOPBACK_ONLY` otherwise. Every other loopback form is
+    refused too: `::1` and a mapped or zoned spelling are not where the clients post, and
+    macOS gives no 127.0.0.0/8 address but `LOOPBACK_BIND` to bind. `serve --bind` by hand
+    takes any address (`bind_address`); the agent's, which the clients post to, takes this.
+    """
+    if text not in (EVERY_INTERFACE, LOOPBACK_BIND):
+        raise ValueError(LOOPBACK_ONLY)
+    return text
 
 
 def config_path(home: Path) -> Path:
@@ -97,6 +133,14 @@ def string_of(document: dict[str, object], key: str) -> str:
     return value
 
 
+def bind_of(document: dict[str, object]) -> str:
+    """`document["bind"]`, a string when present; every interface when absent."""
+    value = document.get("bind", EVERY_INTERFACE)
+    if not isinstance(value, str):
+        raise RelayConfigError(f"{CONFIG_NAME}: bind must be a string")
+    return value
+
+
 def roots_of(document: dict[str, object]) -> tuple[Path, ...]:
     """`document["roots"]`, which must be a non-empty list of strings."""
     value = document.get("roots")
@@ -121,6 +165,7 @@ def parse_document(document: dict[str, object]) -> RelayConfig:
         roots=roots_of(document),
         local_name=string_of(document, "local_name"),
         idle_after_s=integer_of(document, "idle_after_seconds", DEFAULT_IDLE_AFTER_S),
+        bind=bind_of(document),
     )
 
 
@@ -207,6 +252,12 @@ def check_config(
             f"{CONFIG_NAME}: idle_after_seconds {config.idle_after_s} must be from "
             f"{IDLE_RANGE.start} to {IDLE_RANGE.stop - 1}"
         )
+    try:
+        loopback_bind(config.bind)
+    except ValueError:
+        raise RelayConfigError(
+            f"{CONFIG_NAME}: bind {LOOPBACK_ONLY}; leave it unset for every interface"
+        ) from None
     # The folder, not the file: git runs `-C` on the nearest existing path, and `-C` on a
     # file fails as "cannot change to", which reads as no answer. A file is in a work
     # tree exactly when its folder is, so the rule keeps its meaning.
@@ -223,14 +274,15 @@ def load_config(home: Path, run: launchd_agent.RunCmd) -> RelayConfig | None:
 
 
 def config_text(config: RelayConfig) -> str:
-    """The config as TOML: one `key = value` line per key."""
+    """The config as TOML: one `key = value` line per key, `bind` only when set."""
     roots = ", ".join(store_config.toml_string(str(root)) for root in config.roots)
+    bind = "" if config.bind == EVERY_INTERFACE else config.bind
     return (
         f"port = {config.port}\n"
         f"roots = [{roots}]\n"
         f"local_name = {store_config.toml_string(config.local_name)}\n"
         f"idle_after_seconds = {config.idle_after_s}\n"
-    )
+    ) + (f"bind = {store_config.toml_string(bind)}\n" if bind else "")
 
 
 def write_config(home: Path, config: RelayConfig, run: launchd_agent.RunCmd) -> None:

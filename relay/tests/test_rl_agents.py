@@ -14,6 +14,7 @@ import _rl_host_fixtures
 import contract
 import ln_paths
 import rl_agents
+import rl_app
 import rl_config
 import store_token
 from _rl_host_fixtures import done
@@ -62,14 +63,25 @@ class PlistTest(AgentTestCase):
         self.assertEqual(plist["Label"], rl_agents.LABEL)
         self.assertEqual(
             plist["ProgramArguments"],
-            [_rl_host_fixtures.PYTHON, str(self.host.script), "serve"],
+            [str(rl_app.app_executable(self.home)), str(self.host.script), "serve"],
         )
         self.assertTrue(plist["KeepAlive"])
         self.assertEqual(plist["WorkingDirectory"], str(self.host.script.parent))
         logs = ln_paths.store_data_dir(self.home) / "relay" / "logs"
         self.assertEqual(plist["StandardOutPath"], str(logs / "relay.out.log"))
         self.assertEqual(plist["StandardErrorPath"], str(logs / "relay.err.log"))
-        self.assertEqual(plist["EnvironmentVariables"], {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(
+            plist["EnvironmentVariables"],
+            {
+                "PATH": "/usr/bin:/bin",
+                "PYTHONPATH": rl_app.python_path(self.kit.interpreter),
+            },
+        )
+
+    def test_the_relay_runs_at_standard_priority(self) -> None:
+        # The live page and the Monitor wait on it, so launchd must not throttle it.
+        plist = plistlib.loads(rl_agents.plist_bytes(self.host))
+        self.assertEqual(plist["ProcessType"], "Standard")
 
     def test_the_label_and_the_plist_path(self) -> None:
         self.assertEqual(rl_agents.LABEL, "local.listensmith.relay")
@@ -95,6 +107,29 @@ class InstallTest(AgentTestCase):
         self.assertTrue(rl_agents.plist_path(self.home).is_file())
         self.assertTrue(rl_agents.logs_dir(self.home).is_dir())
         self.assertEqual(self.scutil_calls, [])
+        self.assertTrue(rl_app.app_executable(self.home).is_file())
+
+    def test_install_builds_the_app_before_writing_the_config_or_the_plist(
+        self,
+    ) -> None:
+        self.kit.tools.confirm_rc = 1
+        with self.assertRaisesRegex(rl_agents.InstallError, "could not import"):
+            self.install([self.music], local_name="invented-mac.local")
+        self.assertFalse(rl_config.config_path(self.home).exists())
+        self.assertFalse(rl_agents.plist_path(self.home).exists())
+        self.assertFalse(rl_app.app_path(self.home).exists())
+        self.assertEqual(self.kit.launchd.calls, [])
+
+    def test_a_build_that_is_not_a_framework_refuses_to_install(self) -> None:
+        interpreter = dataclasses.replace(self.kit.interpreter, framework=False)
+        self.host = dataclasses.replace(self.host, interpreter=interpreter)
+        with self.assertRaisesRegex(rl_agents.InstallError, "framework build"):
+            self.install([self.music], local_name="invented-mac.local")
+        self.assertFalse(rl_agents.plist_path(self.home).exists())
+        self.assertEqual(self.kit.launchd.calls, [])
+
+    def test_install_error_is_the_apps(self) -> None:
+        self.assertIs(rl_agents.InstallError, rl_app.InstallError)
 
     def test_without_a_music_root_the_albums_folder_is_the_root(self) -> None:
         ln_paths.write_albums_dir(self.home, self.music)
@@ -165,6 +200,35 @@ class InstallTest(AgentTestCase):
         self.assertEqual(self.config().idle_after_s, 120)
         self.assertEqual(self.config().roots, (other,))
 
+    def test_a_bind_is_recorded_for_the_agent_s_serve(self) -> None:
+        rl_agents.install(
+            self.host, roots=[self.music], local_name=None, bind="127.0.0.1"
+        )
+        self.assertEqual(self.config().bind, "127.0.0.1")
+
+    def test_a_bind_off_loopback_is_refused_before_anything_is_written(self) -> None:
+        with self.assertRaises(rl_config.RelayConfigError):
+            rl_agents.install(
+                self.host, roots=[self.music], local_name=None, bind="192.0.2.4"
+            )
+        self.assertFalse(rl_config.config_path(self.home).exists())
+        self.assertEqual(self.kit.launchd.loaded, set())
+
+    def test_a_reinstall_without_a_bind_keeps_the_recorded_one(self) -> None:
+        # status says to run install again; that must not re-expose the relay.
+        rl_agents.install(
+            self.host, roots=[self.music], local_name=None, bind="127.0.0.1"
+        )
+        self.install([self.music])
+        self.assertEqual(self.config().bind, "127.0.0.1")
+
+    def test_an_empty_bind_returns_to_every_interface(self) -> None:
+        rl_agents.install(
+            self.host, roots=[self.music], local_name=None, bind="127.0.0.1"
+        )
+        rl_agents.install(self.host, roots=[self.music], local_name=None, bind="")
+        self.assertEqual(self.config().bind, rl_config.EVERY_INTERFACE)
+
     def test_a_bad_local_name_is_refused_by_the_config(self) -> None:
         with self.subTest(given="not a name"):
             with self.assertRaises(rl_config.RelayConfigError):
@@ -194,6 +258,7 @@ class StoreTokenTest(AgentTestCase):
         self.assertFalse(rl_agents.logs_dir(self.home).exists())
         self.assertFalse(rl_agents.plist_path(self.home).exists())
         self.assertEqual(self.kit.launchd.calls, [])
+        self.assertEqual(self.kit.tools.calls, [])
 
     def test_no_token_refuses_before_anything_is_written(self) -> None:
         store_token.token_path(self.home).unlink()
@@ -217,6 +282,7 @@ class LinkedWorktreeTest(AgentTestCase):
             self.install([self.music], local_name="invented-mac.local")
         self.assertFalse(rl_config.config_path(self.home).exists())
         self.assertEqual(self.kit.launchd.calls, [])
+        self.assertEqual(self.kit.tools.calls, [])
 
     def test_the_primary_checkout_may_install(self) -> None:
         # The same answer reaches the config's own check, which reads anything but
@@ -234,8 +300,13 @@ class UninstallTest(AgentTestCase):
         self.assertFalse(rl_agents.plist_path(self.home).exists())
         self.assertTrue(rl_config.config_path(self.home).is_file())
 
+    def test_uninstall_removes_the_app(self) -> None:
+        self.install([self.music], local_name="invented-mac.local")
+        self.assertTrue(rl_agents.uninstall(self.host))
+        self.assertFalse(rl_app.app_path(self.home).exists())
+
     def test_uninstall_without_an_install_is_fine(self) -> None:
-        rl_agents.uninstall(self.host)
+        self.assertFalse(rl_agents.uninstall(self.host))
         self.assertEqual(self.kit.launchd.loaded, set())
 
 

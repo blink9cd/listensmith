@@ -1,4 +1,4 @@
-"""Tests for ln_cache's key upgrades: from schemas 1 (ASCII only), 2 (selectors) and 3."""
+"""Tests for ln_cache's key upgrades: from schemas 1 (ASCII only), 2 (selectors), 3 and 4."""
 
 from __future__ import annotations
 
@@ -32,6 +32,11 @@ CASEFOLD_VERSION = 3
 #: and an iota casefold splits off before an acute.
 GREEK = "\u0396\u03c9\u0390 Lantern"
 IOTA_ACUTE = "\u1f82\u0301"
+#: The schema whose keys erased a name of modifier apostrophes alone to "".
+ERASED_VERSION = 4
+#: Invented names of U+02BC alone, which schema 4 keyed alike, as "".
+MODIFIER = "\u02bc"
+MODIFIERS = "\u02bc\u02bc"
 
 
 def schema_3_artist_key(name: str) -> str:
@@ -225,10 +230,10 @@ class SelectorUpgradeTest(UpgradeCase):
         )
         return key
 
-    def test_the_version_is_four_after_a_schema_2_cache_opens(self) -> None:
+    def test_the_version_is_five_after_a_schema_2_cache_opens(self) -> None:
         self.old(SELECTOR_VERSION).close()
         conn = self.reopen()
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "4")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
 
     def test_an_artist_with_a_selector_moves_with_its_candidates(self) -> None:
         raw = self.old(SELECTOR_VERSION)
@@ -302,10 +307,10 @@ class CasefoldUpgradeTest(UpgradeCase):
         )
         return key
 
-    def test_the_version_is_four_after_a_schema_3_cache_opens(self) -> None:
+    def test_the_version_is_five_after_a_schema_3_cache_opens(self) -> None:
         self.old(CASEFOLD_VERSION).close()
         conn = self.reopen()
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "4")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
 
     def test_an_artist_casefold_decomposed_moves_with_its_candidates(self) -> None:
         raw = self.old(CASEFOLD_VERSION)
@@ -353,7 +358,69 @@ class CasefoldUpgradeTest(UpgradeCase):
         self.put_old_artist(raw, GREEK)
         conn = self.reopen()
         self.assertIsNotNone(ln_cache.artist_row(conn, "\u03b6\u03c9\u0390 lantern"))
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "4")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
+
+
+class ErasedNameUpgradeTest(UpgradeCase):
+    """A schema-4 cache: a name the folds erased keyed "", which keys now spell out."""
+
+    def test_the_version_is_five_after_a_schema_4_cache_opens(self) -> None:
+        self.old(ERASED_VERSION).close()
+        conn = self.reopen()
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
+
+    def test_an_artist_keyed_empty_moves_to_its_own_text(self) -> None:
+        raw = self.old(ERASED_VERSION)
+        ln_cache.put_artist(raw, key="", name=MODIFIERS, state="review", now=NOW)
+        ln_cache.put_candidates(
+            raw, "", [Verdict(Candidate(_ln_fixtures.MBID_1, MODIFIERS, ""), ())]
+        )
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.artist_row(conn, ""))
+        row = ln_cache.artist_row(conn, MODIFIERS)
+        assert row is not None
+        self.assertEqual(row["name"], MODIFIERS)
+        self.assertEqual(len(ln_cache.candidate_rows(conn, MODIFIERS)), 1)
+
+    def test_an_album_cover_keyed_as_a_blank_album_moves(self) -> None:
+        raw = self.old(ERASED_VERSION)
+        old = ln_names.schema_4_album_cover_key("A", MODIFIER)
+        self.assertEqual(old, ln_names.schema_4_album_cover_key("A", MODIFIERS))
+        ln_cache.put_cover(
+            raw, key=old, state="review", now=NOW, artist="A", album=MODIFIER
+        )
+        conn = self.reopen()
+        self.assertIsNone(ln_cache.cover_row(conn, old))
+        new = ln_names.album_cover_key("A", MODIFIER)
+        self.assertNotEqual(new, ln_names.album_cover_key("A", MODIFIERS))
+        self.assertIsNotNone(ln_cache.cover_row(conn, new))
+
+    def test_a_moved_album_cover_with_a_file_is_dropped_and_its_file_left(
+        self,
+    ) -> None:
+        # Its file is named after the key it shared with every such album of the artist.
+        raw = self.old(ERASED_VERSION)
+        old = ln_names.schema_4_album_cover_key("A", MODIFIER)
+        covers = ln_paths.paths_for(self.path.parent.parent).covers
+        covers.mkdir(parents=True, exist_ok=True)
+        (covers / f"{old}.jpg").write_bytes(b"invented")
+        ln_cache.put_cover(
+            raw, key=old, state="held", now=NOW, file=f"{old}.jpg", artist="A",
+            album=MODIFIER,
+        )  # fmt: skip
+        conn = self.reopen()
+        self.assertEqual(conn.execute("SELECT count(*) FROM covers").fetchone()[0], 0)
+        self.assertTrue((covers / f"{old}.jpg").exists())
+
+    def test_an_unmoved_artist_keeps_its_photo(self) -> None:
+        raw = self.old(ERASED_VERSION)
+        ln_cache.put_artist(
+            raw, key="the lamplighters", name="The Lamplighters", state="sure",
+            now=NOW, photo_file="kept.jpg",
+        )  # fmt: skip
+        row = ln_cache.artist_row(self.reopen(), "the lamplighters")
+        assert row is not None
+        self.assertEqual(row["photo_file"], "kept.jpg")
 
 
 class FailedUpgradeTest(UpgradeCase):

@@ -1,6 +1,5 @@
 {
   "name": "listensmith-live",
-  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "The live page the listensmith relay serves: the art beside the song's lyrics, on a landscape tablet.",

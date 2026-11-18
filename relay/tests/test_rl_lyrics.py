@@ -1,4 +1,4 @@
-"""Tests for rl_lyrics: H8 and H10's lyrics order over the sidecars and the tags."""
+"""Tests for rl_lyrics: the lyrics order over the sidecars and the tags."""
 
 from __future__ import annotations
 

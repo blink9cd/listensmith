@@ -14,6 +14,9 @@ resolves the followed record's track when it is not the one already shown, then 
   lyricless tracks and pushes when the followed track is one of them, so the artist panel
   appears while the song plays.
 
+It also holds the cover wall's recent table (`rl_recent`), which the server's `/recent`
+and `/cover/<key>` answer from; it shares nothing with the view and takes no lock here.
+
 "Changed" compares the shown state, the followed record and its track info, never the
 position: a heartbeat of the followed player replaces its record and so pushes a fresh
 position (the clock rebase), while a heartbeat of another player changes nothing shown.
@@ -26,7 +29,7 @@ the feed's (`Feed.arrival_of`), its one source.
 **The fetch.** On each new play of the followed player (a new `ls_play_id`, or a new
 track) whose track has no lyrics, a music track whose artist linernotes holds nothing for
 (or holds as `failed`) is handed to the worker. A later record of the same play never
-hands it again, so a failed artist is retried on its next new play, no sooner (M15).
+hands it again, so a failed artist is retried on its next new play, no sooner.
 
 One lock serializes every entry point, because the feed is a plain state machine and the
 server's threads, the tick thread and the fetch worker's thread all call in. `submit`
@@ -53,6 +56,7 @@ import rl_tracks
 from ln_http import Fetcher
 from ln_types import ArtistSeed
 from rl_feed import Feed
+from rl_recent import RecentTable, store_reader
 from rl_fetch import FetchWorker
 from rl_events import Hub
 from rl_tracks import Resolved, Tracks
@@ -91,7 +95,7 @@ def seed_of(record: NowRecord) -> ArtistSeed:
 
 
 class Relay:
-    """The one view every page shows, kept and pushed (H6)."""
+    """The one view every page shows, kept and pushed."""
 
     def __init__(
         self,
@@ -101,9 +105,23 @@ class Relay:
         hub: Hub,
         worker: FetchWorker | None,
         clock: Callable[[], float],
+        recent: RecentTable | None = None,
     ) -> None:
-        """A relay showing nothing yet; `clock` is the relay's own wall clock."""
+        """A relay showing nothing yet; `clock` is the relay's own wall clock.
+
+        With no `recent` table, one reads the store linernotes' paths in `tracks` name,
+        confining files to the same roots and naming problems the same way.
+        """
         self._feed = feed
+        if recent is None:
+            recent = RecentTable(
+                read=store_reader(tracks.ln_paths),
+                roots=tracks.roots,
+                ln_paths=tracks.ln_paths,
+                clock=clock,
+                on_problem=tracks.on_problem,
+            )
+        self._recent = recent
         self._tracks = tracks
         self._hub = hub
         self._worker = worker
@@ -117,6 +135,11 @@ class Relay:
     def tracks(self) -> Tracks:
         """The track table, which the server's read routes look keys up in."""
         return self._tracks
+
+    @property
+    def recent(self) -> RecentTable:
+        """The cover wall's albums, which `/recent` and `/cover/<key>` answer from."""
+        return self._recent
 
     @property
     def hub(self) -> Hub:

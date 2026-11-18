@@ -12,9 +12,9 @@ finding, which may quote a listen's values, must never land.
 
 The store's modules live in the private `src/` folder beside this file: `store_db` and
 `store_ingest` (the database and how a body is indexed), `store_correct` and
-`store_count`, `store_server`, `store_serving` and `store_token` (the endpoint),
-`store_import`, `store_export`, `store_generation` and `store_layout` (the files),
-`store_config`, `store_agents`, `store_status` and `store_report` (install and health),
+`store_count`, `store_server`, `store_serving`, and `store_token` (the endpoint),
+`store_import`, `store_export`, `store_generation`, and `store_layout` (the files),
+`store_config`, `store_agents`, `store_status`, and `store_report` (install and health),
 `store_host` (the process facts every command reads), and `store_cli`, which wires the
 commands. Importing this module
 puts `src/` on `sys.path`, and `store_libs` there puts the shared libraries and the
@@ -101,7 +101,7 @@ def _subparser(
     exits: str,
     shows_findings: bool = False,
 ) -> argparse.ArgumentParser:
-    """One subcommand, its handler, the exit its refusals take and its exit codes.
+    """One subcommand, its handler, the exit its refusals take, and its exit codes.
 
     `shows_findings` marks a command a person runs and reads, whose refusal is followed
     by the contract's findings; nothing launchd runs may set it.
@@ -120,7 +120,7 @@ def _subparser(
 def _add_data_commands(
     commands: _Commands,
 ) -> None:
-    """serve, import and export."""
+    """serve, import, and export."""
     serve = _subparser(
         commands,
         "serve",
@@ -138,7 +138,7 @@ def _add_data_commands(
     imported = _subparser(
         commands,
         "import",
-        "import records, baselines or an export generation",
+        "import records, baselines, or an export generation",
         store_cli.run_import,
         store_cli.EXIT_CANNOT,
         exits="0 every item ok; 1 an item refused, an existing path that cannot be read "
@@ -170,7 +170,7 @@ def _add_data_commands(
 def _add_correct_command(
     commands: _Commands,
 ) -> None:
-    """correct: one of make (ignore or amend), undo or list."""
+    """correct: one of make (ignore or amend), undo, or list."""
     correct = _subparser(
         commands,
         "correct",
@@ -202,7 +202,7 @@ def _add_correct_command(
 def _add_admin_commands(
     commands: _Commands,
 ) -> None:
-    """status, install and uninstall."""
+    """status, install, and uninstall."""
     status = _subparser(
         commands,
         "status",
@@ -212,16 +212,23 @@ def _add_admin_commands(
         exits="0 healthy; 1 needs attention; 2 cannot judge, not installed included; "
         "--session-check always 0.",
     )
-    status.add_argument(
+    # One form is for a person and one for a program, so argparse refuses the pair.
+    forms = status.add_mutually_exclusive_group()
+    forms.add_argument(
         "--session-check",
         action="store_true",
         help="print one line per problem and nothing when healthy or not installed; "
         "always exit 0",
     )
+    forms.add_argument(
+        "--json",
+        action="store_true",
+        help="print the health as one JSON object, for a program; same exit codes",
+    )
     install = _subparser(
         commands,
         "install",
-        "write the config, make the token and load both agents",
+        "write the config, make the token, and load both agents",
         store_cli.run_install,
         store_cli.EXIT_CANNOT,
         exits="0 installed; 2 refused or could not run.",
@@ -257,7 +264,7 @@ def _add_admin_commands(
     _subparser(
         commands,
         "uninstall",
-        "unload both agents; keep data, config and token",
+        "unload both agents; keep data, config, and token",
         store_cli.run_uninstall,
         store_cli.EXIT_CANNOT,
         exits="0 uninstalled; 2 launchd did not confirm, or it could not run.",

@@ -55,7 +55,7 @@ from store_db import StoreError
 #: How long a loaded watch agent may go without a good pass before it needs attention.
 STALE_AFTER_S: Final = 10 * ln_run.WATCH_INTERVAL_S
 #: The longest text a reason quotes. Wider than the fetch layer's `REASON_MAX`, which caps
-#: only a host and path: a stored reason adds its status and the L4 hint after that.
+#: only a host and path: a stored reason adds its status and the contact hint after that.
 QUOTED_REASON_MAX: Final = 200
 #: The command a session line points the reader at.
 DETAILS: Final = f"{contract.DISPATCHER_COMMAND} linernotes status"
@@ -154,12 +154,15 @@ def check_failures(
     now: int,
     store_db: Path,
     budget: store_report.Budget,
+    home: Path,
 ) -> None:
     """Failed lookups past their retry time need attention, naming the newest reason.
 
     A due artist with no listens in the store is counted in a reason of its own, because a
     watch pass cannot retry it (`ln_run._retry_due`) and only `bulk` can. The store's
-    read waits no longer than `budget` allows.
+    read waits no longer than `budget` allows. The newest reason has the home written as
+    its token before it is cut, since a cut through the home would leave a partial path
+    that no later redaction matches.
     """
     due = conn.execute(ln_cache.DUE_FAILURES, {"now": now}).fetchall()
     found.row("failures past their retry time", str(len(due)))
@@ -169,7 +172,7 @@ def check_failures(
         newest = max(rest, key=lambda row: int(row["fetched_at"]))
         found.reasons.append(store_report.Reason(store_report.NEEDS_ATTENTION, (
             f"{_plural(len(rest), 'failed lookup')} {_past(len(rest))} retry time; "
-            f"newest: {_quoted(str(newest['reason']))}"
+            f"newest: {_quoted(store_report.redact_home(str(newest['reason']), home))}"
         )))  # fmt: skip
     if folder_only:
         count = len(folder_only)
@@ -218,7 +221,7 @@ def check_cache(
         try:
             check_counts(found, conn)
             now = int(host.now().timestamp())
-            check_failures(found, conn, now, paths.store_db, budget)
+            check_failures(found, conn, now, paths.store_db, budget, host.home)
             check_last_pass(found, conn, host.now())
         finally:
             conn.close()
@@ -274,7 +277,8 @@ def check_overrides(found: _Found, host: Host) -> None:
     try:
         overrides = ln_overrides.load(ln_paths.paths_for(host.home))
     except ln_overrides.OverrideError as error:
-        problem = f"the overrides file is refused: {_quoted(str(error))}"
+        refusal = store_report.redact_home(str(error), host.home)
+        problem = f"the overrides file is refused: {_quoted(refusal)}"
         found.row("overrides", "refused", problem)
         return
     count = len(overrides.artists) + len(overrides.covers)

@@ -1,4 +1,4 @@
-"""The music-roots check (M13): every file the relay opens for a record lies inside a root.
+"""The music-roots check: every file the relay opens for a record lies inside a root.
 
 A record's `ls_file_path` is client text. Before the relay reads lyrics or art from it,
 `resolve_inside` follows every symlink on both sides and answers the real path only when

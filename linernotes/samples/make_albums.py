@@ -3,7 +3,7 @@
 No binary is committed: the tags are written here, at run time, with mutagen, into files
 that hold ID3 frames and no audio. The three artists exercise linernotes' three artist
 paths: The Glass Orchards carry a tagged MusicBrainz artist ID (sure without a search),
-Marigold Static's search gives one candidate whose albums match (sure by L6), and Velvet
+Marigold Static's search gives one candidate whose albums match (sure by the album match), and Velvet
 Orchard's gives two that both match (review). Every name and ID is invented,
 and each ID matches what `responses/` answers for it.
 

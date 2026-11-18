@@ -16,7 +16,7 @@ artist, album, ID, URL path, summary and credit is invented.
 The three artists take linernotes' three artist paths: The Glass Orchards carry a tagged
 MusicBrainz artist ID, so they are sure without a search and get a summary and a photo;
 Marigold Static's search gives one candidate whose album matches, so they are sure by
-ruling L6, with no Wikipedia link; Velvet Orchard's gives two candidates that both match,
+the album match, with no Wikipedia link; Velvet Orchard's gives two candidates that both match,
 so they wait for review.
 
 From the repository root, with the venv's Python (3.12 or newer, set up as the root

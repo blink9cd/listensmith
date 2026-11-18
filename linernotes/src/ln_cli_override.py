@@ -1,4 +1,4 @@
-"""`override`: record the listener's answer (ruling L7) and reset what it answers.
+"""`override`: record the listener's answer and reset what it answers.
 
 An artist ruling is one of an MBID, a no-match, a summary file or a photo (with an optional
 credit); a cover ruling is an image for one cover key. The listener's files are copied into

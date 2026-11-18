@@ -64,6 +64,9 @@ def server_plist(host: Host, config: StoreConfig) -> bytes:
         working_directory=str(host.script.parent),
         log_paths=log_paths(config, "server"),
         path_value=PATH_VALUE,
+        # The scrobbler, the relay and the Monitor wait on its answers; a Background job
+        # is throttled under load until it misses them.
+        process_type=launchd_agent.PROCESS_TYPE_STANDARD,
     )
 
 

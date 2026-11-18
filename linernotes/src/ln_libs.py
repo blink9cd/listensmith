@@ -36,7 +36,7 @@ LIBRARIES = (
     "launchd_agent",
 )
 
-#: Where `cover_art` lives, relative to the repository root (ruling L2): the one place
+#: Where `cover_art` lives, relative to the repository root: the one place
 #: this location is named.
 COVER_ART: Final = PurePosixPath("cover_art")
 #: The module that marks the `cover_art` folder.

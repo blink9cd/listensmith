@@ -1,4 +1,4 @@
-"""The relay's one background artist fetch (M15): linernotes' `fetch_now`, off the relay thread.
+"""The relay's one background artist fetch: linernotes' `fetch_now`, off the relay thread.
 
 `FetchWorker` runs one daemon thread over a queue of at most `QUEUE_LIMIT` artists. Each
 is fetched with `ln_read.fetch_now` and the one fetcher the worker was built with, so

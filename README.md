@@ -4,9 +4,9 @@ A local listen log, a now-playing relay, and a synced-lyrics page, built around 
 format: ListenBrainz JSON with optional `ls_` fields. Everything runs on your own Mac. There
 is no account, and nothing is sent to the hosted ListenBrainz service.
 
-The project is a family of parts that share that format, the contract. Three of them,
-`store`, `relay`, and `linernotes`, are roles with their own commands; the contract and
-the live page are the pieces the roles share and serve:
+The project is a family of parts that share that format, the contract. Four of them,
+`store`, `relay`, `linernotes`, and `monitor`, are roles with their own commands; the
+contract and the live page are the pieces the roles share and serve:
 
 | Part | Folder | What it does | Its reference |
 | --- | --- | --- | --- |
@@ -15,6 +15,7 @@ the live page are the pieces the roles share and serve:
 | `relay` | `relay/` | Takes now-playing records, reads the playing file's lyrics and art, and pushes what to show to every live page over server-sent events | [relay/relay.md](relay/relay.md) |
 | `live` | `live/` | The page the relay serves to a tablet or a browser: the album art beside the lyrics, the current line lit | [live/live.md](live/live.md) |
 | `linernotes` | `linernotes/` | Finds and keeps an artist's summary and photo, and a streamed song's cover, from open sources | [linernotes/linernotes.md](linernotes/linernotes.md) |
+| `monitor` | `monitor/` | A menu-bar app, Listensmith Monitor: what is playing and its lyrics, each role's health, and the live page's address for a tablet | [monitor/monitor.md](monitor/monitor.md) |
 
 The store keeps two sibling pages for its deeper sections:
 [store/store-data.md](store/store-data.md) (the data model, corrections, and counting) and
@@ -23,10 +24,12 @@ The store keeps two sibling pages for its deeper sections:
 ## Where the listens come from
 
 listensmith records nothing by itself: a player-side client writes the contract's records.
-On a Mac, that client is the `scrobbler` from the apple-music-toolbox project, a separate
-signed app with its own install. It watches what Music.app plays, posts each finished
-listen to the store and each now-playing record to the relay, both on `127.0.0.1`, and
-reads the store's token file to do it. No copy of it ships here.
+The client it was built with is the `scrobbler`, a signed app from a separate project,
+apple-music-toolbox, which is not published. It watches what Music.app plays, posts each
+finished listen to the store and each now-playing record to the relay, both on
+`127.0.0.1`, and reads the store's token file to do it. No copy of it ships here, and
+nothing here needs it: the store, the relay, the live page, linernotes, and the Monitor
+all work without it, and the Monitor then shows no Scrobbler row.
 
 Any other client that writes the contract's records works the same way: a `single` or
 `import` submission to the store, a `playing_now` submission to the relay, each with the
@@ -40,10 +43,20 @@ second account*).
 
 ## Requirements
 
-- Python 3.12 or newer.
+- Python 3.12 or newer. macOS's own `python3` is 3.9, so name a newer one when you make
+  the virtual environment (*Install*, below).
 - macOS for the `install`, `uninstall`, and `status` commands, which load and read
   LaunchAgents through `launchctl`. The relay's `install` also asks `scutil` for the Mac's
   `.local` name.
+- For the relay's `install`, which builds Listensmith Relay.app, a signed copy of the
+  interpreter ([relay/relay.md](relay/relay.md)): a framework build of Python, such as
+  Homebrew's, as the virtual environment's base (*Install* says how to check); `otool`,
+  `install_name_tool`, and `codesign`, from Xcode or its Command Line Tools; and a
+  codesign identity (*The signing identity*, below).
+- For the Monitor, macOS 14 or newer and the Swift toolchain, from Xcode or its Command
+  Line Tools, which builds the app and runs its Swift tests. Its `install`, and
+  `build --sign`, also need `codesign` and the same codesign identity as the relay's
+  `install`.
 - git. The store refuses a data folder or an export destination, and the relay its config
   file, unless git says the folder is outside every git work tree, and each role's
   `install` asks git whether its own folder is a linked git worktree. A copy that is not a
@@ -58,10 +71,13 @@ second account*).
 ## Install
 
 Install into a virtual environment, because Homebrew and Debian Python refuse a system-wide
-`pip install`:
+`pip install`. Make it with a Python 3.12 or newer, named by its version. Under macOS's
+own `python3`, which is 3.9, `pip install .` fails with "No matching distribution found"
+for one of the pinned packages, a message that never names the Python version. Homebrew's
+`brew install python@3.14`, for example, gives `python3.14`:
 
 ```bash
-python3 -m venv .venv
+python3.14 -m venv .venv
 # shellcheck source=/dev/null # the activate script exists only once the line above has run
 source .venv/bin/activate
 pip install .
@@ -69,34 +85,93 @@ pip install .
 
 The commands below assume the venv is active, so `python` is the venv's interpreter.
 
+If you will install the relay, make the venv from a framework build of Python, such as
+Homebrew's. The relay's `install` copies the build's own `Python.app` launcher and
+refuses a build that has none, such as most pyenv, uv, and conda builds, although the
+samples and tests run under them. This prints a name, `Python` for Homebrew's, for a
+framework build, and an empty line for any other:
+
+```bash
+python -c 'import sysconfig; print(sysconfig.get_config_var("PYTHONFRAMEWORK"))'
+```
+
 `pip install .` installs the pinned packages the roles import, listed under
 `[project].dependencies` in `pyproject.toml`: `jsonschema` and the packages it needs, which
 check every record against the contract, and `mutagen`, which reads the tags of your audio
-files. Installing puts no code anywhere and installs no `listensmith` command: run
-`python listensmith.py ROLE` from the clone's root folder.
+files. It installs no code into the venv and no `listensmith` command: run
+`python listensmith.py ROLE` from the clone's root folder. It builds in place, leaving a
+build folder and an egg-info folder in the clone, both ignored by git.
+
+Keep the clone and its `.venv` where they are once a role is installed: each role's
+agents, the relay's app, and the Monitor's settings name this clone's scripts and the
+venv's interpreter or packages by path. After you move the clone, or delete or rebuild
+the venv, activate the venv and run each installed role's `install` again, with the
+options you first gave it.
+
+### The signing identity
+
+The relay's `install`, the Monitor's `install`, and `monitor build --sign` sign an app
+with a codesign identity named in `~/.config/swift_gate/signing.toml`. Nothing else
+reads it: the samples, the tests, `relay serve` run by hand, and `monitor build` without
+`--sign` need no identity.
+
+Any identity `codesign --sign` accepts works, and two need no paid Apple Developer
+membership: an Apple Development certificate, which Xcode makes for a free Apple
+account, and a self-made code-signing certificate, which Keychain Access's Certificate
+Assistant can create. A self-made certificate is not trusted until you say so: open it
+in Keychain Access, and under Trust set Code Signing to Always Trust, or the list below
+leaves it out (`-v` lists valid identities only). A Developer ID Application certificate
+works too. Make the folder, and list the identities in your keychain:
+
+```bash
+mkdir -p ~/.config/swift_gate
+security find-identity -v -p codesigning
+```
+
+Then write the file with one key, the identity's name as that list quotes it, or its
+40-character SHA-1 hash:
+
+```toml
+identity = "Apple Development: Example (ABCDE12345)"
+```
+
+The file must sit outside every git checkout: if your home folder or `~/.config` is
+itself one (a dotfiles repository, say), `install` refuses it. The identity is never
+printed in full. `identity = "-"`, codesign's ad hoc signature, is accepted too, but it
+ties each app to its exact bytes rather than to a certificate, so macOS may treat every
+rebuilt app as a new program and ask its firewall and privacy questions again.
+[swift_gate/swift_gate.md](swift_gate/swift_gate.md), *Signing*, has the file's full
+rules.
 
 The roles import a few small libraries, each vendored whole at the top of this repository
 with its own tests and doc: `stdio_utf8`, `help_formatter`, `atomic_write`, `run_lock`,
 `bounded_run`, `os_schedule_gen`, `launchd_agent`, `bounded_fetch`, `library_walk`, and
-`cover_art`. Of three of them the roles use only a part: of `os_schedule_gen`, its launchd
-helpers (the plist builder, the plist path, and the daily-time parser); of `bounded_fetch`,
-`fetch_url`; and of `cover_art`, its lookup in Apple's public iTunes Search
-service and the matching that judges its answers, which linernotes alone calls, to find a
-streamed song's cover and to match an artist to your albums. The relay shows the covers
-linernotes keeps and never calls `cover_art` itself. `live_pid_guard` ships only
-for `bounded_run`'s tests and samples. Each library has its reference beside it, for example
+`cover_art`. The roles use only part of three of them: of `os_schedule_gen`, its launchd
+helpers (the plist builder, the plist path, and the daily-time parser); of
+`bounded_fetch`, `fetch_url`; and of `cover_art`, its lookup in Apple's public iTunes
+Search service and the matching that judges its answers, which linernotes alone calls, to
+find a streamed song's cover and to match an artist to your albums. The relay shows the
+covers linernotes keeps and never calls `cover_art` itself. `live_pid_guard` ships only
+for `bounded_run`'s tests and samples.
+
+Two apps are built with `signed_app`: the relay's `install` builds Listensmith Relay.app,
+and the Monitor's `install` builds Listensmith Monitor.app. `signed_app` holds the steps
+both share, to bundle, sign, and install an app. It imports the signing-setting reader and
+redaction from `swift_gate`. `swift_gate` ships whole, with the libraries its modules
+import (`pyproject_config`, `venv_prune`, `nested_checkout`) and `tool_subdirs`, which
+`pyproject_config`'s test aggregator imports. Each library has its reference beside it, for example
 [bounded_run/bounded_run.md](bounded_run/bounded_run.md) and
 [launchd_agent/launchd_agent.md](launchd_agent/launchd_agent.md).
 
 ## Running the roles
 
-`listensmith.py` is a thin dispatcher for the three roles, `store`, `relay`, and
-`linernotes`: `python listensmith.py ROLE ...` hands everything after the role, untouched,
-to that role's own command line. `python listensmith.py --help` lists the roles, and
-`python listensmith.py ROLE --help` prints the role's own help, with each option's default,
-its prerequisites, and its exit codes. Each role also runs alone as `<role>/<role>.py`,
-which is how its LaunchAgents run it. The contract's checker runs directly, and the live
-page is served by the relay.
+`listensmith.py` is a thin dispatcher for the four roles, `store`, `relay`,
+`linernotes`, and `monitor`: `python listensmith.py ROLE ...` hands everything after the
+role, untouched, to that role's own command line. `python listensmith.py --help` lists
+the roles, and `python listensmith.py ROLE --help` prints the role's own help, with each
+option's default, its prerequisites, and its exit codes. Each role also runs alone as
+`<role>/<role>.py`, which is how its LaunchAgents run it. The contract's checker runs
+directly, and the live page is served by the relay.
 
 ### contract
 
@@ -131,12 +206,14 @@ python listensmith.py relay install --music-root "<your music folder>"
 python listensmith.py relay status
 ```
 
-Install the store first: the relay refuses to install until the store's token reads. Its
-agent keeps `relay.py serve` running on one port, bound to every interface: the write path
+Install the store first: the relay refuses to install until the store's token reads.
+`install` builds Listensmith Relay.app in the relay's folder inside the store's data
+folder, `~/.local/share/listensmith/relay/` by default. Its agent runs that app, which
+keeps `relay.py serve` running on one port, bound to every interface: the write path
 answers only `127.0.0.1`, and the page and its reads answer the home network. `status`
 prints the page's two addresses, `http://<name>.local:<port>/` for a tablet and
 `http://127.0.0.1:<port>/` on the Mac. With the macOS firewall on, macOS may ask once
-whether the relay's Python may accept incoming connections; the tablet reaches the page
+whether "Listensmith Relay" may accept incoming connections; the tablet reaches the page
 only if you allow it. The port is 47832 by default, the contract's `relay_port` in
 `contract/defaults.json`. `install` writes it as `port` in
 `~/.config/listensmith/relay.toml` and keeps a port already there on a reinstall, so to
@@ -164,22 +241,47 @@ each new artist's info; `--daily` adds a daily `bulk` run over the albums folder
 `--daily`, the watch agent fetches only the artists of new listens, so the artists already
 in your albums folder are not fetched until a `bulk` runs: run it once after `install`, as
 above, then `status`. Only artist names, album names, IDs, page titles, file names, and
-catalog IDs leave the Mac, sent to four services, MusicBrainz, Wikidata, Wikipedia, and
-Apple's lookup; never a listen, a path, or a play count. The installed relay also hands
-each newly played artist and album to linernotes' fetch; only a relay run by hand with
-`serve --no-fetch` sends nothing. `review` lists the unsure matches with the commands that
-answer them, and `override` records your answer.
+catalog IDs leave the Mac, sent to MusicBrainz, Wikidata, Wikipedia, and Apple's lookup;
+the artist photos are then downloaded from Wikimedia's hosts and the covers from Apple's
+artwork host. Never a listen, a path, or a play count leaves it. The installed relay also
+hands each newly played artist and album to linernotes' fetch; only a relay run by hand
+with `serve --no-fetch` sends nothing. `review` lists the unsure matches with the commands
+that answer them, and `override` records your answer.
 [linernotes/linernotes.md](linernotes/linernotes.md) covers every command and what leaves
 the Mac.
 
-Each of the three roles' `uninstall` unloads its agents and keeps its data and config.
+### monitor
+
+The Monitor shows the health of the other roles, so install them first.
+
+```bash
+python listensmith.py monitor install
+python listensmith.py monitor status
+```
+
+`install` builds Listensmith Monitor.app from the Swift package under `monitor/app/`,
+signs it with the identity above, puts it in
+`~/Library/Application Support/listensmith/monitor/`, writes its settings beside it, and
+loads a login agent that starts it at once and at every login. Run it from a clone you
+keep, with the venv active: the app runs every role's `status --json` under the
+interpreter `install` ran under. It refuses a linked git worktree. The app's menu shows
+what the relay says is playing, with its lyrics, a health row for the relay, the store,
+and linernotes, and actions to open the live page or copy its address for a tablet. No
+scrobbler ships here, and `install` never searches for one, so if you run the
+scrobbler, pass it as `install --scrobbler "<path to scrobbler.py>"` to get its
+Scrobbler row; without it, `install` says in one line that the Monitor has none. Quit
+keeps the app closed until the next login. [monitor/monitor.md](monitor/monitor.md)
+covers every command, the settings, and what the app shows.
+
+Each role's `uninstall` unloads its agents and keeps its data and config; the Monitor's
+also keeps its app.
 
 ## Samples
 
 Each role, and the contract, ships a hand check under its `samples/` folder, with every
 value in it invented. None installs anything, and each role's runs with `HOME` set to a
 fresh temporary folder, so it never touches your real config, token, or data. Run them
-from the clone's root folder; [samples/README.md](samples/README.md) lists the four and
+from the clone's root folder; [samples/README.md](samples/README.md) lists the five and
 what each one checks.
 
 ## Running the tests
@@ -222,11 +324,33 @@ something real:
 - `launchd_agent`'s live test installs a throwaway agent in the real launchd, reads it
   back, and removes it. It runs only with `LAUNCHD_AGENT_LIVE=1`, on macOS.
 
+The Monitor's app has its own tests, in Swift, run from its package on macOS:
+
+```bash
+(cd monitor/app && swift test)
+```
+
+`swift_gate` runs them with the bar the repository holds them to, 100% region coverage of
+the app's tested core, apart from its live layer and executable, which
+`MonitorLiveTests` smoke-tests against throwaway scripts and a stub server on
+`127.0.0.1`:
+
+```bash
+python swift_gate/swift_gate.py --path monitor/app
+```
+
 The live page's tests run under Node.js, from its own folder:
 
 ```bash
 (cd live && npm ci --ignore-scripts && npm test)
 ```
+
+`npm ci` reports high-severity vulnerabilities in the locked packages. They are one
+advisory, GHSA-fc5q-39xc-vjpf, a slowdown in `picomatch` when it is handed a crafted
+glob pattern, reached through stylelint's file search. Every `picomatch` release is
+affected, so no newer pin removes it. It does not reach you: the packages are the page's
+linters and test tools, which run only on your own machine on the patterns in
+`package.json`, and the page loads none of them.
 
 `npm test` runs every `live/page/test_*.mjs` under `node --test`, in jsdom, with 100%
 branch, line, and function coverage over the page's modules, apart from the two that only
@@ -239,10 +363,17 @@ run the same way:
 ```
 
 To type-check, run mypy, which the `test` extra above installs, over one top-level folder
-at a time from the repository root, for example:
+at a time from the repository root. Each folder with Python code has a `test_*.py` at
+its top, and `live/` and `samples/` hold none, so this loop runs it over every folder
+that does:
 
 ```bash
-python -m mypy store
+failed=""
+for suite in */test_*.py; do
+  folder="${suite%%/*}"
+  python -m mypy "$folder" || failed="$failed $folder"
+done
+echo "failed:${failed:- none}"
 ```
 
 The dispatcher and its suite, which sit at the root beside the folders, take their own
@@ -255,6 +386,25 @@ python -m mypy listensmith.py test_listensmith.py
 Never run it over the repository root itself: several folders ship test files of the same
 name, such as `_fixtures.py` and `test_cli.py`, so a run over the root refuses them as
 duplicate modules.
+
+The `test` extra also installs ruff, the Python linter and formatter, which reads its
+rules from `pyproject.toml`. Its format check covers the Python files and leaves the
+examples inside the Markdown references alone:
+
+```bash
+python -m ruff check .
+python -m ruff format --check .
+```
+
+The Monitor's Swift sources are linted by swift-format, which comes with Xcode, and
+SwiftLint, a separate install (`brew install swiftlint`). SwiftLint reads its rules
+from `.swiftlint.yml` at the repository root, which turns off or adjusts only the
+default rules that would reject swift-format's layout:
+
+```bash
+xcrun swift-format lint --strict --recursive monitor/app
+swiftlint lint --strict monitor/app
+```
 
 ## Personal data
 
@@ -271,4 +421,6 @@ content hash, so a re-export of the same commit changes no file here.
 
 ## License
 
-GNU Affero General Public License v3.0 or later; see `LICENSE`. This is version 0.1.0.
+GNU Affero General Public License v3.0 or later; see `LICENSE`. The version is
+`[project] version` in `pyproject.toml`, and `CHANGELOG.md` says what each version
+changed.

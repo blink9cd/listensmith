@@ -1,6 +1,6 @@
-"""Who may reach the relay: the peer-address and `Host` checks (M10, M12).
+"""Who may reach the relay: the peer-address and `Host` checks.
 
-The relay binds every interface (M11), so these checks are what keep it on the home
+The relay binds every interface, so these checks are what keep it on the home
 network. A read (the page, the stream, a track's lyrics or art) comes from a peer inside
 `HOME_NETWORKS` and names the relay by an IP literal or its configured `.local` name, with
 its port; a reader on the Mac itself may also say `localhost`. A read and a write each
@@ -13,8 +13,8 @@ counts the documentation and benchmarking ranges (RFC 5737, RFC 2544) and would 
 in. An IPv4-mapped IPv6 peer is unwrapped to its IPv4 address first, so one dual-stack
 socket cannot slip a public address past the IPv4 list; an IP-literal `Host` must lie in
 the same networks. `peer_key` is what a per-peer cap counts by: an IPv4 address unwrapped,
-an IPv6 address's /64 (one device may take a fresh address in its /64 for every
-connection), and every loopback address as one key.
+an IPv6 address in full, zone dropped (not its /64, which holds every device on a home
+network), and every loopback address as one key.
 
 `read_refusal` adds the cross-site rule: a read whose `Sec-Fetch-Site` is anything
 but `same-origin` or `none`, or whose `Origin` is not the relay's own, is refused, so

@@ -47,6 +47,8 @@ from store_host import Host
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
 EXIT_CANNOT: Final = 2
+#: The store's name in the status JSON object `status --json` prints.
+JSON_TOOL: Final = "store"
 
 Command = Callable[[Host, argparse.Namespace], int]
 
@@ -240,12 +242,20 @@ def run_correct(host: Host, args: argparse.Namespace) -> int:
 
 
 def run_status(host: Host, args: argparse.Namespace) -> int:
-    """Print the rows and reasons and exit by them; or the session lines, exiting 0."""
+    """Print the rows and reasons, as text or one JSON object, and exit by them.
+
+    With `--session-check`, print the session lines instead and exit 0.
+    """
     if args.session_check:
         for line in store_status.session_lines(host):
             say(host, line)
         return EXIT_OK
-    report = store_status.gather_status(host)
+    # The Monitor runs `--json` under a time limit; a person reading the text waits.
+    budget_s = store_report.JSON_BUDGET_S if args.json else None
+    report = store_status.gather_status(host, budget_s=budget_s)
+    if args.json:
+        say(host, json.dumps(store_report.report_json(report, tool=JSON_TOOL)))
+        return report.exit_code
     for line in store_status.format_lines(report):
         say(host, line)
     return report.exit_code

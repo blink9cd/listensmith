@@ -1,14 +1,14 @@
 # The listen store: import and export
 
 Part of the listen store's companion, [store.md](store.md), which covers the commands,
-install and status. This page holds what `store import` takes and how a daily export
-generation is written, checked and pruned. The tables a restore fills are in
+install, and status. This page holds what `store import` takes and how a daily export
+generation is written, checked, and pruned. The tables a restore fills are in
 [store-data.md](store-data.md).
 
 ## Import
 
 `store_import.import_path` takes what `python listensmith.py store import` is given: contract
-records, a file or a folder of them, play-count baselines and export generations.
+records (a file or a folder of them), play-count baselines, and export generations.
 It decides each item by its shape, never by its file name:
 
 | Given | Taken as |
@@ -20,7 +20,7 @@ It decides each item by its shape, never by its file name:
 | anything else, or a file that cannot be read, is not a regular file, or is not UTF-8 JSON | an `unknown` item, not imported and not ok |
 
 Every item is attempted, so one bad file never stops the rest, and each gets one
-`ItemResult`: its path, its kind (`listens`, `baseline`, `generation` or `unknown`),
+`ItemResult`: its path, its kind (`listens`, `baseline`, `generation`, or `unknown`),
 whether it went in, and a detail such as `1 accepted, 0 repeats, 0 conflicts` or the
 refusal. A refusal's detail names each contract finding's path and message, because it
 goes back to the person running import; nothing here logs, so a finding never reaches a
@@ -118,7 +118,7 @@ named `listensmith-export-` plus the export time in UTC as `YYYYMMDDTHHMMSS`:
   dump;
 - `baselines/<sha256>.json`: every baseline body byte for byte, named by its SHA-256;
 - `store.json`: every correction, active and undone, and each baseline's `sha256`,
-  `captured_at` and `loaded_at`;
+  `captured_at`, and `loaded_at`;
 - `manifest.json`: the format, the export time, the three counts, and every other file's
   SHA-256, written last.
 

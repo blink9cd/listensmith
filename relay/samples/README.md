@@ -52,8 +52,8 @@ rm -rf "$SCRATCH"
 | 6 | `06-player-stops.json` | The player stopped: the page goes idle at once. |
 
 The same frames can be read without a browser:
-`curl --noproxy '*' -N http://127.0.0.1:47961/events` prints one `event: now` per change,
-the current view first.
+`curl --noproxy '*' -N http://127.0.0.1:47961/events` prints one `event: build` naming
+the page's files, then one `event: now` per change, the current view first.
 
 ## What the check does not cover
 

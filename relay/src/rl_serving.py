@@ -5,8 +5,8 @@ process-wide lock, so a request thread, the tick thread, and the fetch worker ne
 interleave. `problem_logger` is the `on_problem` the `serve` command hands the track table
 and the fetch worker: each problem is logged as `problem <class>`, never with a path or a
 name.
-`BoundedServer` caps how many connections are handled at once and how many one peer
-holds, keeps `LOOPBACK_SLOTS` of them for this Mac, takes its address family from its bind
+`BoundedServer` caps how many connections are handled at once, how many one peer
+off this Mac holds and how many this Mac holds, lets as many wait to be accepted, keeps `LOOPBACK_SLOTS` of them for this Mac, takes its address family from its bind
 address, and binds without `HTTPServer`'s name lookup. The header deadline a request
 handler needs is the store's `store_deadline.DeadlineHandler`, which `rl_server` subclasses.
 `open_server` turns the every-interface bind into one dual-stack IPv6 socket that also
@@ -37,9 +37,14 @@ EVERY_INTERFACE: Final = ""
 DUAL_STACK_BIND: Final = "::"
 #: The failures that mean this host cannot bind IPv6, so IPv4 alone is bound.
 NO_IPV6_ERRNOS: Final = frozenset({errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL})
-#: The most connections one peer address holds at once, so one device cannot take
+#: The most connections one peer off this Mac holds at once, so one device cannot take
 #: every slot; read when a server is built, so a test can change it.
 MAX_PER_PEER: Final = 8
+#: The most connections this Mac's every loopback address holds at once, together. Its
+#: page loads its modules in parallel beside two held streams (its own and the
+#: Monitor's), past `MAX_PER_PEER`; yet a hostile page in a browser here reaches the relay
+#: from loopback too, so the network keeps the rest of the slots.
+LOOPBACK_MAX: Final = 32
 #: How many of a server's connections only a loopback peer may take, so a flood from the
 #: home network cannot block the scrobbler's write; read when a server is built.
 LOOPBACK_SLOTS: Final = 4
@@ -64,9 +69,9 @@ class BoundedServer(ThreadingHTTPServer):
 
     Each held `/events` stream keeps a thread, so without a bound a flood of connections
     from the home network could exhaust the process. Past the bound, or past
-    `MAX_PER_PEER` from one peer, a connection is closed unanswered, and each slot is
-    given back when its thread ends. A peer off loopback may take all but
-    `LOOPBACK_SLOTS` of the slots. The per-peer count keys on `rl_net.peer_key`, so a
+    `MAX_PER_PEER` from one peer off loopback, or past `LOOPBACK_MAX` from loopback, a
+    connection is closed unanswered, and each slot is given back when its thread ends. A
+    peer off loopback may take all but `LOOPBACK_SLOTS` of the slots. The per-peer count keys on `rl_net.peer_key`, so a
     mapped IPv4 peer and the same plain one count as one, as do one IPv6 address under
     any zone and every loopback address.
     """
@@ -85,10 +90,14 @@ class BoundedServer(ThreadingHTTPServer):
         if LOOPBACK_SLOTS >= max_connections:
             raise ValueError("the loopback reserve must leave the network a slot")
         self.max_connections = max_connections
+        #: The listen backlog, read by `server_activate`: socketserver's 5 reset a page's
+        #: parallel reads before they were accepted, whatever the caps allowed.
+        self.request_queue_size = max_connections
         self.network_slots = max_connections - LOOPBACK_SLOTS
         #: The connections handled now, every peer's together.
         self.active = 0
         self.max_per_peer = MAX_PER_PEER
+        self.loopback_max = LOOPBACK_MAX
         #: Each peer key's open connections; a key at zero is removed.
         self.peers: dict[str, int] = {}
         self._peers_lock = threading.Lock()
@@ -112,14 +121,15 @@ class BoundedServer(ThreadingHTTPServer):
         """Count one more connection from `address`; False, counting nothing, when full.
 
         Full is the server's slots (all but `LOOPBACK_SLOTS` of them off loopback) or the
-        peer's own `max_per_peer`.
+        peer's own bound: `loopback_max` for loopback, `max_per_peer` for any other.
         """
         loopback = rl_net.peer_is_loopback(address)
         peer = rl_net.peer_key(address)
         limit = self.max_connections if loopback else self.network_slots
+        own = self.loopback_max if loopback else self.max_per_peer
         with self._peers_lock:
             held = self.peers.get(peer, 0)
-            if self.active >= limit or held >= self.max_per_peer:
+            if self.active >= limit or held >= own:
                 return False
             self.active += 1
             self.peers[peer] = held + 1

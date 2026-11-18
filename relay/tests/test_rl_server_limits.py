@@ -164,21 +164,32 @@ class KeepAliveTest(LimitCase):
 class PerPeerBoundTest(LimitCase):
     """One peer address holds at most `MAX_PER_PEER` connections at once."""
 
-    def test_the_default_bound(self) -> None:
-        self.assertEqual(rl_serving.MAX_PER_PEER, 8)
+    def test_this_mac_s_page_loads_beside_held_streams(self) -> None:
+        # Regression: two held streams (the page's and the Monitor's) and the page's
+        # parallel reads all come from loopback; past the per-peer cap they were reset.
+        self.server = self.start()
+        for _ in range(2):
+            self.assertEqual(self.open_stream().status, 200)
+        request = (
+            f"GET / HTTP/1.1\r\nHost: {fx.LOCAL}:{self.port}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        burst = [
+            socket.create_connection((fx.LOOPBACK, self.port), timeout=fx.TIMEOUT_S)
+            for _ in range(rl_serving.MAX_PER_PEER)
+        ]
+        for sock in burst:
+            self.addCleanup(sock.close)
+        codes = [self.status_code(sock, request) for sock in burst]
+        self.assertEqual(codes, [b"200"] * len(burst))
 
-    def test_past_the_bound_a_peer_s_connection_is_closed_unanswered(self) -> None:
-        with (
-            mock.patch.object(rl_serving, "MAX_PER_PEER", 1),
-            mock.patch.object(rl_events, "KEEPALIVE_S", 0.02),
-        ):
-            self.server = self.start()
-            stream = self.open_stream()
-            self.assertEqual(stream.status, 200)
-            with self.assertRaises((http.client.RemoteDisconnected, ConnectionError)):
-                self.read("/")
-            stream.close()
-            self.assertTrue(self.answers_again())
+    def status_code(self, sock: socket.socket, request: bytes) -> bytes:
+        """The status code `request` gets on `sock`; empty when the server reset it."""
+        try:
+            answer = read_to_end(sock) if send_or_closed(sock, request) else b""
+        except ConnectionResetError:
+            return b""
+        return self.status_line(answer)[9:12]
 
     def bounded(self) -> rl_server.RelayServer:
         with (
@@ -330,8 +341,9 @@ class HeaderDeadlineTest(LimitCase):
         with mock.patch.object(store_deadline, "HEADER_DEADLINE_S", SHORT_DEADLINE_S):
             stream = self.open_stream()
             self.assertEqual(stream.status, 200)
-            self.assertEqual(stream.readline(), b"event: now\n")
-            stream.readline(), stream.readline()  # the rest of the first frame
+            self.assertEqual(stream.readline(), b"event: build\n")
+            for _ in range(5):
+                stream.readline()  # the build frame's rest, then the first view's frame
             # Past the deadline the stream is neither closed nor sent anything.
             quiet = select.select([stream.fp], [], [], SHORT_DEADLINE_S * 2)[0]
             self.assertEqual(quiet, [])
@@ -463,8 +475,8 @@ class SlowPageTest(LimitCase):
         stalled = self.open_stream()
         self.assertEqual(stalled.status, 200)  # its frames are never read
         live = self.open_stream()
-        for _ in range(3):
-            live.readline()  # the first view's two lines and its blank one
+        for _ in range(6):
+            live.readline()  # the build frame, then the first view, each three lines
         self.assertEqual(self.submit(self.body(self.track())).status, 200)
         self.assertEqual(live.readline(), b"event: now\n")
         self.assertIn(b'"state":"playing"', live.readline())

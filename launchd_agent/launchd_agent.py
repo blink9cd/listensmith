@@ -32,6 +32,7 @@ from __future__ import annotations
 import enum
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import time
@@ -88,6 +89,10 @@ POLL_S: Final = 0.5
 LAUNCHCTL_TIMEOUT_S: Final = 10.0
 #: The pause launchd keeps between two starts of a kept-alive agent that keeps exiting.
 _THROTTLE_S: Final = 10
+#: The variable `path_value` sets, which no extra environment may set again.
+_PATH_VARIABLE: Final = "PATH"
+#: No extra environment: read-only, so the shared default can never be changed.
+_NO_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType({})
 #: An agent's restart policy, the plist's ``KeepAlive`` value: ``True`` restarts it after
 #: every exit, and a dictionary of launchd's conditions restarts it only when they hold.
 KeepAlivePolicy = Union[bool, Mapping[str, bool]]
@@ -100,6 +105,28 @@ RESTART_AFTER_FAILURE: Final[Mapping[str, bool]] = MappingProxyType(
 )
 #: The plist mode: readable by launchd and the owner's tools, writable by the owner only.
 _PLIST_MODE: Final = 0o644
+#: ``ProcessType`` for a job that does work nobody waits on: launchd may throttle its CPU
+#: and I/O. The default, so every caller before the option keeps its plist.
+PROCESS_TYPE_BACKGROUND: Final = "Background"
+#: ``ProcessType`` for a server other programs wait on: ordinary priority, unthrottled, the
+#: same as no ``ProcessType`` at all.
+PROCESS_TYPE_STANDARD: Final = "Standard"
+#: ``ProcessType`` for an app a person clicks: the resource limits an app gets, unthrottled.
+PROCESS_TYPE_INTERACTIVE: Final = "Interactive"
+#: Every ``ProcessType`` launchd.plist(5) documents; anything else is refused.
+PROCESS_TYPES: Final = frozenset(
+    {
+        PROCESS_TYPE_BACKGROUND,
+        PROCESS_TYPE_STANDARD,
+        "Adaptive",
+        PROCESS_TYPE_INTERACTIVE,
+    }
+)
+#: A top-level field of a loaded agent's ``launchctl print``: one tab deep, ``key = value``.
+#: A nested block's fields are deeper, and are never the agent's own.
+_PRINT_FIELD: Final = re.compile(r"^\t(?P<key>[^\t=][^=]*?) = (?P<value>.*)$")
+#: A number at the start of a field's value, before any words (``78: EX_CONFIG``).
+_LEADING_NUMBER: Final = re.compile(r"^-?\d+")
 
 #: Runs one argv under a timeout in seconds and returns the completed process.
 RunCmd = Callable[[Sequence[str], float], "subprocess.CompletedProcess[str]"]
@@ -138,6 +165,54 @@ class ServicePrint:
     stdout: str
     #: Why the state is unknown, and ``""`` for a settled state.
     why: str
+
+
+@dataclass(frozen=True)
+class PrintFields:
+    """What a loaded agent's print says of its process; None for a field it lacks.
+
+    ``launchctl print``'s text is not a documented format, so a caller treats a None as
+    no signal, never as a fault.
+    """
+
+    #: The ``state`` field: ``running``, ``not running``, and the like.
+    state: str | None
+    #: The ``last exit code`` field as a number; None before the first exit.
+    last_exit_code: int | None
+    #: The ``last terminating signal`` field's text, when a signal ended the process.
+    last_signal: str | None
+    #: The ``pid`` field: the running process's id.
+    pid: int | None
+    #: The ``runs`` field: how many times launchd has started the job.
+    runs: int | None
+
+
+def _leading_number(value: str | None) -> int | None:
+    """The number *value* starts with, words after it dropped; None when it has none."""
+    match = _LEADING_NUMBER.match(value or "")
+    return int(match.group()) if match is not None else None
+
+
+def print_fields(stdout: str) -> PrintFields:
+    """The state, last exit code, last signal, pid, and runs in a loaded agent's print.
+
+    The repository's one reader of *stdout*'s fields. Only top-level fields count, one tab
+    deep, and the first of a repeated key wins. A number field reads the number its value
+    starts with, so ``78: EX_CONFIG`` is 78, and one that starts with none
+    (``(never exited)``, ``many``) is None.
+    """
+    fields: dict[str, str] = {}
+    for line in stdout.splitlines():
+        match = _PRINT_FIELD.match(line)
+        if match is not None:
+            fields.setdefault(match.group("key"), match.group("value").strip())
+    return PrintFields(
+        state=fields.get("state"),
+        last_exit_code=_leading_number(fields.get("last exit code")),
+        last_signal=fields.get("last terminating signal"),
+        pid=_leading_number(fields.get("pid")),
+        runs=_leading_number(fields.get("runs")),
+    )
 
 
 def service_target(uid: int, label: str) -> str:
@@ -329,16 +404,28 @@ def build_keepalive_plist(
     log_paths: tuple[str, str],
     path_value: str,
     keep_alive: KeepAlivePolicy = KEEP_ALIVE_ALWAYS,
+    process_type: str = PROCESS_TYPE_BACKGROUND,
+    environment: Mapping[str, str] = _NO_ENVIRONMENT,
 ) -> bytes:
     """The plist of an agent launchd starts at load and restarts as *keep_alive* says.
 
     *log_paths* is stdout's file then stderr's; launchd opens them at spawn and does not create
     their folder. *path_value* is the agent's whole PATH, since launchd's own is minimal.
     *keep_alive* is the restart policy: after every exit by default, or a dictionary of
-    launchd's conditions such as `RESTART_AFTER_FAILURE`. Raises ValueError for a label
-    os_schedule_gen would refuse as a plist file name.
+    launchd's conditions such as `RESTART_AFTER_FAILURE`. *process_type* is the plist's
+    ``ProcessType``, `PROCESS_TYPE_BACKGROUND` by default; `PROCESS_TYPE_STANDARD` suits a
+    server other programs wait on, and `PROCESS_TYPE_INTERACTIVE` an app a person clicks.
+    *environment* holds further variables, written beside PATH. Raises ValueError for a
+    label os_schedule_gen would refuse as a plist file name, for a *process_type* outside
+    `PROCESS_TYPES`, and for an *environment* naming PATH, which *path_value* alone sets.
     """
     os_schedule_gen.launchd_plist_path(Path(), label)
+    if process_type not in PROCESS_TYPES:
+        raise ValueError(
+            f"ProcessType {process_type!r} is not one of {sorted(PROCESS_TYPES)}"
+        )
+    if _PATH_VARIABLE in environment:
+        raise ValueError("the agent's PATH is path_value's; environment may not set it")
     stdout_path, stderr_path = log_paths
     return plistlib.dumps(
         {
@@ -351,10 +438,10 @@ def build_keepalive_plist(
                 keep_alive if isinstance(keep_alive, bool) else dict(keep_alive)
             ),
             "ThrottleInterval": _THROTTLE_S,
-            "ProcessType": "Background",
+            "ProcessType": process_type,
             "StandardOutPath": stdout_path,
             "StandardErrorPath": stderr_path,
-            "EnvironmentVariables": {"PATH": path_value},
+            "EnvironmentVariables": {_PATH_VARIABLE: path_value, **environment},
         }
     )
 

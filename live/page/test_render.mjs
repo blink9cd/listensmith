@@ -5,6 +5,8 @@ import test from "node:test";
 
 import {
   artistInfo,
+  fakeHost,
+  loadRecent,
   loadViews,
   makeRoot,
   text,
@@ -13,8 +15,11 @@ import {
 } from "./live_test_helpers.mjs";
 import { draw } from "./render.js";
 import { fallbackStep } from "./steps.js";
+import { SWAP_INTERVAL_MS, WALL_SHOWN_MAX } from "./wall.js";
+import { COVER_RETRY_MS } from "./wall_pane.js";
 
 const views = loadViews();
+const recent = loadRecent();
 
 /** Draw fixture `name` on a fresh root; return the root. */
 function drawView(name, extra) {
@@ -40,7 +45,10 @@ test("timed: art left, lyrics right, and the current line and word marked", () =
   ]);
   const img = root.querySelector(".art-pane img.art");
   assert.equal(img.getAttribute("src"), `/art/${view.key}`);
-  const lines = root.querySelectorAll(".lyrics-pane .lyrics-timed .line");
+  // The sung lines, after the intro mark the late first line brings.
+  const lines = root.querySelectorAll(
+    ".lyrics-pane .lyrics-timed .line:not(.intro-mark)",
+  );
   assert.equal(lines.length, 4);
   assert.equal(
     text(root.querySelector(".line.is-current")),
@@ -71,12 +79,14 @@ test("timed: a wordless line is marked whole, with no word emphasized", () => {
   assert.equal(root.querySelector(".is-current-word"), null);
 });
 
-test("timed: before the first line nothing is marked", () => {
+test("timed: before the first line only the intro mark is marked", () => {
   const root = drawView("playing-timed", {
     lyrics: timedLyrics(),
     positionSeconds: 1,
   });
-  assert.equal(root.querySelector(".is-current"), null);
+  assert.ok(root.querySelector(".is-current").classList.contains("intro-mark"));
+  assert.equal(root.querySelectorAll(".is-current").length, 1);
+  assert.equal(root.querySelector(".is-current-word"), null);
 });
 
 test("timed: a redraw moves the mark without rebuilding the page", () => {
@@ -296,9 +306,102 @@ test("artist: a credit with no photo draws no credit line", () => {
   assert.ok(panel.querySelector("a.artist-more"));
 });
 
-test("idle: a plain dark screen with nothing drawn", () => {
+test("idle before the wall's answer arrives: nothing drawn", () => {
   const root = drawView("idle");
   assert.deepEqual(classes(root), ["layout-split", "state-idle", "step-idle"]);
+  assert.equal(root.children.length, 0);
+});
+
+/** The wall's draw data for fixture answer `name`. */
+function wallData(name, extra) {
+  return {
+    recent: recent[name],
+    grid: { cols: 2, rows: 2, size: 404 },
+    nowMs: 0,
+    sinceMs: 0,
+    ...extra,
+  };
+}
+
+/** Draw the idle view on `root` with the wall's data. */
+function drawIdle(root, wall) {
+  draw(root, "idle", "idle", { view: views.idle, positionSeconds: 0, wall });
+}
+
+test("idle draws the cover wall, and only the wall", () => {
+  const root = drawView("idle", { wall: wallData("few") });
+  assert.deepEqual(classes(root), ["layout-split", "state-idle", "step-idle"]);
+  assert.equal(root.children.length, 1);
+  assert.equal(root.querySelectorAll(".wall .wall-tile").length, 3);
+  assert.equal(root.querySelectorAll("img.wall-cover").length, 3);
+});
+
+test("going idle from a track replaces the panes with the wall", () => {
+  const { root } = makeRoot();
+  draw(root, "art", "playing", { view: views["art-only"], positionSeconds: 0 });
+  drawIdle(root, wallData("few"));
+  assert.equal(root.querySelector(".art-pane"), null);
+  assert.equal(root.children.length, 1);
+  assert.ok(root.querySelector(".wall"));
+});
+
+test("leaving idle removes the wall", () => {
+  const { root } = makeRoot();
+  drawIdle(root, wallData("many"));
+  draw(root, "timed", "playing", {
+    view: views["playing-timed"],
+    positionSeconds: 0,
+    lyrics: timedLyrics(),
+  });
+  assert.equal(root.querySelector(".wall"), null);
+  assert.ok(root.querySelector(".art-pane"));
+  assert.ok(root.querySelector(".lyrics-pane"));
+});
+
+test("an idle redraw keeps the wall; a new answer or grid rebuilds it", () => {
+  const { root } = makeRoot();
+  drawIdle(root, wallData("many"));
+  const wall = root.querySelector(".wall");
+  drawIdle(root, wallData("many", { sinceMs: 60000 }));
+  assert.equal(root.querySelector(".wall"), wall);
+  drawIdle(root, wallData("few"));
+  const rebuilt = root.querySelector(".wall");
+  assert.notEqual(rebuilt, wall);
+  // A turned screen keeps the shape but grows or shrinks the tiles.
+  drawIdle(root, wallData("few", { grid: { cols: 2, rows: 2, size: 390 } }));
+  const resized = root.querySelector(".wall");
+  assert.notEqual(resized, rebuilt);
+  drawIdle(root, wallData("few", { grid: { cols: 1, rows: 3, size: 390 } }));
+  assert.notEqual(root.querySelector(".wall"), resized);
+  assert.equal(root.querySelectorAll(".wall").length, 1);
+});
+
+test("past twelve albums an idle redraw swaps one tile", () => {
+  const { root } = makeRoot();
+  const keys = recent.many.albums.map((album) => album.key);
+  drawIdle(root, wallData("many"));
+  drawIdle(root, wallData("many", { sinceMs: SWAP_INTERVAL_MS }));
+  const first = root.querySelector("img.wall-cover");
+  assert.equal(first.getAttribute("src"), `/cover/${keys[WALL_SHOWN_MAX]}`);
+});
+
+test("the page's timer reaches the wall: a failed cover is asked for again", () => {
+  const { dom, root } = makeRoot();
+  const host = fakeHost();
+  const data = { view: views.idle, positionSeconds: 0, host };
+  draw(root, "idle", "idle", { ...data, wall: wallData("few") });
+  const tile = root.querySelector(".wall-tile");
+  const src = tile.querySelector("img").getAttribute("src");
+  tile.querySelector("img").dispatchEvent(new dom.window.Event("error"));
+  assert.equal(tile.querySelector("img"), null);
+  host.advance(COVER_RETRY_MS);
+  assert.equal(tile.querySelector("img").getAttribute("src"), src);
+});
+
+test("an idle draw with no answer held takes the wall down", () => {
+  const { root } = makeRoot();
+  drawIdle(root, wallData("few"));
+  drawIdle(root, { ...wallData("few"), recent: undefined });
   assert.equal(root.children.length, 0);
 });
 

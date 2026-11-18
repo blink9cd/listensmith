@@ -12,6 +12,7 @@ Entry point assumptions: imported by `linernotes.py`, with `src/` on `sys.path`.
 from __future__ import annotations
 
 import argparse
+import json
 import shlex
 import sqlite3
 from collections.abc import Callable
@@ -20,7 +21,7 @@ from typing import Final
 import ln_agents
 import ln_cache
 import ln_host
-import ln_libs  # noqa: F401 - puts stdio_utf8 on sys.path
+import ln_libs  # noqa: F401 - puts stdio_utf8 and the store on sys.path
 import ln_musicbrainz
 import ln_overrides
 import ln_paths
@@ -33,11 +34,14 @@ from ln_names import artist_key
 from ln_types import ArtistSeed, Context, Overrides, Paths
 
 import stdio_utf8
+import store_report
 
 #: Exit codes shared by every command.
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
 EXIT_CANNOT: Final = 2
+#: linernotes' name in the status JSON object `status --json` prints.
+JSON_TOOL: Final = "linernotes"
 
 NO_ALBUMS: Final = (
     "no albums folder: give --albums DIR, or set one with `install --albums DIR`"
@@ -153,9 +157,10 @@ def answer_name(name: str) -> str:
     spells as its escape (a right-to-left mark in a Hebrew or Arabic name, a
     hostile ESC) would paste as that escape's text, which keys as other words, so the
     command carries the artist's key instead. The key keys to itself, so the ruling lands
-    on the same row, and for a name with any letter or digit it holds only letters,
-    digits, marks and spaces. A name of punctuation alone keys by its own text, so its
-    key can still hold such a character; that command stays spelled, as before.
+    on the same row, and for a name with a letter or digit the folds keep it holds only
+    letters, digits, marks and spaces. A name of punctuation alone, or one the spelling
+    folds erase (a modifier apostrophe and punctuation), keys by its own text, so its key
+    can still hold such a character; that command stays spelled, as before.
     """
     shown = stdio_utf8.printable(stdio_utf8.spell_unsafe(name))
     return name if shown == name else artist_key(name)
@@ -256,12 +261,20 @@ def run_show(host: Host, args: argparse.Namespace) -> int:
 
 
 def run_status(host: Host, args: argparse.Namespace) -> int:
-    """Print the rows and reasons and exit by them; or the session lines, exiting 0."""
+    """Print the rows and reasons, as text or one JSON object, and exit by them.
+
+    With `--session-check`, print the session lines instead and exit 0.
+    """
     if args.session_check:
         for line in ln_status.session_lines(host):
             say(host, line)
         return EXIT_OK
-    report = ln_status.gather(host)
+    # The Monitor runs `--json` under a time limit; a person reading the text waits.
+    budget_s = store_report.JSON_BUDGET_S if args.json else None
+    report = ln_status.gather(host, budget_s=budget_s)
+    if args.json:
+        say(host, json.dumps(store_report.report_json(report, tool=JSON_TOOL)))
+        return report.exit_code
     for line in ln_status.format_lines(report):
         say(host, line)
     return report.exit_code

@@ -2,9 +2,9 @@
 
 The contract is the set of files that say what a listen record looks like and which
 defaults every listensmith tool shares. It is read by listensmith's own tools, which import
-`contract.py`, and by the scrobbler, which keeps a checked copy of the schemas, defaults and
-samples. `contract_files()` lists exactly what that copy must hold, so the scrobbler's copy
-test compares against it rather than a second list.
+`contract.py`. A client written in another language can keep a checked copy of the
+schemas, defaults, and samples instead; `contract_files()` lists exactly what that copy
+must hold, so a test of the copy compares against it rather than a second list.
 
 A record is a ListenBrainz submission: `listen_type` plus a `payload` of listens. `single`
 and `import` are governed by `schemas/listen.schema.json`, and `playing_now` by
@@ -37,8 +37,7 @@ misspelling.
 
 ## The Music.app fields
 
-The keys tagged F1 to F4 are 22 optional keys, all read by the scrobbler's Music.app
-adapter. They are listed here because their names and bounds were settled as one set.
+The keys tagged F1 to F4 are 22 optional keys for what Music.app knows of a track. They are listed here because their names and bounds were settled as one set.
 `common.schema.json` stays the authority: `tests/test_music_fields.py` reads this table and
 fails unless its keys are exactly the schema's F-tagged keys, each row's type word matches
 the schema's type, and each integer row's bounds equal the schema's minimum and maximum.
@@ -81,36 +80,36 @@ well, since it shares the same track definition.
 
 ## Why more than the ListenBrainz minimum
 
-ListenBrainz needs an artist, a title and `listened_at`. This contract also requires:
+ListenBrainz needs an artist, a title, and `listened_at`. This contract also requires:
 
 - the client and its version, so a missing field reads as "not captured";
-- seconds heard, because the hub, not the adapter, decides what counts as a play;
-- on `playing_now`, the player state, position and measurement time that a display needs to
+- seconds heard, because the store, not the client, decides what counts as a play;
+- on `playing_now`, the player state, position, and measurement time that a display needs to
   compute the live position.
 
 ## Recognizing a repeat
 
-A repeat is keyed on `submission_client`, `ls_play_id` and `ls_piece`.
+A repeat is keyed on `submission_client`, `ls_play_id`, and `ls_piece`.
 A listen without `ls_play_id` has no such key, so a source that cannot supply one needs its
 own rule when it is added; this contract does not invent one. An absent `ls_piece` reads as
-1, and `ls_play_id` is lowercase only, so the scrobbler lowercases Swift's `uuidString`.
+1, and `ls_play_id` is lowercase only, so a client that makes it from Swift's
+`uuidString` lowercases it.
 
 ## Baseline
 
 A baseline is a player's lifetime play counts at one moment, governed by
 `schemas/baseline.schema.json` and checked by `validate_baseline()`. The format lives in the
-contract so the tool that writes it, outside listensmith, writes against the
-same schema `python listensmith.py store import` loads with, and the scrobbler's copy
-carries it. The store keeps it apart from listens and never turns a count into listens,
+contract so a tool outside listensmith that writes it writes against the same schema
+`python listensmith.py store import` loads with. The store keeps it apart from listens and never turns a count into listens,
 because a count says how often, never when.
 
 The document carries `baseline_type` (always `play_counts`), `captured_at`, the writing
 client and its version, and a non-empty list of `tracks`. Each track has its names and a
 `play_count`, plus whatever the player knows of `release_name`, `duration_ms`,
-`last_played_at` and the identity keys: `ls_file_path`, `ls_persistent_id`,
-`ls_catalog_id`, `recording_mbid` and the audio-tag keys. Every identifier is optional, but
+`last_played_at`, and the identity keys: `ls_file_path`, `ls_persistent_id`,
+`ls_catalog_id`, `recording_mbid`, and the audio-tag keys. Every identifier is optional, but
 a track needs at least one of the first four besides its names, so a later match has
-something to key on. A track cannot carry a listen's `ls_play_id`, `ls_source` or
+something to key on. A track cannot carry a listen's `ls_play_id`, `ls_source`, or
 `ls_media_type`: the schema lists its keys one by one rather than borrowing a listen's.
 
 ## Findings
@@ -128,19 +127,18 @@ finding sits at or below its path, so each fault reads once.
 heartbeat while playing and the silence after which the feed is stale. The values live
 only in that file; `load_defaults()` reads it and refuses a malformed copy. Only the ports
 are overridden, each by a config file outside every checkout: the store's `port` replaces
-`store_port`, the relay's `port` replaces `relay_port`, and the scrobbler's config may set
-both. No tool's config overrides the two timings; the relay reads `stale_after_seconds`
+`store_port`, and the relay's `port` replaces `relay_port`. No tool's config overrides the two timings; the relay reads `stale_after_seconds`
 from this file. A listensmith role that overrides a port checks the result with
 `check_defaults(defaults, source=...)`, so every error starts with the file the bad value
 came from and names that value.
 
 The same file holds `max_listen_size`, the per-listen limit in bytes (ListenBrainz's
 `MAX_LISTEN_SIZE`), which is not a setting: no tool's config overrides it.
-`load_listen_limit()` reads it, refusing a missing, non-integer or non-positive value.
+`load_listen_limit()` reads it, refusing a missing, non-integer, or non-positive value.
 `listen_limit()` reads the shipped file's value on first use and keeps it, and the module
 answers `MAX_LISTEN_SIZE` from it, which the store's and the relay's body caps are built
-from. It lives in `defaults.json` rather than in `contract.py` so the scrobbler's checked
-copy carries it too, and its queue cap is pinned to it there. Because it is read on first
+from. It lives in `defaults.json` rather than in `contract.py` so a client's checked copy
+of the contract files carries it too. Because it is read on first
 use, not at import, a malformed `defaults.json` fails only what needs the limit: the
 checker exits `2` naming the file when a record holds a listen to measure, and the store
 and the relay, which build their body caps from it as their modules load, fail there.

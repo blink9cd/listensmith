@@ -1,4 +1,4 @@
-"""Tests for rl_art: P4's art order, the folder cover and the held linernotes cover."""
+"""Tests for rl_art: the art order, the folder cover and the held linernotes cover."""
 
 from __future__ import annotations
 

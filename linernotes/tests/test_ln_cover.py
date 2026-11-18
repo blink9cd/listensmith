@@ -207,18 +207,20 @@ class FetchCoverTest(CoverCase):
         self.assertEqual(fake.calls, [])
         self.assertEqual((outcome.state, outcome.detail), ("held", "mine.png"))
 
-    def test_cover_image_tries_the_live_key_then_schemas_3_2_and_1(self) -> None:
-        # A selector (schema 2 kept it) and a letter casefold decomposes (schema 3 left
-        # it apart) give four different keys for one album.
-        artist, album = "I \u2764\ufe0f NY", "Harbor \u0390 Lights (Teal)"
+    def test_cover_image_tries_the_live_key_then_schemas_4_3_2_and_1(self) -> None:
+        # A selector (schema 2 kept it), a letter casefold decomposes (schema 3 left it
+        # apart) and an album of a modifier apostrophe alone (schema 4 erased it) give
+        # five different keys for one album.
+        artist, album = "I \u2764\ufe0f NY \u0390", "\u02bc"
         live = ln_names.album_cover_key(artist, album)
+        four = ln_names.schema_4_album_cover_key(artist, album)
         three = ln_names.schema_3_album_cover_key(artist, album)
         two = ln_names.schema_2_album_cover_key(artist, album)
         one = ln_names.legacy_album_cover_key(artist, album)
-        self.assertEqual(len({live, three, two, one}), 4)
+        self.assertEqual(len({live, four, three, two, one}), 5)
         ladder = (
-            (live, "live.png"), (three, "three.png"), (two, "two.png"),
-            (one, "one.png"),
+            (live, "live.png"), (four, "four.png"), (three, "three.png"),
+            (two, "two.png"), (one, "one.png"),
         )  # fmt: skip
         for start in range(len(ladder)):
             covers = dict(ladder[start:])

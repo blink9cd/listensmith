@@ -1,7 +1,8 @@
 // Shared scaffolding for the live page suites.
 //
 // The `now` views come from the fixtures under fixtures/views/, which the
-// relay's suites read too, so both sides test the one shape. The lyrics and
+// relay's suites read too, so both sides test the one shape; the `/recent`
+// answers come from fixtures/recent/, invented to the relay's `/recent` shape. The lyrics and
 // the artist record below are invented, reusing the contract samples' names.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,19 +12,29 @@ import { JSDOM } from "jsdom";
 
 const PAGE_DIR = dirname(fileURLToPath(import.meta.url));
 export const LIVE_DIR = dirname(PAGE_DIR);
-const VIEWS_DIR = join(LIVE_DIR, "fixtures", "views");
+
+/** Every JSON fixture under `fixtures/<folder>/`, by its file stem. */
+function loadFixtures(folder) {
+  const dir = join(LIVE_DIR, "fixtures", folder);
+  /** @type {Record<string, any>} */
+  const found = {};
+  for (const name of readdirSync(dir)) {
+    if (name.endsWith(".json")) {
+      const text = readFileSync(join(dir, name), "utf8");
+      found[name.slice(0, -".json".length)] = JSON.parse(text);
+    }
+  }
+  return found;
+}
 
 /** Every fixture view, by its file stem (`playing-timed`, `idle`, ...). */
 export function loadViews() {
-  /** @type {Record<string, any>} */
-  const views = {};
-  for (const name of readdirSync(VIEWS_DIR)) {
-    if (name.endsWith(".json")) {
-      const text = readFileSync(join(VIEWS_DIR, name), "utf8");
-      views[name.slice(0, -".json".length)] = JSON.parse(text);
-    }
-  }
-  return views;
+  return loadFixtures("views");
+}
+
+/** Every fixture `/recent` answer, by its file stem (`many`, `few`, ...). */
+export function loadRecent() {
+  return loadFixtures("recent");
 }
 
 /** A fresh jsdom document holding an empty `<main>`, as index.html does. */

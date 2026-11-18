@@ -1,5 +1,6 @@
-// The page's three browser seams: the relay's event stream, the once-per-key
-// fetches of a track's lyrics and artist record, and the screen Wake Lock.
+// The page's browser seams: the relay's event stream, the once-per-key
+// fetches of a track's lyrics and artist record, the uncached fetch of the
+// idle wall's recent albums, and the screen Wake Lock.
 // Coverage excludes this file, whose seams are the browser's: test_stream.mjs
 // drives it with fakes, and a browser served by a relay exercises the rest.
 
@@ -10,6 +11,9 @@
 /** The server-sent event type the relay pushes each view as. */
 export const NOW_EVENT = "now";
 
+/** The event each stream opens with: the build id of the relay's page files. */
+export const BUILD_EVENT = "build";
+
 /**
  * The waits before each reconnect once the browser has given up, in order;
  * the last repeats. EventSource retries a dropped stream itself, but not one
@@ -18,33 +22,47 @@ export const NOW_EVENT = "now";
 export const RECONNECT_SCHEDULE_MS = Object.freeze([5000, 10000, 30000, 60000]);
 
 /**
- * Listen for `now` events on `url`, handing each parsed view to `onView`.
- * A dropped stream is EventSource's own retry; a closed one is reopened on
- * RECONNECT_SCHEDULE_MS, which a successful open starts again from its first
- * wait. The relay sends the current view on every connect, so nothing is
- * replayed here.
+ * Listen on `source` for `type` events, handing each one's parsed data to
+ * `handle`; an event whose data is not JSON is skipped with a warning.
+ * @param {EventSource} source
+ * @param {string} type
+ * @param {(data: any) => void} handle
+ */
+function listenJson(source, type, handle) {
+  source.addEventListener(type, (event) => {
+    let data;
+    try {
+      data = JSON.parse(/** @type {MessageEvent<string>} */ (event).data);
+    } catch {
+      console.warn("listensmith live: an event that was not JSON was skipped");
+      return;
+    }
+    handle(data);
+  });
+}
+
+/**
+ * Listen for `now` events on `url`, handing each parsed view to `onView`,
+ * and, given `onBuild`, each `build` event's id to it (undefined when the
+ * event names none). A dropped stream is EventSource's own retry; a closed
+ * one is reopened on RECONNECT_SCHEDULE_MS, which a successful open starts
+ * again from its first wait. The relay sends the build id and the current
+ * view on every connect, so nothing is replayed here.
  * @param {string} url
  * @param {(view: View) => void} onView
+ * @param {(id: unknown) => void} [onBuild]
  */
-export function connect(url, onView) {
+export function connect(url, onView, onBuild) {
   let attempt = 0;
   const open = () => {
     const source = new EventSource(url);
     source.addEventListener("open", () => {
       attempt = 0;
     });
-    source.addEventListener(NOW_EVENT, (event) => {
-      let view;
-      try {
-        view = JSON.parse(/** @type {MessageEvent<string>} */ (event).data);
-      } catch {
-        console.warn(
-          "listensmith live: an event that was not JSON was skipped",
-        );
-        return;
-      }
-      onView(view);
-    });
+    if (onBuild) {
+      listenJson(source, BUILD_EVENT, (data) => onBuild(data?.id));
+    }
+    listenJson(source, NOW_EVENT, onView);
     source.addEventListener("error", () => {
       if (source.readyState !== EventSource.CLOSED) {
         return; // the browser is retrying on its own
@@ -94,6 +112,21 @@ function getOnce(path) {
     cache.delete(/** @type {string} */ (cache.keys().next().value));
   }
   return pending;
+}
+
+/**
+ * GET `path` as JSON, every time and past the browser's HTTP cache, for an
+ * answer that changes as music plays (`/recent`); nothing is kept here.
+ * @param {string} path
+ * @returns {Promise<unknown>}  undefined when the route did not answer
+ */
+export function getFresh(path) {
+  return fetch(path, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .catch(() => undefined); // offline or refused: the page draws without it
 }
 
 /**

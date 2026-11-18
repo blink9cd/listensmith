@@ -10,7 +10,13 @@ artists (with the album names heard for each) and the albums whose covers to fin
 can be fetched. It never raises on a stored body it cannot read: a damaged body costs that
 row's cover, never the artist and never the pass.
 
-Corrections are ignored: a misspelled artist later corrected costs one review entry at worst.
+Corrections are ignored by the watch pass: a misspelled artist later corrected costs one
+review entry at worst. `recent_albums`, which the relay serves to the live page's cover wall,
+reads them instead, through the store's own read-time functions (`store_correct`, as
+`store_count` applies them): an ignored play is not counted, and an amended one reads as
+amended. A damaged correction row (an amend that is not JSON, not an object, or whose
+`additional_info` is not one) is skipped, as a damaged body is: it costs that play its
+correction, never the read.
 A catalog listen names an Apple album by `ls_catalog_id`, read from the stored body (the
 contract requires one). Any other listen with an artist and an album (`release_name`) asks
 for that album's cover by name, under the `album-<hash>` key; one with
@@ -21,15 +27,20 @@ Entry point assumptions: imported only; `database` is the store's `listens.sqlit
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import ln_libs  # noqa: F401 - puts the store's modules on sys.path
 import ln_names
+import store_correct
 from ln_types import ArtistSeed, CoverRequest
 from store_db import SCHEMA_VERSION, StoreError, info_of, open_readonly, payload_of
+
+Track = Mapping[str, object]
 
 #: The most rows one read returns; the caller reads again while a read came back full.
 BATCH: Final = 1000
@@ -51,6 +62,32 @@ _HEARD_ALBUMS: Final = (
     "SELECT DISTINCT artist_name, release_name FROM listens "
     "WHERE release_name IS NOT NULL AND release_name != ''"
 )
+
+#: The active corrections, their columns in `store_correct.correction_of`'s row order.
+_ACTIVE_CORRECTIONS: Final = (
+    "SELECT id, submission_client, play_id, kind, amend, made_at, undone_at "
+    "FROM corrections WHERE undone_at IS NULL"
+)
+
+#: Every listen, newest first; `recent_albums` stops reading once it has found its albums,
+#: so the `listened_at` index bounds the work by how recently they were heard.
+_NEWEST_FIRST: Final = (
+    "SELECT submission_id, payload_index, submission_client, play_id, listened_at, "
+    "artist_name, track_name, release_name FROM listens "
+    "ORDER BY listened_at DESC, id DESC"
+)
+
+
+@dataclass(frozen=True)
+class RecentAlbum:
+    """One album from the store's newest listens, newest first."""
+
+    artist: str
+    album: str
+    catalog_id: str | None  # ls_catalog_id from the newest listen's stored body
+    file_path: str | None  # ls_file_path from the newest listen's stored body
+    last_listened_at: int  # unix seconds, the album's newest listen
+    last_title: str  # that listen's track name
 
 
 @dataclass(frozen=True)
@@ -175,3 +212,124 @@ def albums_for(
     finally:
         conn.close()
     return {key: frozenset(albums) for key, albums in found.items()}
+
+
+def _text(value: object) -> str | None:
+    """`value` when it is non-empty text, else None."""
+    return value if isinstance(value, str) and value else None
+
+
+def _stored_metadata(
+    conn: sqlite3.Connection, submission_id: int, index: int
+) -> Track | None:
+    """The `track_metadata` of one stored listen, or None when its body cannot say.
+
+    A `track_metadata` that is not an object, or whose `additional_info` is present but
+    not one, is damaged too: an amend's `additional_info` is merged into the stored one,
+    which `store_correct.apply_amend` can only do into an object.
+    """
+    row = conn.execute(
+        "SELECT body FROM submissions WHERE id = ?", (submission_id,)
+    ).fetchone()
+    try:
+        metadata = payload_of(row[0])[index]["track_metadata"]
+    # A damaged body (or a submission gone, `row` None) costs this album its path and
+    # catalog ID, never the read.
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    info = metadata.get("additional_info", {})
+    return metadata if isinstance(info, dict) else None
+
+
+def _corrected(track: Track, amend: Track | None) -> Track:
+    """`track` read through the play's active amend, by the store's own function."""
+    return track if amend is None else store_correct.apply_amend(track, amend)
+
+
+def _recent_album(
+    conn: sqlite3.Connection, row: sqlite3.Row, track: Track, amend: Track | None
+) -> RecentAlbum:
+    """The album of a newest listen, its path and catalog ID read from the stored body."""
+    stored = _stored_metadata(conn, row["submission_id"], row["payload_index"])
+    info = {} if stored is None else _corrected(stored, amend).get("additional_info")
+    found: Track = info if isinstance(info, dict) else {}
+    return RecentAlbum(
+        artist=str(track["artist_name"]),
+        album=str(track["release_name"]),
+        catalog_id=_text(found.get("ls_catalog_id")),
+        file_path=_text(found.get("ls_file_path")),
+        last_listened_at=int(row["listened_at"]),
+        last_title=_text(track.get("track_name")) or "",
+    )
+
+
+def _sound_correction(
+    row: tuple[str, str, str, str, str | None, int, int | None],
+) -> store_correct.Correction | None:
+    """The correction `row` holds, or None when its amend is damaged.
+
+    The amend is read once through `store_correct.apply_amend` over an empty track, so a
+    shape that function cannot merge is caught here, before any listen is read through it.
+    """
+    try:
+        correction = store_correct.correction_of(row)
+        if correction.amend is not None:
+            store_correct.apply_amend({}, correction.amend)
+    # Not JSON (ValueError), or not an object, or an `additional_info` that is not one
+    # (AttributeError from `.items()`): this play reads uncorrected instead.
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return correction
+
+
+def _active_corrections(
+    conn: sqlite3.Connection,
+) -> dict[tuple[str, str], store_correct.Correction]:
+    """Each corrected play's sound active correction, keyed by (client, play ID)."""
+    active = {}
+    for row in conn.execute(_ACTIVE_CORRECTIONS):
+        correction = _sound_correction(tuple(row))
+        if correction is not None:
+            active[(correction.submission_client, correction.play_id)] = correction
+    return active
+
+
+def _newest_albums(conn: sqlite3.Connection) -> Iterator[RecentAlbum]:
+    """Each distinct corrected (artist, album) once, from its newest counted listen.
+
+    Names come from the indexed row read through the play's amend, so only an album's
+    newest listen costs a body read.
+    """
+    active = _active_corrections(conn)
+    seen: set[tuple[str, str]] = set()
+    for row in conn.execute(_NEWEST_FIRST):
+        correction = active.get((row["submission_client"], row["play_id"]))
+        if correction is not None and correction.kind == store_correct.IGNORE:
+            continue
+        amend = None if correction is None else correction.amend
+        names = {key: row[key] for key in ("artist_name", "track_name", "release_name")}
+        track = _corrected(names, amend)
+        key = (_text(track.get("artist_name")), _text(track.get("release_name")))
+        if key[0] is None or key[1] is None or (key[0], key[1]) in seen:
+            continue
+        seen.add((key[0], key[1]))
+        yield _recent_album(conn, row, track, amend)
+
+
+def recent_albums(
+    store_db: Path, *, limit: int, timeout_s: float
+) -> tuple[RecentAlbum, ...]:
+    """The `limit` most recently heard distinct (artist, album) pairs, newest first.
+
+    Corrections apply; a listen with no album is skipped; a `limit` below 1, or no store
+    file, gives `()`. Each album's `last_listened_at` is its newest listened piece's time.
+    """
+    conn = _open_store(store_db, timeout_s) if limit > 0 else None
+    if conn is None:
+        return ()
+    try:
+        return tuple(itertools.islice(_newest_albums(conn), limit))
+    finally:
+        conn.close()

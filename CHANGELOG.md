@@ -2,6 +2,82 @@
 
 Notable changes to this project, newest first.
 
+## 0.3.0 - 2026-11-18
+
+### Added
+
+- `relay install --bind 127.0.0.1` keeps the installed relay to this Mac on a network
+  that is not yours. It takes `127.0.0.1` alone, the address the scrobbler, the Monitor,
+  and the other clients post to; a reinstall without `--bind` keeps it, and
+  `--bind ""` opens the relay to every interface again. `relay install` prints the bind
+  it recorded and `relay status` shows it as the `bind` row. With it, the Monitor's Copy
+  Page Address for a Tablet is disabled, since no tablet can reach the page.
+- Listensmith Monitor, a menu-bar app, ships as a fourth role, `monitor`. It shows what is
+  playing with its lyrics, the health of the relay, the store, and linernotes (and of the
+  scrobbler, when `install --scrobbler` names its script), and a window with each tool's
+  full status, and it can open the live page or copy its address for a tablet. `install`
+  builds and signs the app, writes its settings, and loads a login agent that starts it at
+  login and restarts it after a crash; Quit keeps it closed until the next login. A
+  Settings window (⌘,) can put the current lyric line beside the menu-bar icon. See
+  `monitor/monitor.md`.
+- Every role's `status --json` prints its health as one JSON object, with the text form's
+  exit code, for the Monitor or any other program.
+- The relay's agent runs Listensmith Relay.app, a signed copy of the interpreter's
+  launcher linked to the stable framework path, so the firewall and iCloud Drive prompts
+  are tied to one stable signed app rather than to each Homebrew Python build. `relay
+  install` builds, signs, checks, and swaps in the app before it writes the config or the
+  agent, and needs a codesign identity in the signing setting; `uninstall` removes it, and
+  `status` reports a missing app or an agent that does not run it.
+- When nothing plays, the live page shows a cover wall: one square tile per recently
+  played album, at most 12, drifting slowly, with a caption for the last listen; past 12,
+  one tile every 10 seconds takes the next cover. The relay serves it from `/recent` and
+  `/cover/<key>`.
+- The live page reloads itself when the relay serves new page files, so a reinstalled
+  relay's page reaches an open tablet without a browser restart.
+- The bundled `signed_app` can sign an app with the hardened runtime and an entitlements
+  file, each off unless a caller asks for it. Listensmith asks for neither, so its apps
+  are signed as before.
+
+### Changed
+
+- The live page and the Monitor mark the lyrics alike: one note from 0:00 until the first
+  sung line (three times a line's size on the page), three notes, `♪ ♪ ♪`, for a wordless
+  break mid-song, and an end mark after the last line.
+- The store and the relay run at ordinary priority rather than as background jobs, which
+  macOS throttled on a busy machine. Reinstall each to apply it.
+
+### Fixed
+
+- linernotes keys an artist name made only of characters the key's normalization removes,
+  such as a lone modifier apostrophe ("ʼ"), by its own text rather than as a blank name
+  every such name shared. The cache moves to schema 5 when it is first opened, re-keying
+  its rows in one pass, and a cover override filed under the old key still applies.
+- `store status` now asks again when the server answers late, waiting 2, 4, then 8
+  seconds; a refused connection is still reported at once.
+- The relay caps this Mac's own connections at 32 rather than 8, since 8 reset the live
+  page's parallel module loads while another client held a stream, and now lets 64
+  connections wait to be accepted rather than Python's default of 5. A device on the
+  network still holds at most 8.
+- The relay reads at most a few covers' tags at once for `/cover/<key>`, which any device
+  on the home network may ask for, and answers one that finds no slot in time with 503.
+  The live page asks for a failed cover once more after a short wait.
+- The relay reads the store for `/recent` at most once every few seconds, sharing that
+  read with every request meanwhile, so a device on the home network asking in a loop no
+  longer slows the live page, its stream, or the scrobbler's writes. A cover read is one
+  at a time per address, with one more kept for this Mac, so one address asking for
+  covers in a loop cannot leave another's wall dark.
+- A correction whose `additional_info` meets a stored `additional_info` that is not an
+  object marks that listen as damaged rather than failing the read.
+- linernotes `status` writes the home folder as `$HOME` in a failed lookup's reason and
+  an overrides refusal before cutting the text to its length, so a long home path is no
+  longer printed in part.
+- The bundled `launchd_agent` reads every number `launchctl print` gives by its leading
+  digits, so a last exit shown as `78: EX_CONFIG` reads as 78, and reports a running
+  agent's process ID and run count.
+- The bundled `swift_gate` finds the coverage report among the lines SwiftPM prints, so a
+  run that waited on another SwiftPM process's lock no longer fails with no coverage
+  report, and reads that report only from inside its own scratch folder.
+
 ## 0.2.0 - 2026-11-17
 
 ### Added

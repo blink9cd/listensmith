@@ -1,0 +1,156 @@
+import Foundation
+
+/// Why a settings file was refused.
+public enum SettingsError: Error, Equatable, CustomStringConvertible {
+  /// The file names a format this app does not read.
+  case unsupportedFormat(Int)
+  /// The path under this key is empty or not absolute.
+  case relativePath(String)
+  /// `relay_url` is not an http or https address with a host.
+  case badRelayURL
+  /// The file is not the settings JSON at all.
+  case malformed
+
+  /// One line saying what is wrong, for the menu's explaining row.
+  public var description: String {
+    switch self {
+    case .unsupportedFormat(let format): "format \(format) is not supported"
+    case .relativePath(let key): "\(key) is not an absolute path"
+    case .badRelayURL: "relay_url is not an http address"
+    case .malformed: "not the settings JSON"
+    }
+  }
+}
+
+/// What `monitor install` wrote: the interpreter, the scripts, and the relay's address.
+public struct MonitorSettings: Equatable, Sendable {
+  /// The one settings format this app reads.
+  public static let supportedFormat = 1
+
+  /// The settings format.
+  public let format: Int
+  /// The interpreter install ran under, which runs every status command.
+  public let python: String
+  /// The absolute path of `listensmith.py`.
+  public let listensmith: String
+  /// The absolute path of `scrobbler.py`, or nil when install was given none: listens
+  /// can come from any client, and with no scrobbler there is no Scrobbler row.
+  public let scrobbler: String?
+  /// The relay's address, always ending in a slash so relative paths resolve under it.
+  public let relayURL: URL
+
+  /// Settings from their parts; `relayURL` is taken as given.
+  public init(
+    format: Int, python: String, listensmith: String, scrobbler: String?, relayURL: URL
+  ) {
+    self.format = format
+    self.python = python
+    self.listensmith = listensmith
+    self.scrobbler = scrobbler
+    self.relayURL = relayURL
+  }
+
+  /// The settings in `data`, checked as `monitor status` checks them: the format must be
+  /// supported, each path absolute (the scrobbler's only when present, a null reading as
+  /// absent), and `relay_url` an http or https address with a host.
+  public static func decode(_ data: Data) throws(SettingsError) -> MonitorSettings {
+    guard let raw = try? JSONDecoder().decode(RawSettings.self, from: data) else {
+      throw .malformed
+    }
+    guard raw.format == supportedFormat else { throw .unsupportedFormat(raw.format) }
+    // A relative path would be resolved against the app's own working folder, which is
+    // not where install found the file. An absent scrobbler has no path to check.
+    var named = [("python", raw.python), ("listensmith", raw.listensmith)]
+    if let scrobbler = raw.scrobbler { named.append(("scrobbler", scrobbler)) }
+    for (key, path) in named where !path.hasPrefix("/") {
+      throw .relativePath(key)
+    }
+    guard let relay = relayBase(raw.relayURL) else { throw .badRelayURL }
+    return MonitorSettings(
+      format: raw.format, python: raw.python, listensmith: raw.listensmith,
+      scrobbler: raw.scrobbler, relayURL: relay)
+  }
+
+  /// `text` as an http or https base address ending in a slash, or nil.
+  private static func relayBase(_ text: String) -> URL? {
+    guard let components = URLComponents(string: text),
+      ["http", "https"].contains(components.scheme), components.host?.isEmpty == false
+    else { return nil }
+    let slashed = text.hasSuffix("/") ? text : text + "/"
+    return URL(string: slashed)
+  }
+
+  /// The live page's address as the Mac reaches it, to open: `relay_url`. A tablet's copy
+  /// is `TabletAddress`'s.
+  public var pageURL: URL { relayURL }
+
+  /// The relay's event stream.
+  public var eventsURL: URL { relayURL.appendingPathComponent("events") }
+
+  /// The cover for the track `key` names, `<relay>/art/<key>`, the key escaped into one
+  /// path segment.
+  public func artURL(key: String) -> URL {
+    keyedURL(route: "art", key: key)
+  }
+
+  /// The lyrics for the track `key` names, `<relay>/lyrics/<key>`, the key escaped as
+  /// `artURL` escapes it.
+  public func lyricsURL(key: String) -> URL {
+    keyedURL(route: "lyrics", key: key)
+  }
+
+  /// `<relay>/<route>/<key>`, the key escaped into one path segment.
+  private func keyedURL(route: String, key: String) -> URL {
+    // Both unwraps hold for every String: percent-encoding fails only on an unpaired
+    // surrogate, which a Swift String cannot hold, and an escaped relative path always
+    // parses against an http base.
+    let segment = key.addingPercentEncoding(withAllowedCharacters: Self.segmentCharacters)!
+    return URL(string: "\(route)/\(segment)", relativeTo: relayURL)!.absoluteURL
+  }
+
+  /// The characters a path segment keeps unescaped: RFC 3986's unreserved set.
+  private static let segmentCharacters = CharacterSet(
+    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+}
+
+/// The settings file's shape, before it is checked.
+private struct RawSettings: Decodable {
+  let format: Int
+  let python: String
+  let listensmith: String
+  let scrobbler: String?
+  let relayURL: String
+
+  enum CodingKeys: String, CodingKey {
+    case format, python, listensmith, scrobbler
+    case relayURL = "relay_url"
+  }
+}
+
+/// Why the settings could not be used.
+public enum SettingsProblem: Equatable, Sendable {
+  /// There is no settings file: the Monitor was not installed by `monitor install`.
+  case missing
+  /// The file is there but could not be read or was refused, for the reason given.
+  case invalid(String)
+}
+
+/// The settings as read at start: usable, or the reason they are not.
+public enum SettingsLoad: Equatable, Sendable {
+  /// The settings, read and checked.
+  case loaded(MonitorSettings)
+  /// No usable settings.
+  case failed(SettingsProblem)
+
+  /// The settings at `file`, read once.
+  public static func read(from file: URL) -> SettingsLoad {
+    guard FileManager.default.fileExists(atPath: file.path) else { return .failed(.missing) }
+    do {
+      return .loaded(try MonitorSettings.decode(Data(contentsOf: file)))
+    } catch let error as SettingsError {
+      return .failed(.invalid(error.description))
+    } catch {
+      return .failed(.invalid(error.localizedDescription))
+    }
+  }
+}

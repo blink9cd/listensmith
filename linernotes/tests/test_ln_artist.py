@@ -411,7 +411,7 @@ class FailureTest(unittest.TestCase):
         ctx, _ = make_ctx(self, {url: error})
         outcome = ln_artist.fetch_artist(ctx, SEED)
         self.assertEqual(outcome.state, "failed")
-        self.assertIn("(L4)", outcome.detail)
+        self.assertIn("contact in the User-Agent", outcome.detail)
         row = ln_cache.artist_row(ctx.cache, artist_key(ARTIST))
         assert row is not None
         self.assertEqual((row["state"], row["attempts"]), ("failed", 1))

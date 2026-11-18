@@ -1,0 +1,18 @@
+{
+  "albums": [
+    {
+      "key": "k_a1b2c3d400000064"
+    },
+    {
+      "key": "k_a1b2c3d400000065"
+    },
+    {
+      "key": "k_a1b2c3d400000066"
+    }
+  ],
+  "last": {
+    "title": "Glass Harbor",
+    "artist": "Mara Vell",
+    "ago_seconds": 720
+  }
+}

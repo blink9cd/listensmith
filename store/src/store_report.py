@@ -5,6 +5,8 @@ rest, in one copy. A `Reason` is "needs attention" or "cannot judge", and a repo
 code follows its worst reason: 2 when any cannot judge, else 1 when any needs attention,
 else 0. `format_lines` prints the verdict (`HEALTHY`, `NEEDS ATTENTION` or
 `CANNOT JUDGE`), each reason, any notes the role adds, then the rows as a table.
+`report_json` is the same report as the one JSON object `status --json` prints, for a
+program (the Listensmith Monitor) rather than a person.
 
 `session_lines` is the session-start view: nothing when the role is not installed,
 otherwise one line per reason with the home folder as `$HOME`, and one line, never a
@@ -32,12 +34,18 @@ import launchd_agent
 EXIT_HEALTHY, EXIT_ATTENTION, EXIT_CANNOT_JUDGE = 0, 1, 2
 #: The whole time a session check may spend on its blocking calls.
 SESSION_BUDGET_S: Final = 20.0
+#: The whole time `status --json` may spend on its blocking calls: under the Monitor's
+#: 20 s limit on a status command, leaving room for the interpreter's start and the
+#: database's queries, which no budget clamps.
+JSON_BUDGET_S: Final = 15.0
 NEEDS_ATTENTION: Final = "needs attention"
 CANNOT_JUDGE: Final = "cannot judge"
 #: How the home folder is written in a reason, a row, or a session line.
 HOME_TOKEN: Final = "$HOME"
 #: How a time no calendar holds is shown.
 OUT_OF_RANGE: Final = "out of range"
+#: The version of the status JSON object `report_json` builds.
+JSON_FORMAT: Final = 1
 _VERDICTS: Final = {
     EXIT_HEALTHY: "HEALTHY",
     EXIT_ATTENTION: "NEEDS ATTENTION",
@@ -177,6 +185,26 @@ def format_lines(
     lines += ["", "| Item | State |", "| --- | --- |"]
     lines += [f"| {label} | {value} |" for label, value in report.rows]
     return lines
+
+
+def report_json(report: StatusReport, *, tool: str) -> dict[str, object]:
+    """`report` as the status JSON object `status --json` prints, for `tool`.
+
+    The verdict is the one `format_lines` prints, in lower case, so the two forms never
+    disagree; the summary is the first reason's text, or the healthy verdict.
+    """
+    code = report.exit_code
+    verdict = _VERDICTS[code].lower()
+    reasons = [{"kind": reason.kind, "text": reason.text} for reason in report.reasons]
+    return {
+        "format": JSON_FORMAT,
+        "tool": tool,
+        "exit_code": code,
+        "verdict": verdict,
+        "summary": report.reasons[0].text if report.reasons else verdict,
+        "rows": [[label, value] for label, value in report.rows],
+        "reasons": reasons,
+    }
 
 
 def session_lines(

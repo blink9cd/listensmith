@@ -1,4 +1,4 @@
-"""The listener's overrides file (`overrides.toml`, ruling L7) and the files it points at.
+"""The listener's overrides file (`overrides.toml`) and the files it points at.
 
 The file holds the listener's rulings: an MBID or a no-match for an artist, a summary of their
 own, a photo and its credit, and a cover image for an album. It is TOML the listener may edit
@@ -317,10 +317,10 @@ def cover_image(
 ) -> str | None:
     """The override image for the cover `key`, or None.
 
-    An album key also answers to the keys schemas 3, 2 and 1 gave the same names, newest
-    first (`ln_names.schema_3_album_cover_key`, `schema_2_album_cover_key`, then
-    `legacy_album_cover_key`): the overrides file is never rewritten by an upgrade, so a
-    cover ruled on before it is still found.
+    An album key also answers to the keys schemas 4, 3, 2, and 1 gave the same names,
+    newest first (`ln_names.schema_4_album_cover_key`, `schema_3_album_cover_key`,
+    `schema_2_album_cover_key`, then `legacy_album_cover_key`): the overrides file is
+    never rewritten by an upgrade, so a cover ruled on before it is still found.
     """
     image = covers.get(key)
     if image is not None or not (
@@ -328,6 +328,7 @@ def cover_image(
     ):
         return image
     for older in (
+        ln_names.schema_4_album_cover_key,
         ln_names.schema_3_album_cover_key,
         ln_names.schema_2_album_cover_key,
         ln_names.legacy_album_cover_key,
@@ -361,7 +362,7 @@ def copy_in(paths: Paths, source: Path, *, stem: str) -> str:
     _check_bare("image", "stem", stem)
     suffix = source.suffix.lower()
     if suffix not in IMAGE_SUFFIXES:
-        raise OverrideError("the image file must be a jpg, jpeg, png or webp")
+        raise OverrideError("the image file must be a jpg, jpeg, png, or webp")
     name = stem + suffix
     data = _read_bounded(source, IMAGE_MAX_BYTES, "image")
     if not is_image(data):

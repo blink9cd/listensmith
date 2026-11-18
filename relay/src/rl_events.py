@@ -1,4 +1,4 @@
-"""The relay's event hub: server-sent event frames, and one slot per live page (H6).
+"""The relay's event hub: server-sent event frames, and one slot per live page.
 
 `frame_event` writes one SSE frame, `event: <name>` and the data as one line of compact,
 ASCII-only JSON, so no value can break the frame with a newline of its own. `Hub` hands each

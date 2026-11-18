@@ -1,9 +1,9 @@
-"""A track's art in P4's order: embedded, then the album folder's cover, then linernotes'.
+"""A track's art in order: embedded, then the album folder's cover, then linernotes'.
 
 `art_for` takes the first of: the file's first embedded picture (front cover first, as
 `rl_tags` orders them), a `cover`, `folder` or `front` image beside the file, and, when
 no file was read (a stream, or a path the roots check refused or that is missing), the
-cover linernotes holds by catalog ID and then by artist and album (P7). A file that was
+cover linernotes holds by catalog ID and then by artist and album. A file that was
 read never falls through to linernotes. Else None, and the page draws its placeholder.
 
 Only JPEG and PNG are served, recognized by `rl_files.sniff` from their first bytes, and
@@ -83,7 +83,7 @@ def art_for(
     artist: str,
     album: str | None,
 ) -> Art | None:
-    """A track's art in P4's order; `audio` is the confined file, None when none was read.
+    """A track's art in order; `audio` is the confined file, None when none was read.
 
     Raises:
         ln_overrides.OverrideError, sqlite3.Error: from `ln_read.cover_for`, on

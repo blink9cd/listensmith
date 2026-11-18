@@ -1,4 +1,4 @@
-"""Tests for rl_serving's bind: the dual-stack choice, its IPv4 fallback, and no name lookup.
+"""Tests for rl_serving: the bind (dual-stack, its IPv4 fallback, no name lookup) and the slots.
 
 No test binds anything but loopback: the dual-stack bind is driven through a fake socket
 and an injected server builder, so no test depends on the host's interfaces.
@@ -9,13 +9,18 @@ from __future__ import annotations
 import errno
 import io
 import socket
+import threading
 import unittest
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
+import rl_net
 import rl_serving
+
+#: A peer off this Mac (RFC 5737).
+NETWORK_PEER = "203.0.113.9"
 
 
 class FakeSocket:
@@ -83,6 +88,94 @@ class ServerBindTest(unittest.TestCase):
         self.assertEqual(server.server_name, "127.0.0.1")
         self.assertEqual(server.server_port, server.server_address[1])
         self.assertEqual(server.address_family, socket.AF_INET)
+
+
+class PeerSlotsTest(unittest.TestCase):
+    """A peer off this Mac stops at `MAX_PER_PEER`; loopback at `LOOPBACK_MAX`."""
+
+    def bounded(self, slots: int) -> rl_serving.BoundedServer:
+        with mock.patch.object(socket, "getfqdn", lookup_refused):
+            server = rl_serving.BoundedServer(
+                ("127.0.0.1", 0), BaseHTTPRequestHandler, max_connections=slots
+            )
+        self.addCleanup(server.server_close)
+        return server
+
+    def test_the_default_bound(self) -> None:
+        self.assertEqual(rl_serving.MAX_PER_PEER, 8)
+        self.assertEqual(rl_serving.LOOPBACK_MAX, 32)
+        self.assertLess(rl_serving.LOOPBACK_MAX, 64)
+
+    def test_a_network_peer_stops_at_its_own_bound(self) -> None:
+        bound = rl_serving.MAX_PER_PEER
+        server = self.bounded(rl_serving.LOOPBACK_SLOTS + bound + 1)
+        taken = [server.take(NETWORK_PEER) for _ in range(bound + 1)]
+        self.assertEqual(taken, [True] * bound + [False])
+        self.assertEqual(server.active, bound)
+
+    def test_loopback_stops_at_its_own_ceiling_leaving_the_network_the_rest(
+        self,
+    ) -> None:
+        # A hostile page in a browser on this Mac reaches the relay from loopback too, so
+        # loopback must not take the slots every other device needs.
+        with mock.patch.object(rl_serving, "LOOPBACK_MAX", 3):
+            server = self.bounded(rl_serving.LOOPBACK_SLOTS + 4)
+        taken = [server.take("127.0.0.1") for _ in range(4)]
+        self.assertEqual(taken, [True, True, True, False])
+        self.assertTrue(server.take(NETWORK_PEER))
+
+    def test_loopback_passes_the_network_s_per_peer_bound(self) -> None:
+        # This Mac's page loads its modules in parallel beside two held streams (its own
+        # and the Monitor's), all from one loopback peer, so a per-peer cap reset them.
+        slots = 2 * rl_serving.MAX_PER_PEER
+        server = self.bounded(slots)
+        taken = [server.take("::1") for _ in range(slots + 1)]
+        self.assertEqual(taken, [True] * slots + [False])
+        self.assertEqual(server.peers, {rl_net.LOOPBACK_KEY: slots})
+        server.give("127.0.0.1")
+        self.assertEqual(server.peers, {rl_net.LOOPBACK_KEY: slots - 1})
+
+
+class Answers(BaseHTTPRequestHandler):
+    """Answers every GET 200, logging nothing."""
+
+    def do_GET(self) -> None:  # noqa: N802 - the name http.server dispatches to
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        """Log nothing."""
+
+
+class BacklogTest(unittest.TestCase):
+    """Connections that arrive at once wait to be accepted rather than being reset."""
+
+    def test_the_backlog_holds_every_slot(self) -> None:
+        # Regression: socketserver's backlog of 5 reset a page's parallel module reads
+        # before the server could accept them, whatever the slot caps allowed.
+        with mock.patch.object(socket, "getfqdn", lookup_refused):
+            server = rl_serving.BoundedServer(
+                ("127.0.0.1", 0),
+                Answers,
+                max_connections=rl_serving.LOOPBACK_SLOTS + 16,
+            )
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.request_queue_size, server.max_connections)
+        # Nothing accepts yet, so every connection waits in the backlog at once.
+        waiting = [
+            socket.create_connection(("127.0.0.1", server.server_port), timeout=1.0)
+            for _ in range(16)
+        ]
+        for sock in waiting:
+            self.addCleanup(sock.close)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        self.addCleanup(serving.join, 5.0)
+        self.addCleanup(server.shutdown)
+        for sock in waiting:
+            sock.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            self.assertTrue(sock.recv(64).startswith(b"HTTP/1.0 200"))
 
 
 class OpenServerTest(unittest.TestCase):

@@ -27,31 +27,36 @@ The relay answers exactly these files, under `/live/<file>`, and `index.html` at
 `index.html` names its stylesheet and entry module by absolute `/live/` paths, so the page
 loads the same from either address.
 
-| File                    | Role                                                                     |
-| ----------------------- | ------------------------------------------------------------------------ |
-| `index.html`            | the shell: the file note and the `<main class="layout-split">` root      |
-| `live.css`              | the one layout, every size a `clamp()` of the viewport                   |
-| `page/position.js`      | `livePosition`: the position now, from the event and its arrival         |
-| `page/lyrics.js`        | `currentLine` and `endMarkMs`: the current line and word, the end mark   |
-| `page/steps.js`         | `fallbackStep`: which step a view draws                                  |
-| `page/scroll.js`        | `untimedFraction`: how far untimed lyrics have scrolled                  |
-| `page/clock.js`         | `timeHeader`: the time header's text and its bar's share                 |
-| `page/idle_grace.js`    | `receiveView`: the view shown, holding a track through a brief idle      |
-| `page/manual_scroll.js` | the drag and wheel state machine and its snap-back                       |
-| `page/awake.js`         | `wakeMode` and `wantsWakeLock`: when the page holds the Wake Lock        |
-| `page/panes.js`         | the art, caption, and artist panes, built once each                      |
-| `page/lyrics_pane.js`   | the lyrics pane, updated each frame for as little as possible            |
-| `page/render.js`        | `draw`: DOM work only, rebuilding a pane only when its own inputs change |
-| `page/stream.js`        | the event stream, the once-per-key fetches, the Wake Lock                |
-| `page/frame_loop.js`    | `frameLoop`: redraw each frame while playing, armed before each draw     |
-| `page/main.js`          | the wiring, the grace timer, and the browser's clock and frames          |
+| File                    | Role                                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `index.html`            | the shell: the file note and the `<main class="layout-split">` root                            |
+| `live.css`              | the one layout, every size a `clamp()` of the viewport                                         |
+| `page/position.js`      | `livePosition`: the position now, from the event and its arrival                               |
+| `page/lyrics.js`        | `currentLine` and `endMarkMs`: the current line and word, the end mark                         |
+| `page/steps.js`         | `fallbackStep`: which step a view draws                                                        |
+| `page/scroll.js`        | `untimedFraction`: how far untimed lyrics have scrolled                                        |
+| `page/clock.js`         | `timeHeader`: the time header's text and its bar's share                                       |
+| `page/idle_grace.js`    | `receiveView`: the view shown, holding a track through a brief idle                            |
+| `page/manual_scroll.js` | the drag and wheel state machine and its snap-back                                             |
+| `page/awake.js`         | `wakeMode` and `wantsWakeLock`: when the page holds the Wake Lock                              |
+| `page/panes.js`         | the art, caption, and artist panes, built once each                                            |
+| `page/lyrics_pane.js`   | the lyrics pane, updated each frame for as little as possible                                  |
+| `page/timed_list.js`    | the timed list's items and its marks: intro, gap, and end                                      |
+| `page/wall.js`          | the cover wall's tile count, its grid, drift, swap, and timer math, and the caption's words    |
+| `page/idle_wall.js`     | when the wall fetches `/recent` and whether it runs its one timer, its browser seams passed in |
+| `page/wall_pane.js`     | the cover wall's DOM: a square tile per album and the caption, built once, changed where moved |
+| `page/render.js`        | `draw`: DOM work only, rebuilding a pane only when its own inputs change                       |
+| `page/build.js`         | `buildWatcher`: reload once for newer page files; a same-id reconnect refreshes the wall       |
+| `page/stream.js`        | the event stream, the once-per-key fetches, the uncached `/recent` fetch, the Wake Lock        |
+| `page/frame_loop.js`    | `frameLoop`: redraw each frame while playing, armed before each draw                           |
+| `page/main.js`          | the wiring, the grace timer, the idle wall's browser seams, and the browser's clock and frames |
 
 The relay's policy, `rl_resources.CSP`, is `default-src 'self'; img-src 'self';
 connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, so
 nothing is inline: no script body, no `<style>`, no `style` attribute. The page moves
 the lyrics and the time bar through two CSS custom properties set with the CSSOM
 (`style.setProperty`), which that policy allows, since it governs markup, not script-set
-properties.
+properties. The cover wall sizes its tiles and times its drift the same way.
 
 Opened from a file, the module never loads (its `/live/` path resolves nowhere on disk), so
 the page shows only its one static line, "This page only works when served by listensmith
@@ -67,6 +72,14 @@ forward from the moment an event arrived on its own monotonic clock (`performanc
 at the event's `rate`, only while `state` is `playing`; it never compares its clock with the
 Mac's. The relay sends the current view on every connect, and an event whose data is not
 JSON is skipped with a console warning.
+
+Every stream opens with a `build` event, `{"id": "<16 hex digits>"}`, naming the page files
+the relay serves. The page keeps the first id it hears as its own and reloads itself once
+when a reconnect brings another, so a relay restarted with new page files reaches every
+open tab without a hand reload. The same id again (a reconnect, or a restart with
+unchanged files) reloads nothing but is told to the idle wall, which fetches `/recent`
+again (_The cover wall_). A page reloads at most once however many ids follow, and a page
+that has heard no id never reloads (`build.js`).
 
 The track's fields, all from `Track` in `steps.js`: `artist` and `title` always;
 `album`, `duration_seconds`, and `media_type` when known; and `year` (an integer) and
@@ -102,6 +115,34 @@ so the next event for the key asks again. A missing art image draws the placehol
 and the page does not ask for that key's art again, remembering as many such keys as the
 relay's table size; a missing artist photo is left out of the panel, and its credit line
 with it. The art's alt text is the album title, else the track title.
+
+### The cover wall's answers
+
+On going idle the page fetches `/recent`, uncached (`getFresh` in `stream.js`), since its
+answer changes as music plays; the relay answers it `no-store`. While idle it fetches it
+again only when the stream reconnects or a cover is lost (_The cover wall_).
+
+| Route          | Fetched when                                                 | Shape                    |
+| -------------- | ------------------------------------------------------------ | ------------------------ |
+| `/recent`      | the page goes idle, and again on a reconnect or a lost cover | the recent albums, below |
+| `/cover/<key>` | each wall tile, as an `<img>`                                | the album's art bytes    |
+
+```json
+{
+  "albums": [{ "key": "k_0123456789abcdef" }, { "key": "k_fedcba9876543210" }],
+  "last": { "title": "Glass Harbor", "artist": "Mara Vell", "ago_seconds": 720 }
+}
+```
+
+`albums` is newest first, at most the relay's `RECENT_MAX` (`rl_recent.py`), the pool the
+wall's swaps draw from;
+each `key` is opaque, minted by the relay. `last` is the newest listen and how many seconds
+ago it was, absent when the store holds none. An unreadable store answers
+`{"albums": []}`. The page checks every field: an entry without a string key is skipped,
+and a malformed `last` draws no caption. A failed first fetch leaves idle plain dark until
+the next reconnect or the next time the page goes idle, since with no tiles no cover can
+be lost; a later fetch that fails keeps the wall already shown.
+`fixtures/recent/*.json` hold invented answers of this shape.
 
 ### The artist record
 
@@ -146,13 +187,13 @@ Both links open in a new tab, so the page keeps playing.
 `fallbackStep` picks the first that applies, and the root element carries it as
 `step-<name>`, beside `state-<state>` and the layout class:
 
-| Step      | When                                           | Drawn                                                                                                           |
-| --------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `timed`   | `lyrics` is `timed`                            | art and caption left; the time header, then the lines right, the current one at the anchor, its word emphasized |
-| `untimed` | `lyrics` is `untimed`                          | art and caption left; the time header, then the text right, climbing `position / duration` of its height        |
-| `artist`  | `artist_panel` is true                         | art and caption left; the photo, summary, credit line, and Read more link right                                 |
-| `art`     | otherwise, or an artist record not yet fetched | the art centered large, the caption under it                                                                    |
-| `idle`    | `state` is `idle`, or no track                 | a plain dark screen                                                                                             |
+| Step      | When                                           | Drawn                                                                                                                       |
+| --------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `timed`   | `lyrics` is `timed`                            | art and caption left; the time header, then the lines right, the current one at the anchor, its word emphasized             |
+| `untimed` | `lyrics` is `untimed`                          | art and caption left; the time header, then the text right, climbing `position / duration` of its height                    |
+| `artist`  | `artist_panel` is true                         | art and caption left; the photo, summary, credit line, and Read more link right                                             |
+| `art`     | otherwise, or an artist record not yet fetched | the art centered large, the caption under it                                                                                |
+| `idle`    | `state` is `idle`, or no track                 | the cover wall: up to `WALL_SHOWN_MAX` recent covers, centered, a caption for the last listen; dark until `/recent` answers |
 
 A view in state `stale` dims the page and freezes the lyrics where they were, because the
 animation-frame loop runs only while `playing`. Missing art, in any step, is a plain dark
@@ -168,21 +209,83 @@ line; and `album · year`, dimmed, on the line after: both when both are known, 
 alone when only one is, and no line at all when neither is. The art shrinks to leave the
 caption its room, so the caption never covers it.
 
+Idle has its own caption, over the foot of the cover wall: "Last played 12 min ago"
+dimmed, then the last listen's title and, dimmed, its artist. Its age
+counts on from when `/recent` answered, in minutes, then hours, then days, and is redrawn
+by the wall's timer. With no last listen there is no caption.
+
+### The cover wall
+
+Idle shows the covers of recently played albums, newest at the top left and reading
+across, so a screen kept awake shows something rather than black. It draws one tile per
+album in the `/recent` answer, at most `WALL_SHOWN_MAX` (in `wall.js`): three albums are
+three big covers side by side over the dark page, never three covers among dozens of empty
+tiles. The tiles are squares, as the covers are, so no cover is cropped, as large as fit
+the screen: `gridFor` tries every column count from one to the tile count, with rows
+enough for every tile, and keeps the one giving the largest square, less `WALL_GAP_PX`
+(on a tie, fewer rows). A full wall is 6 by 2 on a wide screen and 4 by 3 on an iPad in
+landscape. The rows are centered on the screen, the last row too, and the tiles keep the
+drift's reach (`WALL_DRIFT_PX`) from each edge, so the drift never carries one off the
+screen. A cover that fails to load leaves its tile dark and is asked for once more after
+`COVER_RETRY_MS` (in `wall_pane.js`), since the relay sheds a burst of cover requests (a busy cover read is 503,
+and the relay caps each peer's connections), so a first failure need not mean the album
+has none; a second failure keeps the tile dark, and a tile that took another key meanwhile
+is left alone. The relay mints its cover keys afresh each time it starts, so a restarted
+relay serves none of the keys the page holds. While idle, the page therefore fetches
+`/recent` again, and rebuilds the wall on new keys, whenever the event stream reconnects
+with the same build id, and when a cover fails its second try, at most once per
+`REFETCH_MIN_MS` (in `idle_wall.js`) however many tiles fail; a cover lost sooner after
+the last fetch waits for one fetch at the window's end. A fetch that fails, or
+brings the same answer, leaves the wall as it is. An empty answer draws no tiles, only the caption when there is a last
+listen. A turned or resized screen takes a new grid.
+
+The wall moves, so no picture holds still on an always-awake screen, in two ways at once,
+and the page's address has no parameter for either:
+
+- **Drift.** The whole wall drifts `WALL_DRIFT_PX` each way and back, `DRIFT_PERIOD_MS`
+  each way.
+- **Swaps.** With more albums than tiles, every `SWAP_INTERVAL_MS` one tile takes the next
+  cover not on the wall. With no more albums than tiles nothing swaps.
+
+The drift is a CSS animation (`DRIFT_PERIOD_MS` in `wall.js` sets its period), so the page's
+animation-frame loop stays stopped while idle, and a browser asked for reduced motion
+(`prefers-reduced-motion`) holds the wall still. A wall rebuilt mid-drift (a new answer, a
+turned screen) carries on from the drift's place on the page's clock, not from its start.
+The swaps change one tile at a time, in turn from the top left, each to the next cover not
+on the wall, the oldest followed by the newest again, so no cover is ever on two tiles.
+`SWAP_INTERVAL_MS` in `wall.js` sets the pace. The swaps are counted from the clock,
+starting when `/recent` answers, which is also when the timer starts (`idle_wall.js`), so
+each tick makes exactly one swap even when it fires late. A wall that never swaps redraws
+only its caption's age, every `CAPTION_INTERVAL_MS` (enough, since the age reads in
+minutes), and one with no caption either runs no timer at all. An unknown parameter,
+such as `?wall=`, is ignored.
+
 ### The lyrics pane
 
 - **The anchor.** The current timed line's center sits at `LYRIC_ANCHOR`, a third of the
-  pane's height, for the whole song. Before the first line starts, line 0 already waits at
-  the anchor, unmarked, so nothing jumps when it lights. Untimed text starts with its top
+  pane's height, for the whole song. Before the first sung line, the intro mark is the
+  current item there. Untimed text starts with its top
   at the anchor and climbs its own height over the song.
 - **The time header.** In the band above the anchor, for timed and untimed lyrics alike:
   elapsed and total as `m:ss / m:ss` (`h:mm:ss` from one hour), dimmed and small, with a
   hairline bar under it that fills over the song. It is written once a second, and the
   bar's one-second linear transition turns that into a steady glide. With no known
   duration it shows the elapsed time alone, and no bar.
-- **The end mark.** Timed lyrics close with a centered note, dim. It starts the median gap
+- **The end mark.** Timed lyrics close with a square (`■`), dim and left-aligned like the
+  lines, as the Monitor's lyrics do. It starts the median gap
   between the song's consecutive line starts after its last line (`END_MARK_FALLBACK_MS`,
   4 seconds, when it has fewer than two lines), and from then it is the current item: it
   takes the accent color and moves to the anchor like any line.
+- **The gap mark.** A wordless timed line mid-song, one that would otherwise draw blank
+  (its text blank, or every stamped word blank), draws a row of three notes (`♪ ♪ ♪`) in
+  its place, dim and left-aligned. It keeps the line's timing: it becomes current at the
+  line's start and moves to the anchor like any line, and highlights no word.
+- **The intro mark.** From 0:00 until the song's first sung line, one note (`♪`), three
+  times a line's size, so an intro fills the band above the first line. Every wordless line
+  before the first sung one folds into it, and a first line that starts late gets it too
+  (`withIntro` in `timed_list.js`); a song sung from 0:00 has none. It lights like the gap
+  mark. When no line is sung at all, a wordless line is a gap mark. The Monitor shows the
+  same marks, at its own size.
 - **Scrolling by hand.** A drag (mouse, touch, or pen alike) or a mouse wheel on the
   lyrics moves them by hand. While moved, the automatic scroll is frozen where it was when
   the input began; the text follows the pointer with no transition, and cannot be dragged
@@ -216,9 +319,11 @@ The page holds a screen Wake Lock where the browser offers one, in one of two mo
 
 By default an idle or stale page lets the screen sleep, which suits a screen that is also
 used for other things. `?awake=always` is for a dedicated display, such as a Raspberry Pi
-driving a screen that should show the page and nothing else. The browser drops the lock
-whenever the page is hidden, so the page asks again on becoming visible, but only while
-its mode wants the lock.
+driving a screen that should show the page and nothing else. Such a screen shows the cover
+wall while nothing plays, and the wall's drift and its swapping tiles keep any one
+picture from holding still on it for hours (_The cover wall_). The browser
+drops the lock whenever the page is hidden, so the page asks again on becoming visible, but
+only while its mode wants the lock.
 
 A browser offers the lock only on a secure origin, which the Mac's own
 `http://127.0.0.1:<port>/` should count as (browsers treat loopback as potentially
@@ -229,8 +334,8 @@ the tablet gets no lock in either mode: its own settings keep it awake.
 ### Setting up the tablet
 
 These are an iPad's settings; another tablet has the same two choices under its own names.
-These steps follow iPadOS's settings as documented; they have not yet been walked through
-on the tablet.
+These steps follow iPadOS's settings as documented; they have not been walked through on
+a tablet.
 
 1. Open the page's tablet address in Safari, and check it shows what the Mac is playing.
 2. Add it to the home screen: the Share button, then _Add to Home Screen_. The page then

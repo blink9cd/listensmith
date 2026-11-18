@@ -58,6 +58,21 @@ class FrameTest(FrameCase):
             (line,) = ln_status.session_lines(self.kit.host)
         self.assertIn("newest: ~/x;", line)
 
+    def test_the_home_is_written_as_its_token_before_the_reason_is_cut(self) -> None:
+        # A home longer than the cut: cutting first would leave a partial home path that
+        # no later redaction can match, so part of the real path would be printed.
+        conn = self.cache()
+        then = NOW_EPOCH - 3 * ln_cache.RETRY_FIRST_S
+        ln_cache.mark_cover_failed(conn, key="k", reason=f"{self.kit.home}/x", now=then)
+        cut = len(str(self.kit.home)) // 2
+        with (
+            mock.patch.object(store_report, "HOME_TOKEN", "~"),
+            mock.patch.object(ln_status, "QUOTED_REASON_MAX", cut),
+        ):
+            (line,) = ln_status.session_lines(self.kit.host)
+        self.assertIn("newest: ~/x;", line)
+        self.assertNotIn(str(self.kit.home)[:cut], line)
+
     def test_the_budget_is_the_shared_one(self) -> None:
         real = store_report.budgeted
         with mock.patch.object(store_report, "budgeted", side_effect=real) as shared:

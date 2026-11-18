@@ -12,14 +12,16 @@ rule copy `cover_art`'s matcher by intent, and tests hold the deletion, the char
 rule and the two fold steps below equal to the matcher's. A name with no letter, digit
 or mark keys by its own casefolded text, selectors already gone and judged before the
 folds so "&" is not "and",
-so "\u2764\ufe0f" keys as "\u2764", apart from "\u2b50\ufe0f", and only a blank name keys
-empty. NFKC runs again after casefold and once more on the finished key, as Unicode's
-caseless match does: casefold can split a letter into a base and marks (or an iota), and
-a deleted apostrophe can leave a letter beside a mark, which NFKC composes. Without them
-a key of "\u1f82\u0301" or "Writer\u2019\u0301s" would not key to itself, and `review`'s
-pasted key relies on that. A cover key is either `catalog-<digits>` (an Apple catalog ID)
-or `album-<hash>` (a hash of the artist's and the album's keys), so a key is always safe
-to use as a file name.
+so "\u2764\ufe0f" keys as "\u2764", apart from "\u2b50\ufe0f". So does a name the folds
+erase, as the matcher reads one: U+02BC MODIFIER LETTER APOSTROPHE is a letter, so "\u02bc"
+passes the word test, and then the folds delete it, so without this every such name keyed
+empty, one artist. Only a blank name keys empty. NFKC runs again after casefold and once
+more on the finished key, as Unicode's caseless match does: casefold can split a letter
+into a base and marks (or an iota), and a deleted apostrophe can leave a letter beside a
+mark, which NFKC composes. Without them a key of "\u1f82\u0301" or
+"Writer\u2019\u0301s" would not key to itself, and `review`'s pasted key relies on that.
+A cover key is either `catalog-<digits>` (an Apple catalog ID) or `album-<hash>` (a hash
+of the artist's and the album's keys), so a key is always safe to use as a file name.
 
 Judging Apple's or MusicBrainz's results is not keying: that stays with `cover_art`'s
 `normalize`. `legacy_album_cover_key` finds a cover override filed under the key schema 1
@@ -28,7 +30,9 @@ and digits only), so it reads a frozen private copy of that rule, never the live
 a stored key must not move when the matcher learns more scripts, or no stored cover
 would be found under it again. `schema_2_album_cover_key` does the same for schema 2's
 rule, without the selector deletion, whose keys kept a selector as a mark, and
-`schema_3_album_cover_key` for schema 3's, today's with a single NFKC.
+`schema_3_album_cover_key` for schema 3's, schema 4's with a single NFKC, and
+`schema_4_album_cover_key` for schema 4's, today's without the own-text key for a name
+the folds erase.
 
 Entry point assumptions: imported only; standard library alone, so it imports nothing of
 `cover_art`'s and puts nothing on `sys.path`.
@@ -100,6 +104,17 @@ _SCHEMA_3_SELECTORS: Final = dict.fromkeys(
 )
 
 
+# Key schema 4's name rule, frozen: today's rule, except that a name the folds erase
+# keyed empty. Keys made with it are stored on disk as overrides-file cover keys, so it
+# never changes; a test pins its outputs as literals. Its tables are its own copies.
+_SCHEMA_4_FOLDS: Final = str.maketrans(
+    {"&": " and ", "'": "", "\u2019": "", "\u02bc": ""}
+)
+_SCHEMA_4_SELECTORS: Final = dict.fromkeys(
+    [*range(0xFE00, 0xFE0F + 1), *range(0xE0100, 0xE01EF + 1)]
+)
+
+
 def bounded(text: str) -> str:
     """The first `NAME_MAX_CHARS` characters of `text`."""
     return text[:NAME_MAX_CHARS]
@@ -124,6 +139,11 @@ def _fold_case(text: str) -> str:
     return unicodedata.normalize("NFKC", text.casefold())
 
 
+def _own_text(folded: str) -> str:
+    """A name the word rule or the folds erase, as itself: whitespace single-spaced."""
+    return " ".join(folded.split())
+
+
 def _join_words(text: str) -> str:
     """Each run of non-word characters one space, then NFKC once more.
 
@@ -144,9 +164,10 @@ def name_key(text: str) -> str:
     if not any(_is_word_character(c) for c in folded):
         # A name of punctuation alone ("!!!", "&", "+/-") keys by its own text, decided
         # before the folds so that "&" stays apart from "and".
-        return " ".join(folded.split())
+        return _own_text(folded)
     # And once more on the words: a deleted apostrophe can leave a letter beside its mark.
-    return _join_words(folded.translate(_SPELLING_FOLDS))
+    # A name the folds erase ("\u02bc" alone) keys by its own text too, as in the matcher.
+    return _join_words(folded.translate(_SPELLING_FOLDS)) or _own_text(folded)
 
 
 def artist_key(name: str) -> str:
@@ -217,6 +238,29 @@ def _schema_3_name(text: str) -> str:
     return " ".join(
         "".join(c if _schema_3_is_word_character(c) else " " for c in spelled).split()
     )
+
+
+def _schema_4_is_word_character(char: str) -> bool:
+    """Schema 4's word rule: a letter or digit of any script, or a mark."""
+    return char.isalnum() or unicodedata.category(char).startswith(_MARK)
+
+
+def _schema_4_name(text: str) -> str:
+    """A name as key schema 4 read it: `name_key`, a name the folds erase keyed empty."""
+    plain = bounded(text.translate(_SCHEMA_4_SELECTORS))
+    folded = unicodedata.normalize(
+        "NFKC", unicodedata.normalize("NFKC", plain).casefold()
+    )
+    if not any(_schema_4_is_word_character(c) for c in folded):
+        return " ".join(folded.split())
+    spelled = folded.translate(_SCHEMA_4_FOLDS)
+    words = "".join(c if _schema_4_is_word_character(c) else " " for c in spelled)
+    return unicodedata.normalize("NFKC", " ".join(words.split()))
+
+
+def schema_4_album_cover_key(artist: str, album: str) -> str:
+    """The `album-<hash>` key schema 4 gave, of its frozen name rule (see the module)."""
+    return _album_hash_key(_schema_4_name(artist), _schema_4_name(album))
 
 
 def schema_3_album_cover_key(artist: str, album: str) -> str:

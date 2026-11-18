@@ -1,7 +1,7 @@
 """linernotes' two LaunchAgents: the watch loop, kept alive, and an optional daily bulk run.
 
 `watch_plist` runs `linernotes.py watch`, which launchd starts at load and restarts whenever
-it exits (L1); `daily_plist` runs `linernotes.py bulk` every day at `DAILY_TIME`. Both log
+it exits; `daily_plist` runs `linernotes.py bulk` every day at `DAILY_TIME`. Both log
 into `<data_dir>/linernotes/logs`, which `install` makes because launchd does not, and both
 name the interpreter and script of the checkout `install` runs from.
 

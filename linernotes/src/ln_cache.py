@@ -7,7 +7,7 @@ remembers how far into the store the last run read. A failed row carries a retry
 doubles from a day to a cap of a week; a `sure`, `review` or `no_match` row is held and never
 asked again until an override clears it.
 
-Schemas 2, 3 and 4 changed the artist and album keys (`ln_names`); opening an older cache
+Schemas 2 to 5 changed the artist and album keys (`ln_names`); opening an older cache
 moves each row to the key its stored names now give, in one transaction, and drops a row
 whose names are missing, whose new key another row already holds, or that names a photo or
 cover file (named after the old key, which another name may now fetch under), so that one
@@ -39,7 +39,8 @@ from ln_types import Verdict
 #: 2: the artist and album keys keep every script's letters and the qualifiers.
 #: 3: they delete variation selectors, so an emoji drawn two ways is one name.
 #: 4: they compose again what casefold splits off a letter, so a key keys to itself.
-SCHEMA_VERSION: Final = 4
+#: 5: a name the folds erase ("\u02bc" alone) keys by its own text, no longer as "".
+SCHEMA_VERSION: Final = 5
 RETRY_FIRST_S: Final = 86_400
 RETRY_CAP_S: Final = 7 * 86_400
 BUSY_TIMEOUT_MS: Final = 10_000

@@ -6,7 +6,7 @@
 // and wheel input add a manual offset (manual_scroll.js) that snaps back,
 // on one timer per pane that each input replaces.
 import { timeHeader } from "./clock.js";
-import { currentLine, endMarkMs } from "./lyrics.js";
+import { currentLine } from "./lyrics.js";
 import {
   NOT_MANUAL,
   dragTo,
@@ -21,6 +21,7 @@ import {
 } from "./manual_scroll.js";
 import { element } from "./panes.js";
 import { untimedFraction } from "./scroll.js";
+import { timedList } from "./timed_list.js";
 
 /** @typedef {import("./lyrics.js").LyricsDoc} LyricsDoc */
 /** @typedef {import("./lyrics.js").Line} Line */
@@ -30,8 +31,6 @@ import { untimedFraction } from "./scroll.js";
 export const LYRIC_ANCHOR = 1 / 3;
 
 const MS_PER_SECOND = 1000;
-const END_MARK = "♪";
-
 /**
  * The page's clock and timers, passed in so that tests can drive them.
  * @typedef {object} PageHost
@@ -84,47 +83,6 @@ function header(doc, durationKnown) {
     block.append(bar);
   }
   return { block, timeText, timeFill };
-}
-
-/**
- * One list item, its words in their own spans when stamped.
- * @param {Document} doc
- * @param {Line} line
- * @returns {{item: HTMLElement, words: HTMLElement[]}}
- */
-function lineItem(doc, line) {
-  // A record is data from the relay: anything but a list draws the line whole.
-  const stamped = Array.isArray(line.words) ? line.words : [];
-  if (stamped.length === 0) {
-    return { item: element(doc, "li", "line", line.text), words: [] };
-  }
-  const item = element(doc, "li", "line");
-  const words = stamped.map((word) => element(doc, "span", "word", word.text));
-  words.forEach((span, index) => {
-    item.append(...(index > 0 ? [" ", span] : [span]));
-  });
-  return { item, words };
-}
-
-/**
- * The timed list: every line, then the end mark, a centered note. Lines
- * that are not a list draw the end mark alone.
- * @param {Document} doc
- * @param {Line[] | undefined} given
- */
-function timedList(doc, given) {
-  const lines = Array.isArray(given) ? given : [];
-  const body = element(doc, "ol", "lyrics-timed");
-  const built = lines.map((line) => lineItem(doc, line));
-  const mark = element(doc, "li", "end-mark", END_MARK);
-  mark.setAttribute("aria-hidden", "true");
-  body.append(...built.map((entry) => entry.item), mark);
-  return {
-    body,
-    stamps: [...lines, { ms: endMarkMs(lines), text: END_MARK }],
-    items: [...built.map((entry) => entry.item), mark],
-    words: [...built.map((entry) => entry.words), []],
-  };
 }
 
 /**

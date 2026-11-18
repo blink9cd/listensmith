@@ -63,12 +63,12 @@ UNREADABLE_RECORD: Final = ""
 _PACE_OPEN_FLAGS: Final = (
     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 )
-#: HTTP statuses a service uses to say "go away" or "slow down" (ruling L4).
+#: HTTP statuses a service uses to say "go away" or "slow down".
 REFUSAL_STATUSES: Final = frozenset({403, 429, 503})
-#: Hosts whose refusal suggests a contact belongs in the User-Agent (ruling L4).
+#: Hosts whose refusal suggests a contact belongs in the User-Agent.
 _REFUSING_SUFFIXES: Final = (".wikimedia.org", ".wikipedia.org")
 _REFUSING_HOSTS: Final = frozenset({MUSICBRAINZ_HOST, "www.wikidata.org"})
-_L4_HINT: Final = "it may need a contact in the User-Agent (L4)"
+_CONTACT_HINT: Final = "it may need a contact in the User-Agent"
 _IMAGE_ACCEPT: Final = "application/json,image/*"
 #: Magic numbers of the three image formats the role keeps.
 _JPEG_MAGIC: Final = b"\xff\xd8\xff"
@@ -103,7 +103,7 @@ class FetchFailed(Exception):
 
 
 def user_agent(pyproject: Path = contract.PYPROJECT) -> str:
-    """`listensmith-linernotes/<version>` (ruling L4), the version read from `pyproject`.
+    """`listensmith-linernotes/<version>`, naming no contact; the version is read from `pyproject`.
 
     A manifest that cannot be read gives `listensmith-linernotes/unknown`, so a broken
     pyproject costs the User-Agent its version rather than stopping the fetch.
@@ -275,7 +275,7 @@ def _where(url: str) -> str:
 
 
 def _may_refuse(host: str | None) -> bool:
-    """Whether a 403, 429 or 503 from `host` is a refusal in the L4 sense."""
+    """Whether a 403, 429 or 503 from `host` is a refusal that may want a contact."""
     return host is not None and (
         host in _REFUSING_HOSTS or host.endswith(_REFUSING_SUFFIXES)
     )
@@ -286,7 +286,7 @@ def _http_failure(url: str, status: int) -> FetchFailed:
     refused = status in REFUSAL_STATUSES and _may_refuse(host)
     reason = f"{_where(url)} answered HTTP {status}"
     if refused:
-        reason = f"{reason}; {_L4_HINT}"
+        reason = f"{reason}; {_CONTACT_HINT}"
     return FetchFailed(reason, status=status, refused=refused)
 
 

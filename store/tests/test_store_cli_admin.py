@@ -1,4 +1,4 @@
-"""The store's admin commands through `store.main`: install, uninstall and status.
+"""The store's admin commands through `store.main`: install, uninstall, and status.
 
 Also every subcommand's `--help` (its defaults and its epilog), an unknown option, and
 the command line read from `sys.argv`. Every command runs on a fake host.
@@ -7,6 +7,7 @@ the command line read from `sys.argv`. Every command runs on a fake host.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sqlite3
@@ -23,6 +24,8 @@ import launchd_agent  # noqa: E402 - on sys.path once the fixtures are imported
 import store  # noqa: E402 - on sys.path once the fixtures are imported
 import store_agents  # noqa: E402 - on sys.path once the fixtures are imported
 import store_config  # noqa: E402 - on sys.path once the fixtures are imported
+import store_report  # noqa: E402 - on sys.path once the fixtures are imported
+import store_status  # noqa: E402 - on sys.path once the fixtures are imported
 import store_token  # noqa: E402 - on sys.path once the fixtures are imported
 
 #: Every subcommand the store's command line offers.
@@ -31,6 +34,10 @@ COMMANDS = ("serve", "import", "export", "correct", "status", "install", "uninst
 _COMMAND_ROW = re.compile(r"^\| `(?P<command>[a-z]+)` \|.*\| (?P<exits>[^|]*) \|$")
 #: An exit code as a help text states it.
 _STATED_CODE = re.compile(r"\b([0-2])\b")
+#: The Monitor's source holding its limit on a status command, from the project root.
+_STATUS_COMMANDS = Path("monitor/app/Sources/MonitorCore/StatusCommands.swift")
+#: That limit's declaration, in seconds.
+_MONITOR_LIMIT = re.compile(r"static let timeoutSeconds: Double = (?P<seconds>[0-9.]+)")
 
 
 def documented_exit_codes() -> dict[str, set[str]]:
@@ -267,6 +274,42 @@ class StatusCommandTests(unittest.TestCase):
         self.assertEqual(ran.code, 0)
         self.assertIn("listensmith store: needs attention -- the server agent", ran.out)
         self.assertEqual(cli.run_cli(self.kit, "status").code, 1)
+
+
+class StatusJsonTests(unittest.TestCase):
+    """status --json prints one JSON object and exits as status does."""
+
+    def setUp(self) -> None:
+        self.kit = kits.make_kit(self)
+
+    def test_json_is_one_line_with_the_text_forms_exit(self) -> None:
+        ran = cli.run_cli(self.kit, "status", "--json")
+        self.assertEqual(ran.code, cli.run_cli(self.kit, "status").code)
+        lines = ran.out.splitlines()
+        self.assertEqual(len(lines), 1)
+        made = json.loads(lines[0])
+        self.assertEqual((made["tool"], made["exit_code"]), ("store", ran.code))
+        self.assertEqual(made["verdict"], "cannot judge")
+
+    def test_json_gathers_within_the_json_budget_and_text_unbounded(self) -> None:
+        with mock.patch.object(
+            store_status, "gather_status", wraps=store_status.gather_status
+        ) as gathered:
+            cli.run_cli(self.kit, "status", "--json")
+            cli.run_cli(self.kit, "status")
+        budgets = [call.kwargs.get("budget_s") for call in gathered.call_args_list]
+        self.assertEqual(budgets, [store_report.JSON_BUDGET_S, None])
+
+    def test_the_json_budget_fits_inside_the_monitors_limit(self) -> None:
+        source = Path(store.__file__).resolve().parent.parent / _STATUS_COMMANDS
+        limit = _MONITOR_LIMIT.search(source.read_text("utf-8"))
+        assert limit is not None, f"no timeoutSeconds in {source}"
+        self.assertLess(store_report.JSON_BUDGET_S, float(limit["seconds"]))
+
+    def test_json_with_the_session_check_is_refused(self) -> None:
+        ran = cli.run_cli(self.kit, "status", "--json", "--session-check")
+        self.assertEqual((ran.code, ran.out), (2, ""))
+        self.assertIn("not allowed with", ran.err)
 
 
 class ParserTests(unittest.TestCase):

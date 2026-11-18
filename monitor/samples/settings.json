@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "python": "<the interpreter install ran under>",
+  "listensmith": "<absolute path of listensmith.py>",
+  "scrobbler": "<absolute path of scrobbler.py>",
+  "relay_url": "http://127.0.0.1:47832/"
+}

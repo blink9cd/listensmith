@@ -4,7 +4,8 @@
    the root's step-* and state-* classes; lyrics_pane.js writes two custom
    properties: --lyrics-shift (the offset that puts the current line at the
    anchor, a third down the pane) and --progress (the time bar's share
-   played). */
+   played). Idle draws the cover wall instead, sized and timed by its own
+   custom properties (below). */
 
 :root {
   --ink: #f4efe6;
@@ -13,6 +14,8 @@
   --ground: #0b0b0d;
   --tile: #1b1b20;
   --gap: clamp(0.75rem, 2.5vw, 2.5rem);
+  /* A timed line's size; the end mark shares it, the intro mark is 3 times it. */
+  --line-font: clamp(1.1rem, 2.8vw, 2.4rem);
 }
 
 html,
@@ -61,6 +64,106 @@ body {
 .layout-split.step-idle {
   display: block;
   padding: 0;
+}
+
+/* The cover wall, idle's screen: one square tile per recently played album,
+   up to twelve, as large as fit the screen, in centered rows (the last row
+   centered too) over the dark page, newest at the top left, with a caption
+   for the last listen over its foot. wall_pane.js sets the wall's
+   --wall-drift-px, the grid's --wall-tile (the tile's side), --wall-gap, and
+   --wall-width (a full row: the tiles and the gaps between them, so each row
+   wraps after the grid's column count), and the drift's --wall-drift-period
+   and --wall-drift-delay (its phase on the page's clock, so a rebuilt wall
+   carries on where the last one was). The grid overhangs each edge by the
+   drift's reach and is held to a row's width by max-width; with both insets
+   set, auto inline margins center it. */
+.wall {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* The whole grid drifts a few pixels over minutes, there and back, so a
+   screen kept awake never holds one picture still. A transform animation
+   runs on the compositor; the page's frame loop stays stopped. */
+.wall-grid {
+  position: absolute;
+  inset: calc(-1 * var(--wall-drift-px));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  gap: var(--wall-gap);
+  max-width: var(--wall-width, none);
+  margin-inline: auto;
+  animation: wall-drift var(--wall-drift-period, 240s) ease-in-out
+    var(--wall-drift-delay, 0s) infinite alternate;
+}
+
+@keyframes wall-drift {
+  from {
+    transform: translate(calc(-1 * var(--wall-drift-px)), 0);
+  }
+
+  to {
+    transform: translate(var(--wall-drift-px), calc(-1 * var(--wall-drift-px)));
+  }
+}
+
+/* Asked for less motion, the wall holds still; a swap's tile change is
+   instant and stays. */
+@media (prefers-reduced-motion: reduce) {
+  .wall-grid {
+    animation: none;
+  }
+}
+
+/* A fixed square, never stretched or shrunk by the row. It is dark until its
+   cover loads, and stays dark when none does. */
+.wall-tile {
+  flex: none;
+  width: var(--wall-tile);
+  height: var(--wall-tile);
+  overflow: hidden;
+  background: var(--tile);
+}
+
+.wall-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wall-caption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: clamp(1.5rem, 5vw, 4rem) var(--gap) var(--gap);
+  background: linear-gradient(transparent, rgb(0 0 0 / 80%));
+}
+
+.wall-caption > * {
+  margin: 0;
+  line-height: 1.3;
+}
+
+.wall-ago {
+  color: var(--ink-dim);
+  font-size: clamp(0.8rem, 1.4vw, 1.2rem);
+}
+
+.wall-track {
+  font-size: clamp(1rem, 2vw, 1.7rem);
+}
+
+.wall-title {
+  font-weight: 600;
+}
+
+.wall-artist {
+  color: var(--ink-dim);
 }
 
 .layout-split.step-art {
@@ -210,7 +313,7 @@ body {
 .line {
   margin: 0 0 0.6em;
   color: var(--ink-dim);
-  font-size: clamp(1.1rem, 2.8vw, 2.4rem);
+  font-size: var(--line-font);
   line-height: 1.25;
   transition: color 0.3s;
 }
@@ -223,18 +326,27 @@ body {
   color: var(--accent);
 }
 
-/* The end mark after the last line: a note, centered and dim, accented once
-   the song has passed it. */
+/* The end mark after the last line: a square, left-aligned like the lines
+   and dim, accented once the song has passed it. A wordless line mid-song
+   draws a row of three notes instead, the gap mark: it is a .line, so it
+   dims and lights like the lines around it. */
 .end-mark {
   color: var(--ink-dim);
-  font-size: clamp(1.1rem, 2.8vw, 2.4rem);
+  font-size: var(--line-font);
   line-height: 1.25;
-  text-align: center;
   transition: color 0.3s;
 }
 
 .end-mark.is-current {
   color: var(--accent);
+}
+
+/* A wordless line before the first sung line draws one note, the intro
+   mark: a .line, so it dims and lights like one, drawn 3 times a line's size
+   so the intro fills the band above the first line. */
+.intro-mark {
+  font-size: calc(var(--line-font) * 3);
+  line-height: 1;
 }
 
 /* Untimed text starts at the anchor and climbs its own height over the

@@ -1,8 +1,8 @@
-"""A track's lyrics in H8 and H10's order, from its sidecar files and its tags.
+"""A track's lyrics in order, from its sidecar files and its tags.
 
 `lyrics_for` takes the first of: a `<stem>.lrc` with a timed line, the file's SYLT, the
 untimed text of a stampless `.lrc`, a `<stem>.txt` sidecar, and the tags' unsynced lyrics.
-Else None. A timed `.lrc` beats SYLT even where both exist (H8), because the `.lrc` can
+Else None. A timed `.lrc` beats SYLT even where both exist, because the `.lrc` can
 carry word stamps and SYLT never does.
 
 The `.lrc` is read by `rl_lrc.read_lrc` and the `.txt` by `read_sidecar`, both through
@@ -94,7 +94,7 @@ def lyrics_for(
     *,
     on_problem: Callable[[str], None] = lambda _cls: None,
 ) -> Lyrics:
-    """The lyrics of the confined file `audio`, whose tags are `tags`, in H8/H10's order.
+    """The lyrics of the confined file `audio`, whose tags are `tags`, in priority order.
 
     `on_problem` is called with a sidecar's problem class when it exists but cannot be
     read; it never receives a path or any lyric text.

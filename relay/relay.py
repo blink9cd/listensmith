@@ -8,7 +8,7 @@ exception is a bug and propagates.
 
 The role's modules live in the private `src/` folder beside this file, with the `rl_`
 prefix. Importing this module puts `src/` on `sys.path`, and `rl_libs` there puts the
-shared libraries, the store, the contract and linernotes on it too.
+shared libraries, the store, the contract, and linernotes on it too.
 
 Entry point assumptions: run as a script, or imported for `main` by `listensmith.py`.
 """
@@ -31,6 +31,7 @@ import contract  # noqa: E402 - on sys.path once rl_libs is imported
 import help_formatter  # noqa: E402 - on sys.path once rl_libs is imported
 import launchd_agent  # noqa: E402 - on sys.path once rl_libs is imported
 import rl_agents  # noqa: E402 - on sys.path above
+import rl_app  # noqa: E402 - on sys.path above
 import rl_cli  # noqa: E402 - on sys.path above
 import rl_config  # noqa: E402 - on sys.path above
 import rl_host  # noqa: E402 - on sys.path above
@@ -55,11 +56,14 @@ _PREREQUISITES: Final = (
     f"{store_token.token_path(store_config.HELP_HOME)}, so "
     f"`{contract.DISPATCHER_COMMAND} store install` runs first; serve also needs the "
     f"config install writes, {rl_config.config_path(store_config.HELP_HOME)}. "
+    "install also runs under a framework build of Python (Homebrew's), with otool, "
+    "install_name_tool, and codesign on PATH and a signing identity set in "
+    f"{rl_app.signing_config(store_config.HELP_HOME)}, outside every checkout. "
     "See relay.md."
 )
 _TOP_EXITS: Final = (
     "Exit codes: 0 done or, for status, healthy; 1 status needs attention; 2 could not "
-    "run, refused, or, for status, not installed."
+    "run, refused, or, for status, cannot judge, not installed included."
 )
 
 _Commands: TypeAlias = "argparse._SubParsersAction[stdio_utf8.EscapingArgumentParser]"
@@ -73,7 +77,7 @@ def real_host() -> rl_host.Host:  # pragma: no cover - the real host seam
 def _subparser(
     commands: _Commands, name: str, summary: str, handler: rl_cli.Command, *, exits: str
 ) -> argparse.ArgumentParser:
-    """One subcommand, its handler and its exit codes."""
+    """One subcommand, its handler, and its exit codes."""
     parser = commands.add_parser(
         name,
         help=summary,
@@ -88,13 +92,21 @@ def _subparser(
 def _bind(text: str) -> str:
     """`--bind`'s value, checked: "" or an IP literal."""
     try:
-        return rl_cli.bind_address(text)
+        return rl_config.bind_address(text)
     except ValueError:
         raise argparse.ArgumentTypeError("must be an IP address") from None
 
 
+def _install_bind(text: str) -> str:
+    """`install --bind`'s value, checked: "" or 127.0.0.1, saying why not."""
+    try:
+        return rl_config.loopback_bind(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def _add_commands(commands: _Commands) -> None:
-    """serve, install, uninstall and status."""
+    """serve, install, uninstall, and status."""
     serve = _subparser(
         commands, "serve", "run the relay in the foreground, as the agent does",
         rl_cli.run_serve,
@@ -111,7 +123,8 @@ def _add_commands(commands: _Commands) -> None:
         help="never fetch an artist's info, so nothing leaves the Mac (the sample's form)",
     )  # fmt: skip
     install = _subparser(
-        commands, "install", "write the config and load the relay's agent",
+        commands, "install",
+        "build Listensmith Relay.app, write the config, and load the relay's agent",
         rl_cli.run_install, exits="0 installed; 2 refused or could not run.",
     )  # fmt: skip
     install.add_argument(
@@ -123,8 +136,14 @@ def _add_commands(commands: _Commands) -> None:
         "--local-name", metavar="NAME",
         help="the Mac's .local name a tablet reaches; scutil's LocalHostName when left out",
     )  # fmt: skip
+    install.add_argument(
+        "--bind", type=_install_bind, metavar="ADDRESS",
+        help="127.0.0.1 keeps the agent's relay to this Mac, and \"\" opens it to every "
+        "interface again; left out, the bind an earlier install recorded is kept (every "
+        "interface on a first install)",
+    )  # fmt: skip
     _subparser(
-        commands, "uninstall", "unload the agent; keep the config",
+        commands, "uninstall", "unload the agent and remove the app; keep the config",
         rl_cli.run_uninstall, exits="0 uninstalled; 2 could not run.",
     )  # fmt: skip
     status = _subparser(
@@ -133,10 +152,16 @@ def _add_commands(commands: _Commands) -> None:
         exits="0 healthy; 1 needs attention; 2 not installed or cannot judge; "
         "--session-check always 0.",
     )  # fmt: skip
-    status.add_argument(
+    # One form is for a person and one for a program, so argparse refuses the pair.
+    forms = status.add_mutually_exclusive_group()
+    forms.add_argument(
         "--session-check", action="store_true",
         help="print one line per problem, and nothing when healthy or not installed; "
         "always exit 0",
+    )  # fmt: skip
+    forms.add_argument(
+        "--json", action="store_true",
+        help="print the health as one JSON object, for a program; same exit codes",
     )  # fmt: skip
 
 

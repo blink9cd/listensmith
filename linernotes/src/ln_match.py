@@ -1,4 +1,4 @@
-"""Ruling L6: decide which MusicBrainz artist is the listener's, by name and by albums.
+"""Decide which MusicBrainz artist is the listener's, by name and by albums.
 
 A candidate is considered when its name or an alias has the seed's artist key, or, for a
 name that is not blank or only a qualifier, when `cover_art`'s `normalize` reads the two
@@ -57,7 +57,7 @@ def _names_seed(seed: ArtistSeed, candidate: Candidate) -> bool:
 
 
 def decide(seed: ArtistSeed, fetch: Fetcher) -> MatchResult:
-    """Search MusicBrainz for `seed` and decide per L6: sure only with one album-backed hit."""
+    """Search MusicBrainz for `seed` and decide: sure only with one album-backed hit."""
     verdicts = tuple(
         Verdict(c, album_matches(seed, c, release_groups(fetch, c.mbid)))
         for c in search_artists(fetch, seed.name)

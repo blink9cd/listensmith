@@ -36,7 +36,7 @@ sys.path.insert(0, str(_HERE))
 # itself and pass for an empty suite, which is the defect this guard exists to catch.
 _MIN_TESTS_BY_FILE: dict[str, int] = {
     "test_launchd_lifecycle.py": 18,
-    "test_launchd_reading.py": 23,
+    "test_launchd_reading.py": 33,
 }
 
 # This module's OWN tests: the guards below, which are the only reason the file exists.

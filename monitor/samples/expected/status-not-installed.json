@@ -1,0 +1,1 @@
+{"format": 1, "tool": "monitor", "exit_code": 2, "verdict": "cannot judge", "summary": "not installed", "rows": [["agent", "not installed"]], "reasons": [{"kind": "cannot judge", "text": "not installed"}]}

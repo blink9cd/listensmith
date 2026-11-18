@@ -3,7 +3,7 @@
 A pure state machine: no threads, no I/O and no clock of its own. The caller hands every
 record in with the relay's time of arrival, and asks for the shown state at the relay's
 time, so the Mac's clock (`measured_at`) and the relay's never mix: `measured_at` is read
-only to predict a record's position (C2), never to age it.
+only to predict a record's position, never to age it.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`; no side effects.
 """
@@ -26,7 +26,7 @@ MAX_PLAYERS: Final = 16
 
 
 def position_at(record: NowRecord, now: float) -> float:
-    """Where `record`'s play is at `now`, read on the same clock as `measured_at` (C2).
+    """Where `record`'s play is at `now`, read on the same clock as `measured_at`.
 
     A playing or buffering record runs forward at its rate, capped at the duration when it
     is known; a clock behind `measured_at` never runs it backward. Any other state holds.
@@ -59,7 +59,7 @@ class _Seen:
 
 
 class Feed:
-    """The newest record of each player (H7), and which one the pages follow (C4, M14)."""
+    """The newest record of each player, and which one the pages follow."""
 
     def __init__(self, *, stale_after_s: float, idle_after_s: float) -> None:
         """An empty feed: nothing followed, so idle until the first record arrives."""

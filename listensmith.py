@@ -53,7 +53,12 @@ import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 
 #: Each role, and the folder (and entry module) that answers it.
 COMMANDS: Final[Mapping[str, str]] = MappingProxyType(
-    {"store": "store", "linernotes": "linernotes", "relay": "relay"}
+    {
+        "store": "store",
+        "linernotes": "linernotes",
+        "relay": "relay",
+        "monitor": "monitor",
+    }
 )
 #: Each role's one line in the dispatcher's help; the role's own --help says the rest.
 _SUMMARIES: Final[Mapping[str, str]] = MappingProxyType(
@@ -61,6 +66,7 @@ _SUMMARIES: Final[Mapping[str, str]] = MappingProxyType(
         "store": "the local listen log: serve, import, export, correct, status, install, and uninstall",
         "linernotes": "artist info and streamed covers",
         "relay": "the now-playing relay and the live page",
+        "monitor": "the menu-bar app: build, install, uninstall, and status",
     }
 )
 #: The program name a role is handed is this, then the role's: the command a reader

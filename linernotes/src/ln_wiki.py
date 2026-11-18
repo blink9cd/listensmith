@@ -2,7 +2,7 @@
 
 Three lookups, each a pure parser over the decoded JSON plus a thin fetch around it. The
 parsers take `object`, never raise, and answer `None` for anything malformed, because the
-documents come from the network. Under ruling L5 a non-free lead image is kept and marked,
+documents come from the network. A non-free lead image is kept and marked,
 so the page query sends `pilicense=any` (without it PageImages returns free images only).
 Only a QID, a page title and a file name ever leave the Mac. The extract, the author and the
 license lose their control and format characters (`ln_http.remote_text`) before they are

@@ -315,7 +315,7 @@ class CappedReasonTest(StatusCase):
         )
         (line,) = ln_status.session_lines(self.kit.host)
         self.assertIn(f"ws/2/artist/{mbid} answered HTTP 503", line)
-        self.assertIn("it may need a contact in the User-Agent (L4)", line)
+        self.assertIn("it may need a contact in the User-Agent", line)
 
     def assert_capped_in_session_line(self) -> str:
         (line,) = ln_status.session_lines(self.kit.host)

@@ -1,9 +1,10 @@
-"""Tests for rl_resources: the JSON of a shown track's lyrics and artist panel."""
+"""Tests for rl_resources: the page files' build id, and a shown track's lyrics and artist."""
 
 from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from typing import Final
 
 import _rl_fixtures
 import ln_read
@@ -66,6 +67,38 @@ class ArtistJsonTest(unittest.TestCase):
             {"name": ARTIST, "summary": None, "page_url": None, "photo": False,
              "credit": None},
         )  # fmt: skip
+
+
+JS: Final = "text/javascript; charset=utf-8"
+
+
+class BuildIdTest(unittest.TestCase):
+    """The id names the page's files, so a page can tell a new build from its own."""
+
+    def test_the_same_files_give_the_same_short_hex_id(self) -> None:
+        files = {"page/a.js": (b"one", JS), "page/b.js": (b"two", JS)}
+        build = rl_resources.build_id(files)
+        self.assertEqual(build, rl_resources.build_id(dict(reversed(files.items()))))
+        self.assertEqual(len(build), rl_resources.BUILD_ID_LENGTH)
+        self.assertEqual(build, build.lower())
+        int(build, 16)  # raises unless it is hex
+
+    def test_a_changed_byte_changes_the_id(self) -> None:
+        before = rl_resources.build_id({"page/a.js": (b"one", JS)})
+        self.assertNotEqual(before, rl_resources.build_id({"page/a.js": (b"onf", JS)}))
+
+    def test_a_name_and_its_bytes_cannot_trade_characters(self) -> None:
+        # Length prefixes keep "ab" + "c" apart from "a" + "bc".
+        self.assertNotEqual(
+            rl_resources.build_id({"ab": (b"c", JS)}),
+            rl_resources.build_id({"a": (b"bc", JS)}),
+        )
+
+    def test_a_renamed_file_changes_the_id(self) -> None:
+        self.assertNotEqual(
+            rl_resources.build_id({"page/a.js": (b"one", JS)}),
+            rl_resources.build_id({"page/b.js": (b"one", JS)}),
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

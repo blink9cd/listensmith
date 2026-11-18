@@ -6,6 +6,10 @@
 // record, or duration), a root class is touched only when it differs, and
 // the lyrics pane does the least work a frame allows (lyrics_pane.js).
 //
+// Idle draws the cover wall (wall_pane.js) once idle_wall.js has fetched its
+// answer, and nothing before; the wall is rebuilt only for a new answer,
+// grid, or mode, and otherwise only the tile a swap changed is touched.
+//
 // The root keeps its layout class (`layout-split`); draw() owns only the
 // `step-*` and `state-*` classes beside it, so a second layout later is a
 // stylesheet and a class toggle, not a rewrite.
@@ -17,6 +21,7 @@ import {
   captionSignature,
   element,
 } from "./panes.js";
+import { updateWall, wallPane } from "./wall_pane.js";
 
 /** @typedef {import("./steps.js").View} View */
 /** @typedef {import("./steps.js").Track} Track */
@@ -25,6 +30,19 @@ import {
 /** @typedef {import("./panes.js").ArtistInfo} ArtistInfo */
 /** @typedef {import("./lyrics_pane.js").PageHost} PageHost */
 /** @typedef {import("./lyrics_pane.js").LyricsPane} LyricsPane */
+/** @typedef {import("./wall.js").RecentAnswer} RecentAnswer */
+/** @typedef {import("./wall.js").WallGrid} WallGrid */
+
+/**
+ * What the idle wall needs: the relay's `/recent` answer once fetched (none
+ * before, which draws nothing), the grid for the screen, and its look.
+ * @typedef {object} WallData
+ * @property {RecentAnswer | undefined} recent
+ * @property {WallGrid} grid
+ * @property {number} nowMs  the page's monotonic clock
+ * @property {number} sinceMs  how long ago the answer arrived
+ * @property {() => void} [lost]  told when a cover fails its retry too
+ */
 
 /**
  * What one draw needs: the event's view, the live position, the records
@@ -36,6 +54,7 @@ import {
  * @property {LyricsDoc} [lyrics]
  * @property {ArtistInfo} [artist]
  * @property {PageHost} [host]
+ * @property {WallData} [wall]  read only while idle
  */
 
 /**
@@ -56,6 +75,7 @@ import {
  * @property {Built | null} caption
  * @property {Built | null} right
  * @property {LyricsPane | null} lyrics  the right pane's state, when it is lyrics
+ * @property {Built | null} wall  the cover wall, while idle
  */
 
 /** @type {WeakMap<HTMLElement, RootState>} */
@@ -96,6 +116,7 @@ function stateOf(root) {
       caption: null,
       right: null,
       lyrics: null,
+      wall: null,
     };
     roots.set(root, state);
   }
@@ -116,9 +137,11 @@ export function draw(root, step, state, data) {
   setModifier(root, held, "step-", shown);
   setModifier(root, held, "state-", state);
   if (shown === "idle") {
-    clear(root, held);
+    clearTrack(held);
+    placeWall(root, held, data.wall, data.host?.after);
     return;
   }
+  dropWall(held);
   placeLeft(root, held, data.view);
   placeRight(root, held, shown, data);
   if (held.lyrics) {
@@ -148,13 +171,13 @@ function setModifier(root, held, prefix, value) {
 }
 
 /**
- * Idle is a plain dark screen: nothing at all.
- * @param {HTMLElement} root
+ * Take down the track's panes, for idle.
  * @param {RootState} held
  */
-function clear(root, held) {
+function clearTrack(held) {
   held.lyrics?.dispose();
-  root.replaceChildren();
+  held.left?.remove();
+  held.right?.node.remove();
   Object.assign(held, {
     left: null,
     art: null,
@@ -162,6 +185,41 @@ function clear(root, held) {
     right: null,
     lyrics: null,
   });
+}
+
+/**
+ * Take down the cover wall, on leaving idle or losing its answer.
+ * @param {RootState} held
+ */
+function dropWall(held) {
+  held.wall?.node.remove();
+  held.wall = null;
+}
+
+/**
+ * The idle screen: the cover wall for the answer held, rebuilt only for a
+ * new answer or grid (a turned screen), else brought to the time; nothing before the
+ * answer arrives.
+ * @param {HTMLElement} root
+ * @param {RootState} held
+ * @param {WallData | undefined} wall
+ * @param {PageHost["after"]} [after]  the page's timer, for a cover's retry
+ */
+function placeWall(root, held, wall, after) {
+  const recent = wall?.recent;
+  if (!wall || !recent) {
+    dropWall(held);
+    return;
+  }
+  const { grid } = wall;
+  const before = held.wall;
+  const sign = [recent, grid.cols, grid.rows, grid.size];
+  held.wall = rebuilt(root, before, sign, () =>
+    wallPane(root.ownerDocument, recent, grid, wall, after),
+  );
+  if (held.wall === before) {
+    updateWall(held.wall.node, recent, wall, after);
+  }
 }
 
 /**

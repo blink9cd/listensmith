@@ -9,7 +9,7 @@ the command's refusal exit; any other exception is a bug and propagates.
 
 The role's modules live in the private `src/` folder beside this file, with the `ln_`
 prefix. Importing this module puts `src/` on `sys.path`, and `ln_libs` there puts the
-shared libraries, the store and `cover_art` on it too.
+shared libraries, the store, and `cover_art` on it too.
 
 Entry point assumptions: run as a script, or imported for `main` by `listensmith.py`.
 """
@@ -56,12 +56,14 @@ _PREREQUISITES: Final = (
     "pyproject.toml, with its pinned mutagen; macOS for the agents (install, uninstall, "
     f"status). The config is {ln_paths.config_path(store_config.HELP_HOME)}; the "
     "cache, photos, "
-    "covers and overrides are in the store's data folder, under linernotes/. "
+    "covers, and overrides are in the store's data folder, under linernotes/. "
     "See linernotes.md."
 )
 _TOP_EXITS: Final = (
-    "Exit codes: 0 done; 1 a finding (a failed artist, a refusal) or, for status, needs "
-    "attention; 2 could not run or, for status, not installed."
+    "Exit codes: 0 done; 1 a finding (a failed artist, or a refusal by override, fetch "
+    "--mbid, or fetch --artist) or, for status, needs attention; 2 could not run, "
+    "refused by any other command, or, for status, cannot judge, not installed "
+    "included."
 )
 
 _Commands: TypeAlias = "argparse._SubParsersAction[stdio_utf8.EscapingArgumentParser]"
@@ -81,7 +83,7 @@ def _subparser(
     refusal: int,
     exits: str,
 ) -> argparse.ArgumentParser:
-    """One subcommand, its handler, the exit its refusals take and its exit codes."""
+    """One subcommand, its handler, the exit its refusals take, and its exit codes."""
     parser = commands.add_parser(
         name,
         help=summary,
@@ -94,12 +96,12 @@ def _subparser(
 
 
 def _add_run_commands(commands: _Commands) -> None:
-    """bulk, watch and fetch."""
+    """bulk, watch, and fetch."""
     bulk = _subparser(
         commands, "bulk", "fetch every artist in the albums folder not yet held",
         ln_cli.run_bulk, refusal=ln_cli.EXIT_CANNOT,
         exits="0 done; 1 an artist failed; 2 could not run (no albums folder, the lock "
-        "held past the wait, a bad config or overrides file).",
+        "held past the wait, or a bad config or overrides file).",
     )  # fmt: skip
     bulk.add_argument(
         "--albums", type=Path, metavar="DIR",
@@ -122,7 +124,7 @@ def _add_run_commands(commands: _Commands) -> None:
     fetch = _subparser(
         commands, "fetch", "fetch one artist now (the relay's entry point)",
         ln_cli.run_fetch, refusal=ln_cli.EXIT_CANNOT,
-        exits="0 sure, review, no match or already held; 1 failed or refused; "
+        exits="0 sure, review, no match, or already held; 1 failed or refused; "
         "2 could not run.",
     )  # fmt: skip
     fetch.add_argument("--artist", required=True, metavar="NAME", help="the artist")
@@ -136,7 +138,7 @@ def _add_run_commands(commands: _Commands) -> None:
 
 
 def _add_owner_commands(commands: _Commands) -> None:
-    """review, override and show."""
+    """review, override, and show."""
     _subparser(
         commands, "review", "list the unsure artists and missed covers, with answers",
         ln_cli.run_review, refusal=ln_cli.EXIT_CANNOT,
@@ -145,7 +147,7 @@ def _add_owner_commands(commands: _Commands) -> None:
     override = _subparser(
         commands, "override", "record your own answer for an artist or a cover",
         ln_cli_override.run_override, refusal=ln_cli.EXIT_REFUSED,
-        exits="0 saved; 1 refused (a bad value, file or overrides file); 2 usage.",
+        exits="0 saved; 1 refused (a bad value, file, or overrides file); 2 usage.",
     )  # fmt: skip
     override.add_argument("--artist", metavar="NAME", help="the artist ruled on")
     answers = override.add_mutually_exclusive_group()
@@ -165,7 +167,7 @@ def _add_owner_commands(commands: _Commands) -> None:
         "--photo",
         type=Path,
         metavar="FILE",
-        help="a jpg, png or webp photo to show instead",
+        help="a jpg, png, or webp photo to show instead",
     )
     override.add_argument(
         "--photo-credit", metavar="TEXT", help="the credit shown with --photo"
@@ -177,7 +179,7 @@ def _add_owner_commands(commands: _Commands) -> None:
         "--image",
         type=Path,
         metavar="FILE",
-        help="the jpg, png or webp for --cover-key",
+        help="the jpg, png, or webp for --cover-key",
     )
     show = _subparser(
         commands, "show", "print what is held for an artist, overrides applied",
@@ -188,17 +190,23 @@ def _add_owner_commands(commands: _Commands) -> None:
 
 
 def _add_admin_commands(commands: _Commands) -> None:
-    """status, install and uninstall."""
+    """status, install, and uninstall."""
     status = _subparser(
         commands, "status", "show linernotes' health",
         ln_cli.run_status, refusal=ln_cli.EXIT_CANNOT,
         exits="0 healthy; 1 needs attention; 2 not installed or cannot judge; "
         "--session-check always 0.",
     )  # fmt: skip
-    status.add_argument(
+    # One form is for a person and one for a program, so argparse refuses the pair.
+    forms = status.add_mutually_exclusive_group()
+    forms.add_argument(
         "--session-check", action="store_true",
         help="print one line per problem, and nothing when healthy or not installed; "
         "always exit 0",
+    )  # fmt: skip
+    forms.add_argument(
+        "--json", action="store_true",
+        help="print the health as one JSON object, for a program; same exit codes",
     )  # fmt: skip
     install = _subparser(
         commands, "install", "write the config and load the watch agent",
@@ -215,7 +223,7 @@ def _add_admin_commands(commands: _Commands) -> None:
         "without it one is removed",
     )  # fmt: skip
     _subparser(
-        commands, "uninstall", "unload both agents; keep the cache, overrides and config",
+        commands, "uninstall", "unload both agents; keep the cache, overrides, and config",
         ln_cli.run_uninstall, refusal=ln_cli.EXIT_CANNOT,
         exits="0 uninstalled; 2 could not run.",
     )  # fmt: skip
@@ -225,7 +233,10 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """The command line, named `prog` (argv[0]'s file name when None)."""
     parser = stdio_utf8.EscapingArgumentParser(
         prog=prog,
-        description="listensmith linernotes: artist info and album covers, found ahead.",
+        description=(
+            "listensmith linernotes: artist info and album covers, fetched before the "
+            "live page needs them."
+        ),
         epilog=f"{_PREREQUISITES} {_TOP_EXITS}",
         formatter_class=help_formatter.UnsetHidingFormatter,
     )

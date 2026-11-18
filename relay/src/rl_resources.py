@@ -1,7 +1,9 @@
 """What the read routes answer: the page's files, and a shown track's lyrics and artist.
 
 `load_static` reads the page's files once, at start, with each one's content type, and
-`CSP` is the policy every answer carries for them.
+`CSP` is the policy every answer carries for them. `build_id` names those files as read, and
+`build_frame` is the `build` event each stream opens with, so a page told a different id
+on reconnect knows the relay now serves newer files.
 
 `lyrics_json` is what `/lyrics/<key>` answers: `{"kind": "timed", "lines": [...]}` with
 each line's `ms`, `text` and `words` (empty when the line has no word stamps),
@@ -15,11 +17,13 @@ pure functions with no side effects.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final
 
 import rl_libs  # noqa: F401 - puts linernotes' src/ on sys.path before ln_read
+import rl_events
 from ln_read import ArtistInfo
 from rl_types import Line, Lyrics, TimedLyrics
 
@@ -52,8 +56,13 @@ STATIC_FILES: Final = (
     "page/frame_loop.js",
     "page/manual_scroll.js",
     "page/panes.js",
+    "page/timed_list.js",
     "page/lyrics_pane.js",
     "page/render.js",
+    "page/wall.js",
+    "page/wall_pane.js",
+    "page/idle_wall.js",
+    "page/build.js",
     "page/stream.js",
     "page/main.js",
 )
@@ -71,6 +80,33 @@ def load_static(live_dir: Path, names: Sequence[str]) -> dict[str, tuple[bytes, 
         )
         for name in names
     }
+
+
+#: The event each stream opens with, naming the page files the relay serves.
+BUILD_EVENT: Final = "build"
+#: How many hex digits of the files' SHA-256 the build id keeps: 64 bits, which no two
+#: builds a page could meet will share by chance.
+BUILD_ID_LENGTH: Final = 16
+
+
+def build_id(static: Mapping[str, tuple[bytes, str]]) -> str:
+    """A short hex name for the page's files `static`, as `load_static` read them.
+
+    The same names and bytes always give the same id, in any order, so a relay restarted
+    with unchanged files tells no page to reload. Each name and body goes in with its
+    length first, so no name can trade characters with the bytes beside it.
+    """
+    digest = hashlib.sha256()
+    for name in sorted(static):
+        for part in (name.encode("utf-8"), static[name][0]):
+            digest.update(len(part).to_bytes(8, "big"))
+            digest.update(part)
+    return digest.hexdigest()[:BUILD_ID_LENGTH]
+
+
+def build_frame(static: Mapping[str, tuple[bytes, str]]) -> bytes:
+    """The `build` event naming `static`, which every event stream opens with."""
+    return rl_events.frame_event(BUILD_EVENT, {"id": build_id(static)})
 
 
 def line_json(line: Line) -> dict[str, object]:
