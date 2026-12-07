@@ -1,21 +1,30 @@
-/* The live page: one landscape layout, the art and its caption left, the
-   lyrics right. Every size is a clamp() of the viewport, so a smaller
-   dedicated screen keeps the same layout at a smaller scale. render.js sets
-   the root's step-* and state-* classes; lyrics_pane.js writes two custom
-   properties: --lyrics-shift (the offset that puts the current line at the
-   anchor, a third down the pane) and --progress (the time bar's share
+/* The live page: tiles in a grid, one per cell of the device's setup, by
+   default the Cover tile (the art, its timer, and the caption) beside the
+   Lyrics tile. Every
+   size is a clamp() of the viewport, so a smaller dedicated screen keeps the
+   same layout at a smaller scale. render.js sets the root's step-* and
+   state-* classes, and tiles.js its shape-* class and a section.tile per
+   tile. The page writes two custom properties: --lyrics-shift
+   (lyrics_pane.js: the offset that puts the current line at the anchor, a
+   third down the pane) and --progress (timer.js: the time bar's share
    played). Idle draws the cover wall instead, sized and timed by its own
-   custom properties (below). */
+   custom properties (below). The views inside the tiles are styled in
+   views.css, which index.html links after this file. */
 
 :root {
   --ink: #f4efe6;
   --ink-dim: #8c877f;
-  --accent: #ffd27a;
+  /* The icon's light copper: the guitar's own top stop. */
+  --accent: #f7b98f;
   --ground: #0b0b0d;
   --tile: #1b1b20;
   --gap: clamp(0.75rem, 2.5vw, 2.5rem);
   /* A timed line's size; the end mark shares it, the intro mark is 3 times it. */
   --line-font: clamp(1.1rem, 2.8vw, 2.4rem);
+  /* The timer's type, wherever it is drawn (under the cover, in a footer). */
+  --time-font: clamp(0.75rem, 1.2vw, 1rem);
+  --time-line: 1.25;
+  --time-gap: clamp(0.2rem, 0.5vw, 0.4rem);
 }
 
 html,
@@ -43,7 +52,6 @@ body {
 
 .layout-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--gap);
   box-sizing: border-box;
   height: 100vh;
@@ -64,6 +72,91 @@ body {
 .layout-split.step-idle {
   display: block;
   padding: 0;
+}
+
+/* The layouts (tiles.js puts one on the root, and the picker on
+   its drawing of the cells): One fills the screen; Two, Three, and Four
+   split it into even halves both ways, Four two by two on any screen. Two
+   and Three turn with the screen: on a wide one Two is side by side and
+   Three's first cell the left half beside two quarters; on an upright one
+   Two is one above the other and Three's first cell the top half over two
+   quarters. No layout changes for a small screen. The first-cell
+   rules name both the tile and the picker's cell button, so the picker's
+   drawing of Three follows them too. */
+.shape-one {
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.shape-two,
+.shape-three,
+.shape-four {
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+@media (orientation: landscape) {
+  .shape-two {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .shape-three > .tile:first-child,
+  .shape-three > .picker-cell:first-child {
+    grid-row: span 2;
+  }
+}
+
+@media (orientation: portrait) {
+  .shape-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shape-three > .tile:first-child,
+  .shape-three > .picker-cell:first-child {
+    grid-column: span 2;
+  }
+}
+
+/* A tile holds one view, which fills it. It is a size container, so a view
+   can size from its tile rather than the screen (the artist photo below). */
+.tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+}
+
+.tile > * {
+  flex: 1 1 0;
+}
+
+/* A cell whose view has nothing to show: a quiet line naming what is
+   missing under its view's line icon, the
+   two centered as a column in its tile, sized from the tile. */
+.cell-note {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.4rem, 2cqmin, 0.9rem);
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: var(--gap);
+  color: var(--ink-dim);
+  font-size: clamp(0.9rem, 4.5cqmin, 1.5rem);
+  text-align: center;
+}
+
+/* The note's icon: stroked in the note's dim color, about twice its text. */
+.cell-icon {
+  flex: none;
+  width: clamp(2rem, 10cqmin, 3.5rem);
+  height: clamp(2rem, 10cqmin, 3.5rem);
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* The cover wall, idle's screen: one square tile per recently played album,
@@ -141,7 +234,15 @@ body {
   bottom: 0;
   left: 0;
   padding: clamp(1.5rem, 5vw, 4rem) var(--gap) var(--gap);
-  background: linear-gradient(transparent, rgb(0 0 0 / 80%));
+  /* The caption sits on arbitrary cover art, so the scrim darkens early
+     enough to sit under the age line too, and a soft shadow carries the
+     contrast on the brightest covers. */
+  background: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 60%) 35%,
+    rgb(0 0 0 / 85%)
+  );
+  text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
 }
 
 .wall-caption > * {
@@ -149,8 +250,15 @@ body {
   line-height: 1.3;
 }
 
+/* --ink-dim is tuned for the solid ground; over art the secondary lines use
+   a translucent --ink instead, which stays quieter than the title while
+   keeping its contrast. */
+.wall-ago,
+.wall-artist {
+  color: rgb(244 239 230 / 72%);
+}
+
 .wall-ago {
-  color: var(--ink-dim);
   font-size: clamp(0.8rem, 1.4vw, 1.2rem);
 }
 
@@ -162,236 +270,7 @@ body {
   font-weight: 600;
 }
 
-.wall-artist {
-  color: var(--ink-dim);
-}
-
-.layout-split.step-art {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 .layout-split.state-stale {
   opacity: 0.4;
   filter: grayscale(0.6);
-}
-
-/* The art pane: the art's frame takes the height the caption leaves, so
-   the art shrinks for the caption and is never covered by it. The frame is
-   a size container so the placeholder can measure both of its sides. */
-.art-pane {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(0.4rem, 1.2vw, 1rem);
-  min-height: 0;
-}
-
-.art-frame {
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: center;
-  min-height: 0;
-  container-type: size;
-}
-
-.art {
-  box-sizing: border-box;
-  height: 100%;
-  max-width: 100%;
-  aspect-ratio: 1;
-  object-fit: contain;
-}
-
-/* A div has no object-fit, so the image's height and max-width clamp would
-   stretch it: the plain tile takes the pane's smaller side instead. */
-.art-placeholder {
-  box-sizing: border-box;
-  width: min(100cqw, 100cqh);
-  height: auto;
-  aspect-ratio: 1;
-  border-radius: clamp(0.25rem, 0.8vw, 0.75rem);
-  background: var(--tile);
-}
-
-/* The caption under the art: the title large, the artist, and a dimmed
-   album and year line. Centered under the art, wrapping rather than
-   overflowing at a narrow width. */
-.caption {
-  flex: none;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-.caption > * {
-  margin: 0;
-  line-height: 1.25;
-}
-
-.caption-title {
-  font-size: clamp(1.1rem, 2.6vw, 2.2rem);
-  font-weight: 600;
-}
-
-.favorite {
-  color: var(--accent);
-}
-
-.caption-artist {
-  font-size: clamp(0.95rem, 1.9vw, 1.6rem);
-}
-
-.caption-meta {
-  color: var(--ink-dim);
-  font-size: clamp(0.8rem, 1.4vw, 1.2rem);
-}
-
-/* The lyrics pane: the text slides so the current line sits at the anchor,
-   a third down. A drag or wheel moves it by hand (touch-action keeps a
-   touch drag from scrolling or zooming the page), and while a pointer is
-   down the transition is off so the text tracks it. */
-.lyrics-pane {
-  position: relative;
-  min-height: 0;
-  overflow: hidden;
-  touch-action: none;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.lyrics-timed,
-.lyrics-untimed {
-  position: relative;
-  margin: 0;
-  padding: 0;
-  transform: translateY(var(--lyrics-shift, 0));
-  transition: transform 0.4s ease-out;
-}
-
-.lyrics-pane.is-dragging > .lyrics-timed,
-.lyrics-pane.is-dragging > .lyrics-untimed {
-  transition: none;
-}
-
-.lyrics-timed {
-  list-style: none;
-}
-
-/* The time header, in the band above the anchor: elapsed / total, dimmed
-   and small, and a hairline bar. The bar is written once a second, and its
-   one-second linear transition makes that a steady glide. Passing lines
-   slide under it. */
-.time-header {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 1;
-  padding-bottom: clamp(0.3rem, 0.8vw, 0.6rem);
-  background: var(--ground);
-}
-
-.time-text {
-  margin: 0 0 clamp(0.2rem, 0.5vw, 0.4rem);
-  color: var(--ink-dim);
-  font-size: clamp(0.75rem, 1.2vw, 1rem);
-  font-variant-numeric: tabular-nums;
-}
-
-.time-bar {
-  height: 1px;
-  background: var(--tile);
-}
-
-.time-fill {
-  height: 100%;
-  background: var(--ink-dim);
-  transform: scaleX(var(--progress, 0));
-  transform-origin: left;
-  transition: transform 1s linear;
-}
-
-.line {
-  margin: 0 0 0.6em;
-  color: var(--ink-dim);
-  font-size: var(--line-font);
-  line-height: 1.25;
-  transition: color 0.3s;
-}
-
-.line.is-current {
-  color: var(--ink);
-}
-
-.word.is-current-word {
-  color: var(--accent);
-}
-
-/* The end mark after the last line: a square, left-aligned like the lines
-   and dim, accented once the song has passed it. A wordless line mid-song
-   draws a row of three notes instead, the gap mark: it is a .line, so it
-   dims and lights like the lines around it. */
-.end-mark {
-  color: var(--ink-dim);
-  font-size: var(--line-font);
-  line-height: 1.25;
-  transition: color 0.3s;
-}
-
-.end-mark.is-current {
-  color: var(--accent);
-}
-
-/* A wordless line before the first sung line draws one note, the intro
-   mark: a .line, so it dims and lights like one, drawn 3 times a line's size
-   so the intro fills the band above the first line. */
-.intro-mark {
-  font-size: calc(var(--line-font) * 3);
-  line-height: 1;
-}
-
-/* Untimed text starts at the anchor and climbs its own height over the
-   song (the shift lyrics_pane.js writes), so its last line arrives as the song
-   ends. */
-.lyrics-untimed {
-  font-size: clamp(1rem, 2.2vw, 1.9rem);
-  line-height: 1.4;
-  white-space: pre-line;
-}
-
-/* The artist panel: photo, summary, credit line, and the Read more link. */
-.artist-panel {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: clamp(0.5rem, 1.5vw, 1.25rem);
-  min-height: 0;
-  overflow: hidden;
-}
-
-.artist-photo {
-  max-width: 100%;
-  max-height: 45vh;
-  object-fit: contain;
-  align-self: flex-start;
-}
-
-.artist-summary {
-  margin: 0;
-  font-size: clamp(0.95rem, 1.8vw, 1.5rem);
-  line-height: 1.45;
-}
-
-.artist-credit {
-  margin: 0;
-  color: var(--ink-dim);
-  font-size: clamp(0.7rem, 1.1vw, 0.95rem);
-}
-
-.artist-credit a,
-.artist-more {
-  color: var(--accent);
-}
-
-.artist-more {
-  font-size: clamp(0.9rem, 1.5vw, 1.2rem);
 }

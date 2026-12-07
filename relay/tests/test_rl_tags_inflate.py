@@ -9,7 +9,6 @@ module uses. Every artist, title, album, lyric and image is invented.
 
 from __future__ import annotations
 
-import sys
 import tracemalloc
 import unittest
 import zlib
@@ -23,8 +22,6 @@ import rl_capped
 import rl_tags
 from rl_types import Art
 
-if sys.platform == "win32":
-    raise unittest.SkipTest("the relay runs on POSIX only")  # pragma: only-on win32
 
 ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")

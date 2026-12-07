@@ -11,7 +11,7 @@ address, and binds without `HTTPServer`'s name lookup. The header deadline a req
 handler needs is the store's `store_deadline.DeadlineHandler`, which `rl_server` subclasses.
 `open_server` turns the every-interface bind into one dual-stack IPv6 socket that also
 takes IPv4 peers, falling back to IPv4 alone on a host without IPv6. `start_ticks`
-runs the relay's once-a-second `tick`.
+runs the relay's `tick` once a second, or sooner when the shown track ends sooner.
 
 Entry point assumptions: imported only; no side effects until a function is called.
 """
@@ -62,6 +62,9 @@ class Ticking(Protocol):
 
     def tick(self) -> None:
         """Settle the feed and push when the view changed."""
+
+    def next_wait(self, interval_s: float) -> float:
+        """How long to wait for the next tick: `interval_s`, or less for an end due sooner."""
 
 
 class BoundedServer(ThreadingHTTPServer):
@@ -196,16 +199,33 @@ def problem_logger(log: TextIO) -> Callable[[str], None]:
 def start_ticks(
     relay: Ticking, stop: threading.Event, log: TextIO, *, interval_s: float
 ) -> threading.Thread:
-    """A daemon thread calling `relay.tick()` every `interval_s` until `stop` is set."""
+    """A daemon thread calling `relay.tick()` until `stop` is set.
+
+    Each wait is `relay.next_wait(interval_s)`: the interval, or less when the shown track
+    ends sooner, so the ended view is pushed at its moment rather than up to a tick late.
+    After a tick that raised, the next wait is the whole interval without asking, so a
+    failure that keeps an end due now cannot spin the thread and flood the log.
+    """
+
+    def wait_for_next() -> float:
+        try:
+            return relay.next_wait(interval_s)
+        except Exception as error:  # noqa: BLE001 - one bad read must not end the ticks
+            store_serving.write_line(log, f"error {type(error).__name__}")
+            return interval_s
 
     def run() -> None:
-        while not stop.wait(interval_s):
+        wait = wait_for_next()
+        while not stop.wait(wait):
             try:
                 relay.tick()
             except Exception as error:  # noqa: BLE001 - one bad tick must not end the ticks
                 # An escape would end the thread, and every page would freeze on its last
                 # view; the class is logged as every other failure is.
                 store_serving.write_line(log, f"error {type(error).__name__}")
+                wait = interval_s
+            else:
+                wait = wait_for_next()
 
     thread = threading.Thread(target=run, name="listensmith-relay-tick", daemon=True)
     thread.start()

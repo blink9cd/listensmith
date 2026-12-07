@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import unittest
 from pathlib import Path
@@ -158,9 +159,8 @@ class RoundTripTest(unittest.TestCase):
         self.assertEqual(one, two)
         self.assertLess(one.index("Alpha Band"), one.index("Zeta Band"))
         self.assertLess(one.index("Zeta Band"), one.index("catalog-1700000001"))
-        self.assertLess(
-            one.index("catalog-1700000001"), one.index("catalog-1700000002")
-        )
+        c1, c2 = one.index("catalog-1700000001"), one.index("catalog-1700000002")
+        self.assertLess(c1, c2)
 
     def test_an_empty_overrides_renders_to_nothing(self) -> None:
         self.assertEqual(ln_overrides.render(EMPTY), "")
@@ -168,8 +168,9 @@ class RoundTripTest(unittest.TestCase):
     def test_save_is_private_and_makes_the_folder(self) -> None:
         paths = make_paths(self)
         ln_overrides.save(paths, holding(FULL))
-        self.assertEqual(stat.S_IMODE(paths.overrides_file.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(paths.root.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(paths.overrides_file.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(paths.root.stat().st_mode), 0o700)
 
 
 class SaveValidationTest(unittest.TestCase):
@@ -421,14 +422,16 @@ class CopyInTest(unittest.TestCase):
         return path
 
     def test_a_jpeg_is_copied_privately_and_named(self) -> None:
-        name = ln_overrides.copy_in(
-            self.paths, self.source("Me.JPG", JPEG), stem="artist-1a2b3c4d"
-        )
+        name = ln_overrides.copy_in(self.paths, self.source("Me.JPG", JPEG), stem="artist-1a2b3c4d")  # fmt: skip
         self.assertEqual(name, "artist-1a2b3c4d.jpg")
         target = self.paths.overrides_dir / name
         self.assertEqual(target.read_bytes(), JPEG)
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.paths.overrides_dir.stat().st_mode), 0o700)
+        if os.name == "posix":
+            m = stat.S_IMODE
+            self.assertEqual(
+                (m(target.stat().st_mode), m(self.paths.overrides_dir.stat().st_mode)),
+                (0o600, 0o700),
+            )
 
     def test_a_png_and_a_webp_are_accepted(self) -> None:
         png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8

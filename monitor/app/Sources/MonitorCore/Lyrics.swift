@@ -53,12 +53,13 @@ public enum LyricsDoc: Equatable, Sendable {
 
 /// Which timed line is current, ported from the live page's `lyrics.js` and the stamps its
 /// `lyrics_pane.js` builds, so the menu bar follows the same line the page highlights.
+///
+/// The lyrics never decide that a track has ended: past the last line
+/// the outro's gap mark is current, and the end mark only while the relay's view says
+/// `ended`, whatever the position.
 public enum LyricsTiming {
-  /// The end stamp's text: none, since the bar and the box know the end stamp by its place,
-  /// last, and show the end mark for it.
-  public static let endStampText = ""
-  /// The end mark's lead when a song has too few lines to measure a gap.
-  public static let endMarkFallbackMs: Double = 4000
+  /// The outro's lead after the last line when a song has too few lines to measure a gap.
+  public static let outroGapFallbackMs: Double = 4000
   /// The stamps are in milliseconds; the track's position is in seconds.
   public static let millisecondsPerSecond: Double = 1000
 
@@ -67,14 +68,16 @@ public enum LyricsTiming {
     seconds * millisecondsPerSecond
   }
 
-  /// When the end mark after the last line starts: the last line's start plus the median
+  /// When the outro's gap after the last line starts: the last line's start plus the median
   /// gap between consecutive starts, or plus the fallback when there are fewer than two
-  /// lines (counting from 0 when there are none).
-  public static func endMarkMs(_ lines: [TimedLine]) -> Double {
+  /// lines (counting from 0 when there are none) or the median is not above zero, so the
+  /// last line is always current at its own moment, as on the live page.
+  public static func outroGapMs(_ lines: [TimedLine]) -> Double {
     let last = lines.last?.milliseconds ?? 0
-    guard lines.count >= 2 else { return last + endMarkFallbackMs }
+    guard lines.count >= 2 else { return last + outroGapFallbackMs }
     let gaps = zip(lines.dropFirst(), lines).map { $0.milliseconds - $1.milliseconds }
-    return last + median(gaps)
+    let gap = median(gaps)
+    return last + (gap > 0 ? gap : outroGapFallbackMs)
   }
 
   /// The median of `values`, which must not be empty; the mean of the middle two when their
@@ -108,10 +111,14 @@ public enum LyricsTiming {
     shown.firstIndex { !isWordless($0.text) } ?? 0
   }
 
-  /// The lines as shown, followed by the end stamp, the list the current index runs over.
-  /// The end stamp is timed from the lines as given, so the intro never moves it.
+  /// The lines as shown, then the outro's wordless gap stamp when the last shown line is
+  /// sung: the list the current index runs over. A last line already wordless is the outro
+  /// itself, so nothing is added after it. The outro stamp is timed from the lines as given,
+  /// so the intro never moves it. No stamp stands for the end, which only `ended` shows.
   public static func stamps(_ lines: [TimedLine]) -> [TimedLine] {
-    withIntro(lines) + [TimedLine(milliseconds: endMarkMs(lines), text: endStampText)]
+    let shown = withIntro(lines)
+    guard let last = shown.last, !isWordless(last.text) else { return shown }
+    return shown + [TimedLine(milliseconds: outroGapMs(lines), text: "")]
   }
 
   /// The index of the last stamp starting at or before `position`, else -1. The relay sends the
@@ -125,26 +132,38 @@ public enum LyricsTiming {
     return found
   }
 
-  /// The menu bar's content at `position`: the current line trimmed of surrounding
-  /// whitespace, the start mark before the first sung line, the gap mark on a wordless line
-  /// after it, and the end mark once the end stamp is current.
-  public static func barContent(_ lines: [TimedLine], atMilliseconds position: Double)
-    -> LyricContent
-  {
-    let shown = withIntro(lines)
-    let index = currentIndex(stamps(lines), atMilliseconds: position)
+  /// The menu bar's content at `position`: the end mark whenever the relay says `ended`;
+  /// otherwise the current line trimmed of surrounding whitespace, the start mark before the
+  /// first sung line, and the gap mark on a wordless line after it, the outro's included.
+  public static func barContent(
+    _ lines: [TimedLine], atMilliseconds position: Double, ended: Bool
+  ) -> LyricContent {
+    if ended { return .mark(.end) }
+    let shown = stamps(lines)
+    let index = currentIndex(shown, atMilliseconds: position)
     guard index >= 0 else { return .mark(.start) }
-    guard index < shown.count else { return .mark(.end) }
     let text = shown[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
     return row(text, intro: index < firstSungIndex(shown))
   }
 
-  /// The menu box's rows, one per stamp: each line as shown as a row, then the end mark.
+  /// The menu box's rows: one per stamp, the outro's gap included, then the end mark, always
+  /// last.
   public static func boxRows(_ lines: [TimedLine]) -> [LyricContent] {
-    let shown = withIntro(lines)
+    let shown = stamps(lines)
     let firstSung = firstSungIndex(shown)
     return shown.enumerated().map { row($0.element.text, intro: $0.offset < firstSung) }
       + [.mark(.end)]
+  }
+
+  /// The box's current row at `position`: the end row, last, whenever the relay says
+  /// `ended`; otherwise the current stamp's row, or nil before the first stamp.
+  public static func boxCurrent(
+    _ lines: [TimedLine], atMilliseconds position: Double, ended: Bool
+  ) -> Int? {
+    let shown = stamps(lines)
+    if ended { return shown.count }
+    let index = currentIndex(shown, atMilliseconds: position)
+    return index >= 0 ? index : nil
   }
 
   /// `text` as a row: the start mark when wordless in the `intro`, else the gap mark, so no

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 import unittest
@@ -49,7 +50,8 @@ class ConnectTests(unittest.TestCase):
     def test_the_parent_folder_is_private(self) -> None:
         path = fixtures.store_path(self)
         store_db.open_store(path).close()
-        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        if os.name == "posix":
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
 
     def test_a_store_without_wal_is_refused(self) -> None:
         # An in-memory database cannot take WAL: journal_mode reads back "memory".

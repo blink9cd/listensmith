@@ -44,7 +44,7 @@ be worse than the duplication it replaced.
 | The caller… | Why it cannot use `read_path_lists` |
 | --- | --- |
 | reads a key whose entries are **not paths** (linter check IDs, package names, glob patterns, `table.key` identifiers) | every entry would be resolved into a bogus absolute path, so the exemption silently stops matching |
-| reads a **scalar** (`corpus_dir`, `offline`, a word budget) or a **table** | outside `read_path_lists`' contract: such a caller takes `read_tool_table` and validates the raw value itself; see *What it owns* above |
+| reads a **scalar** (`corpus_dir`, `offline`, a word budget) or a **table** | outside `read_path_lists`' contract: such a caller takes `read_tool_table` and validates the raw value itself; see *What it owns* below |
 | **degrades** malformed config to empty instead of raising | this module stops the gate by design; a readiness *report* that must survive a config typo cannot use it |
 | yields a **non-empty default** when config is absent | absence here means `[]`, never a computed fallback |
 | raises its own error class (`GateError`, `TargetError`) that its callers catch | conversion turns a clean exit 2 into an uncaught traceback unless the call is wrapped |

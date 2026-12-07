@@ -6,7 +6,7 @@ import Foundation
 /// `LayoutTests` fails when the two disagree, so the file stays the one source.
 public enum Layout {
   /// The Monitor's version, the `version` key.
-  public static let version = "0.3.0"
+  public static let version = "0.4.0"
   /// The app's bundle identifier and log subsystem, the `bundle_id` key.
   public static let bundleID = "local.listensmith.monitor"
   /// The launch agent's label, the `launchd_label` key.
@@ -26,6 +26,9 @@ public enum Layout {
   public static let signingConfig = ".config/swift_gate/signing.toml"
   /// The LaunchAgents folder, relative to the home folder, the `launch_agents_dir` key.
   public static let launchAgentsDir = "Library/LaunchAgents"
+  /// The store's write token, relative to the home folder, the `token_file` key: the
+  /// store's `token_path`, which the Python suite holds the key equal to.
+  public static let tokenFile = ".config/listensmith/token"
 }
 
 /// Every file and folder the Monitor reads, derived under one home folder.
@@ -45,6 +48,8 @@ public struct MonitorPaths: Equatable, Sendable {
   public let launchAgentsDir: URL
   /// The launch agent's property list.
   public let launchAgentPlist: URL
+  /// The store's write token, which a lyrics nudge carries (`TokenFile`).
+  public let tokenFile: URL
 
   /// Every path, each under `home`.
   public init(home: URL) {
@@ -54,5 +59,6 @@ public struct MonitorPaths: Equatable, Sendable {
     signingConfig = home.appendingPathComponent(Layout.signingConfig)
     launchAgentsDir = home.appendingPathComponent(Layout.launchAgentsDir, isDirectory: true)
     launchAgentPlist = launchAgentsDir.appendingPathComponent("\(Layout.launchdLabel).plist")
+    tokenFile = home.appendingPathComponent(Layout.tokenFile)
   }
 }

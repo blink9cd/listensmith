@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import os
 import re
 import time
 import unittest
@@ -116,7 +117,8 @@ class SecondPassTests(unittest.TestCase):
 
     def test_an_unlisted_name_after_a_kept_label_takes_the_label_too(self) -> None:
         # The unlisted pass runs over the whole line, so a raw team ID left anywhere on it
-        # wipes everything from the first "<word run>: " through it, kept labels included.
+        # wipes everything from the type before the line's first colon through it, kept
+        # labels included.
         # The over-redaction is the price of never leaking a name.
         text = (
             'codesign: ambiguous (matches "Apple Development: J (AAAAAAAAAA)" and '
@@ -275,7 +277,7 @@ class InjectedHomeTests(test_signing._SignCase):
         self.codesign = FakeTool([("--force", 1, "", f"error: in {keychain}")])
         self.opts = dataclasses.replace(self.opts, home=self.home)
         result = self.gate(self.runner(), Configured(IDENTITY))
-        self.assertIn("error: in ~/Library/login.keychain-db", result.detail)
+        self.assertIn(f"error: in ~/Library{os.sep}login.keychain-db", result.detail)
         self.assertNotIn(str(self.home), result.detail)
 
     def test_the_setting_messages_use_the_injected_home(self) -> None:

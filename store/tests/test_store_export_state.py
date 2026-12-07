@@ -14,6 +14,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -71,15 +72,21 @@ class RecordStateTest(unittest.TestCase):
         self.assert_refused_every_day(0)
         self.assertEqual(list(self.destination.iterdir()), [])
 
-    @unittest.skipIf(AS_ROOT, "root writes through a read-only folder")
     def test_an_unwritable_state_folder_refuses_every_day(self) -> None:
         self.assertEqual(self.scheduled(0).status, store_export.WRITTEN)
-        self.state.chmod(READ_ONLY)
-        self.addCleanup(self.state.chmod, 0o700)
-        self.assert_refused_every_day(1)
+        if AS_ROOT or sys.platform == "win32":
+            with mock.patch.object(store_export.os, "access", return_value=False):
+                self.assert_refused_every_day(1)
+        else:
+            self.state.chmod(READ_ONLY)
+            self.addCleanup(self.state.chmod, 0o700)
+            self.assert_refused_every_day(1)
         self.assertEqual(len(store_export.complete_generations(self.destination)), 1)
 
-    @unittest.skipIf(AS_ROOT, "root reads a mode-000 file")
+    @unittest.skipIf(
+        AS_ROOT or sys.platform == "win32",
+        "root reads mode-000 files; Windows refuses replace over read-only",
+    )
     def test_a_mode_000_record_still_exports_and_records(self) -> None:
         self.assertEqual(self.scheduled(0).status, store_export.WRITTEN)
         (self.state / LAST).chmod(UNREADABLE)

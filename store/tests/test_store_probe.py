@@ -28,7 +28,8 @@ Answer = store_status.Answer
 #: A wait far shorter than any real try, so a silent listener costs the suite little.
 SHORT_S = 0.2
 #: The most a refused connection may take: well under `SHORT_S`'s retries combined.
-REFUSAL_BOUND_S = 0.5
+#: Windows TCP loopback refusal waits ~2 s before returning WSAECONNREFUSED.
+REFUSAL_BOUND_S = 3.5 if sys.platform == "win32" else 0.5
 
 
 def silent_listener(case: unittest.TestCase) -> int:

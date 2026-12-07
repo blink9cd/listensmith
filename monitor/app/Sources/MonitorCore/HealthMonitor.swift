@@ -1,4 +1,9 @@
 import Foundation
+import protocol MenubarKitCore.Cancellable
+import struct MenubarKitCore.Command
+import enum MenubarKitCore.CommandOutcome
+import protocol MenubarKitCore.CommandRunner
+import protocol MenubarKitCore.MenubarClock
 
 /// Keeps the health board fresh: every tool is asked at start, every interval after, and
 /// whenever the menu opens. An answer that would light the dot on a row not already lit is
@@ -22,7 +27,7 @@ public final class HealthMonitor {
   /// Each tool the settings can ask, with its status command, in the menu's order.
   private let commands: [(tool: Tool, command: Command)]
   private let runner: any CommandRunner
-  private let clock: any MonitorClock
+  private let clock: any MenubarClock
   /// The repeating refresh, while started.
   private var timer: (any Cancellable)?
   /// The tools whose command is still running, so a slow one is never asked twice.
@@ -35,7 +40,7 @@ public final class HealthMonitor {
 
   /// A monitor running `settings`' status commands through `runner`, timed by `clock`. A
   /// tool the settings cannot ask (the scrobbler, when they name none) has no row.
-  public init(settings: MonitorSettings, runner: any CommandRunner, clock: any MonitorClock) {
+  public init(settings: MonitorSettings, runner: any CommandRunner, clock: any MenubarClock) {
     commands = settings.statusCommands
     board = HealthBoard(tools: commands.map(\.tool))
     self.runner = runner

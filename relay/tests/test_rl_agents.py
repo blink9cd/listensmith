@@ -5,22 +5,39 @@ from __future__ import annotations
 import dataclasses
 import plistlib
 import subprocess
+import sys
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import _rl_host_fixtures
+import atomic_write
 import contract
+import launchd_agent
 import ln_paths
 import rl_agents
 import rl_app
 import rl_config
+import rl_host
+import store_agent_env
 import store_token
 from _rl_host_fixtures import done
 
 #: What the fake scutil answers for the Mac's LocalHostName.
 MAC_NAME = "Invented-Mac"
+
+
+@unittest.skipIf(sys.platform == "win32", "rl_host.real_host needs POSIX")
+class RealHostTest(unittest.TestCase):
+    """The real host hands the store's seam the fstab a live install routes from."""
+
+    def test_the_real_host_hands_the_seam_the_live_fstab(self) -> None:
+        # Construction only, with launchctl's handle faked: nothing is installed or read.
+        with mock.patch.object(launchd_agent, "real_launchctl"):
+            host = rl_host.real_host(Path(rl_host.__file__))
+        self.assertEqual(host.fstab, store_agent_env.LIVE_FSTAB)
 
 
 class AgentTestCase(unittest.TestCase):
@@ -78,6 +95,10 @@ class PlistTest(AgentTestCase):
             },
         )
 
+    def test_the_agent_names_its_app(self) -> None:
+        plist = plistlib.loads(rl_agents.plist_bytes(self.host))
+        self.assertEqual(plist["AssociatedBundleIdentifiers"], [rl_app.APP.bundle_id])
+
     def test_the_relay_runs_at_standard_priority(self) -> None:
         # The live page and the Monitor wait on it, so launchd must not throttle it.
         plist = plistlib.loads(rl_agents.plist_bytes(self.host))
@@ -91,6 +112,30 @@ class PlistTest(AgentTestCase):
         )
 
 
+class ScratchRoutingTest(AgentTestCase):
+    """The plist sets PYTHONPATH and no TMPDIR, whatever the fstab names."""
+
+    def environment(self, mount_point: Path) -> object:
+        """The plist's EnvironmentVariables, with an fstab mounting `mount_point`."""
+        # Beside the fake home, never the real /etc/fstab.
+        fstab = self.home.parent / "fstab"
+        line = f"UUID=0000-1111 {mount_point} apfs rw,nobrowse\n"
+        fstab.write_text(line, encoding="utf-8", newline="\n")
+        host = dataclasses.replace(self.host, fstab=fstab)
+        return plistlib.loads(rl_agents.plist_bytes(host))["EnvironmentVariables"]
+
+    def test_pythonpath_alone_when_the_fstab_does_not_name_it(self) -> None:
+        other = self.home / "workspace_files" / "worktrees"
+        self.assertEqual(
+            self.environment(other),
+            {
+                "PATH": "/usr/bin:/bin",
+                "PYTHONPATH": rl_app.python_path(self.kit.interpreter),
+            },
+        )
+
+
+@unittest.skipIf(sys.platform == "win32", "relay install needs POSIX make_private")
 class InstallTest(AgentTestCase):
     def test_install_with_a_music_root_writes_the_config_and_loads_the_agent(
         self,
@@ -200,6 +245,23 @@ class InstallTest(AgentTestCase):
         self.assertEqual(self.config().idle_after_s, 120)
         self.assertEqual(self.config().roots, (other,))
 
+    def test_a_reinstall_over_retired_arrangements_is_refused_unchanged(self) -> None:
+        self.install([self.music], local_name="invented-mac.local")
+        path = rl_config.config_path(self.home)
+        kept = path.read_text(encoding="utf-8") + '[layouts.Porch]\nshape = "one"\n'
+        atomic_write.replace_text(path, kept)
+        with self.assertRaises(rl_config.RelayConfigError) as caught:
+            self.install([self.music], local_name="invented-mac.local")
+        self.assertEqual(str(caught.exception), rl_config.RETIRED_REFUSAL)
+        self.assertEqual(path.read_text(encoding="utf-8"), kept)
+
+    def test_a_reinstall_keeps_the_credit_line_patterns(self) -> None:
+        self.install([self.music], local_name="invented-mac.local")
+        config = dataclasses.replace(self.config(), hide_lyric_lines=("^Chorus:",))
+        rl_config.write_config(self.home, config, self.kit.git.run)
+        self.install([self.music], local_name="invented-mac.local")
+        self.assertEqual(self.config().hide_lyric_lines, ("^Chorus:",))
+
     def test_a_bind_is_recorded_for_the_agent_s_serve(self) -> None:
         rl_agents.install(
             self.host, roots=[self.music], local_name=None, bind="127.0.0.1"
@@ -242,6 +304,48 @@ class InstallTest(AgentTestCase):
             self.assertFalse(rl_agents.plist_path(self.home).exists())
             self.assertEqual(self.kit.launchd.calls, [])
 
+    def test_install_never_takes_a_scrobbler_planted_above_the_clone(self) -> None:
+        script = self.home.parent / "apple_music_toolbox" / "scrobbler" / "scrobbler.py"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(b"")
+        self.install([self.music], local_name="invented-mac.local")
+        self.assertIsNone(self.config().scrobbler)
+
+    def test_install_without_a_scrobbler_omits_it_from_the_config(self) -> None:
+        self.install([self.music], local_name="invented-mac.local")
+        self.assertIsNone(self.config().scrobbler)
+
+    def test_install_with_a_given_scrobbler_records_it(self) -> None:
+        discovered = (
+            self.home.parent / "apple_music_toolbox" / "scrobbler" / "scrobbler.py"
+        )
+        discovered.parent.mkdir(parents=True)
+        discovered.write_bytes(b"")
+        custom = self.home / "custom" / "scrobbler.py"
+        custom.parent.mkdir(parents=True)
+        custom.write_bytes(b"")
+        rl_agents.install(
+            self.host,
+            roots=[self.music],
+            local_name="invented-mac.local",
+            scrobbler=Path("~/custom/scrobbler.py"),
+        )
+        self.assertEqual(self.config().scrobbler, custom.resolve())
+
+    def test_install_with_a_missing_scrobbler_refuses_before_writing_anything(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(rl_agents.InstallError, "--scrobbler"):
+            rl_agents.install(
+                self.host,
+                roots=[self.music],
+                local_name="invented-mac.local",
+                scrobbler=self.home / "absent.py",
+            )
+        self.assertFalse(rl_config.config_path(self.home).exists())
+        self.assertFalse(rl_agents.plist_path(self.home).exists())
+        self.assertEqual(self.kit.launchd.calls, [])
+
 
 class StoreTokenTest(AgentTestCase):
     """The relay installs only after the store, whose install makes the token."""
@@ -264,6 +368,7 @@ class StoreTokenTest(AgentTestCase):
         store_token.token_path(self.home).unlink()
         self.assert_refused_writing_nothing()
 
+    @unittest.skipIf(sys.platform == "win32", "token mode check is POSIX-only")
     def test_an_unsafe_token_refuses_before_anything_is_written(self) -> None:
         store_token.token_path(self.home).chmod(0o644)
         self.assert_refused_writing_nothing()
@@ -284,6 +389,7 @@ class LinkedWorktreeTest(AgentTestCase):
         self.assertEqual(self.kit.launchd.calls, [])
         self.assertEqual(self.kit.tools.calls, [])
 
+    @unittest.skipIf(sys.platform == "win32", "relay install needs POSIX make_private")
     def test_the_primary_checkout_may_install(self) -> None:
         # The same answer reaches the config's own check, which reads anything but
         # "true" as outside a work tree.
@@ -292,6 +398,7 @@ class LinkedWorktreeTest(AgentTestCase):
         self.assertIn(rl_agents.LABEL, self.kit.launchd.loaded)
 
 
+@unittest.skipIf(sys.platform == "win32", "relay install needs POSIX make_private")
 class UninstallTest(AgentTestCase):
     def test_uninstall_unloads_the_agent_and_keeps_the_config(self) -> None:
         self.install([self.music], local_name="invented-mac.local")

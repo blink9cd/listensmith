@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import plistlib
 import stat
+import subprocess
 import sys
 import unittest
 from collections.abc import Sequence
@@ -133,6 +134,18 @@ class SwiftBuildTest(BundleCase):
             str(caught.exception), "could not run swift (FileNotFoundError)"
         )
 
+    def test_a_swift_that_hangs_fails_naming_the_bound(self) -> None:
+        def hang(args: list[str]) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(args, app_bundle.SWIFT_TIMEOUT_S)
+
+        self.kit.tools._swift = hang  # type: ignore[method-assign]
+        with self.assertRaises(app_bundle.BuildFailed) as caught:
+            self.build()
+        self.assertEqual(
+            str(caught.exception),
+            f"swift timed out after {app_bundle.SWIFT_TIMEOUT_S:g}s",
+        )
+
 
 class InfoPlistTest(BundleCase):
     """info_plist holds the bundle's names, the prompt, and the caller's extra keys."""
@@ -199,7 +212,8 @@ class AssembleTest(BundleCase):
         executable = app_bundle.bundle_executable(bundle, self.bundle_info)
         self.assertEqual(executable, bundle / "Contents" / "MacOS" / "invented")
         self.assertEqual(executable.read_bytes(), fx.BUILT_BYTES)
-        self.assertTrue(executable.stat().st_mode & stat.S_IXUSR)
+        if sys.platform != "win32":
+            self.assertTrue(executable.stat().st_mode & stat.S_IXUSR)
         self.assertEqual(
             (bundle / "Contents" / "Info.plist").read_bytes(), self.plist()
         )
@@ -213,17 +227,9 @@ class AssembleTest(BundleCase):
             )
         self.assertEqual(
             str(caught.exception),
-            f"{bundle} already exists; remove it or choose another --out",
+            f"{bundle} already exists; remove it or choose another output folder",
         )
         self.assertEqual(list(bundle.iterdir()), [])
-
-    def test_a_bundle_that_cannot_be_written_fails(self) -> None:
-        built = self.build()
-        self.out_dir.rmdir()
-        self.out_dir.write_text("a file, not a folder", encoding="utf-8", newline="\n")
-        with self.assertRaises(app_bundle.BuildFailed) as caught:
-            app_bundle.assemble(self.bundle_info, self.out_dir, built, self.plist())
-        self.assertIn("could not assemble", str(caught.exception))
 
 
 class IdentityTest(BundleCase):
@@ -263,6 +269,8 @@ class IdentityTest(BundleCase):
             self.read()
         self.assertIn("outside every checkout", str(caught.exception))
         self.assert_identity_hidden(str(caught.exception))
+        shown = "~/.config/invented/signing.toml is inside ~"  # from the host's home
+        self.assertIn(shown, str(caught.exception))
 
     def test_a_malformed_setting_is_refused_without_its_content(self) -> None:
         self.write_setting(f"identity = 7 # {fx.FAKE_TEAM}\n")

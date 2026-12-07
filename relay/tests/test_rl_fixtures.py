@@ -18,9 +18,6 @@ from mutagen.id3 import ID3
 from mutagen.mp4 import MP4
 from rl_types import Art
 
-if sys.platform == "win32":
-    # POSIX only: Unix sockets and the fake launchd; also lets a win32 type-check pass skip them.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 #: RFC 5737's first documentation address: never a real host.
 _DOCUMENTATION_IP = "192.0.2.1"
@@ -42,6 +39,8 @@ class TripwireTest(unittest.TestCase):
                 self.assertEqual(client.connect_ex(server.getsockname()), 0)
 
     def test_a_unix_path_passes_the_tripwire(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Unix domain sockets are POSIX-only")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             _rl_fixtures.refuse_unless_loopback(sock, "/invented/relay.sock")
 

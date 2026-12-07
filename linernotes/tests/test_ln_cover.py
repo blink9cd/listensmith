@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import unittest
 import urllib.error
@@ -142,8 +143,9 @@ class FetchCoverTest(CoverCase):
         self.assertEqual(outcome.state, "held")
         target = ctx.paths.covers / f"{request.key}.jpg"
         self.assertEqual(target.read_bytes(), JPEG)
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o700)
         row = ln_cache.cover_row(ctx.cache, request.key)
         assert row is not None
         self.assertEqual(row["state"], "held")
@@ -159,8 +161,9 @@ class FetchCoverTest(CoverCase):
         ):
             ln_cover.fetch_cover(ctx, request)
         target = ctx.paths.covers / f"{request.key}.jpg"
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
-        self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o750)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+            self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o750)
 
     def test_listen_without_catalog_id_uses_its_own_names(self) -> None:
         responses = found_responses()
@@ -349,7 +352,8 @@ class FetchCoverTest(CoverCase):
         Path(ctx.paths.covers).mkdir(parents=True)
         ctx.paths.covers.chmod(0o755)
         self.assertEqual(ln_cover.fetch_cover(ctx, self.request()).state, "held")
-        self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(ctx.paths.covers.stat().st_mode), 0o700)
 
 
 def responses_with_thumb(thumb: str) -> dict[str, bytes | Exception]:

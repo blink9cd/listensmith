@@ -17,7 +17,8 @@ private final class Rig {
     store = FakePreferenceStore(values: values)
     controller = MonitorController(
       settings: settings, runner: FakeRunner(), source: source, clock: clock, fetcher: fetcher,
-      preferences: store, hostName: Sample.hostName)
+      poster: FakePoster(), tokens: FakeTokenReader(), preferences: store,
+      hostName: Sample.hostName)
     controller.onChange = { [unowned self] in self.changes += 1 }
     controller.start()
   }
@@ -56,7 +57,8 @@ private let idleFrame = "event: now\ndata: {\"state\":\"idle\"}\n\n"
   let rig = Rig()
   rig.play()
   #expect(rig.fetcher.requests.map(\.url.lastPathComponent) == ["k-7f3a"])
-  #expect(rig.section != nil)
+  // The fetched timed lyrics, not the loading section that stood before them.
+  #expect(isTimed(rig.section))
   #expect(rig.changes == 2)  // the frame, then the lyrics
 }
 
@@ -73,7 +75,7 @@ private let idleFrame = "event: now\ndata: {\"state\":\"idle\"}\n\n"
   rig.source.send(Sample.frame())
   rig.source.send(Sample.frame(key: "k-8b1c"))
   rig.fetcher.answer(.fetched(Sample.timedLyrics), at: 0)
-  #expect(rig.section == nil)
+  #expect(rig.section == .loading)
   #expect(rig.fetcher.requests[0].handle.canceled)
 }
 
@@ -130,6 +132,88 @@ func noLineTimerWhenTheLineCannotChange(frame: String) {
   rig.play(Sample.frame(duration: 105))
   rig.clock.advance(by: 1.5)
   #expect(near(rig.clock.onceDelays, [1.5]))
+}
+
+// MARK: the relay's end signal
+
+/// Once the relay says ended, no lyric line can change the bar, so no line timer runs.
+@MainActor
+@Test func noLineTimerOnceEnded() {
+  let rig = Rig(values: [PreferenceKey.showBarLine: true])
+  rig.play(Sample.frame(ended: true))
+  #expect(rig.clock.onceDelays.isEmpty)
+  #expect(!rig.controller.followingLyrics)
+  #expect(rig.controller.menu().barLine?.content == .mark(.end))
+}
+
+/// Regression: a long instrumental outro showed the end mark at 3:51 of 4:18. Past the last
+/// line no stamp is left, so the bar holds the gap mark with no timer; the relay's ended
+/// view, arriving at the true end, redraws it as the end mark.
+@MainActor
+@Test func theRelaysEndedViewRedrawsTheBarAsTheEnd() {
+  let rig = Rig(values: [PreferenceKey.showBarLine: true])
+  rig.play(Sample.frame(position: 231, duration: 258))
+  #expect(rig.clock.onceDelays.isEmpty)
+  rig.clock.advance(by: 25)
+  #expect(rig.controller.menu().barLine?.content == .mark(.gap))
+  let before = rig.changes
+  rig.source.send(Sample.frame(position: 258, duration: 258, ended: true))
+  #expect(rig.changes == before + 1)
+  #expect(rig.controller.menu().barLine?.content == .mark(.end))
+  // A scrub back before the end clears it: the relay's next view says so, and the line timer
+  // runs again, to the next line 1.5 seconds on.
+  rig.source.send(Sample.frame(position: 102, duration: 258, ended: false))
+  #expect(rig.controller.menu().barLine?.content == .line("salt on the window"))
+  #expect(near(rig.clock.onceDelays, [1.5]))
+  #expect(rig.controller.followingLyrics)
+}
+
+/// From the last line a line timer waits for the outro stamp, the last line plus the median
+/// gap: 106 plus 2.5 seconds in the sample. Firing it switches the bar to the gap mark.
+@MainActor
+@Test func theLastLinesTimerSwitchesTheBarToTheOutroGap() {
+  let rig = Rig(values: [PreferenceKey.showBarLine: true])
+  rig.play(Sample.frame(position: 106))
+  #expect(rig.controller.menu().barLine?.content == .line("the ferry turns"))
+  #expect(near(rig.clock.onceDelays, [2.5]))
+  let before = rig.changes
+  rig.clock.advance(by: 2.5)
+  #expect(rig.changes == before + 1)
+  #expect(rig.controller.menu().barLine?.content == .mark(.gap))
+  #expect(near(rig.clock.onceDelays, [2.5]))
+}
+
+/// Untimed lyrics and no lyrics keep the bar icon-only; the menu's one mark row redraws from
+/// the gap mark to the end mark when the relay's ended view arrives, and back on a scrub.
+@MainActor
+@Test(arguments: [Sample.untimedLyrics, Sample.noLyrics])
+func theMarkRowOfLyricsWithoutTimingRedrawsWhenEndedFlips(lyrics: Data) {
+  let rig = Rig(values: [PreferenceKey.showBarLine: true])
+  rig.play(Sample.frame(position: 200), lyrics: lyrics)
+  #expect(rig.section.map(mark(of:)) == .gap)
+  let before = rig.changes
+  rig.source.send(Sample.frame(position: 268, ended: true))
+  #expect(rig.changes == before + 1)
+  #expect(rig.section.map(mark(of:)) == .end)
+  #expect(rig.controller.menu().barLine == nil)
+  rig.source.send(Sample.frame(position: 100, ended: false))
+  #expect(rig.section.map(mark(of:)) == .gap)
+  #expect(rig.clock.onceDelays.isEmpty)
+}
+
+/// Whether `section` holds timed lyrics.
+private func isTimed(_ section: LyricsSection?) -> Bool {
+  if case .timed = section { return true }
+  return false
+}
+
+/// The mark row of an untimed or no-lyrics `section`, nil for any other.
+private func mark(of section: LyricsSection) -> LyricMark? {
+  switch section {
+  case .timed, .noTrack, .loading: return nil
+  case .untimed(_, _, let mark): return mark
+  case .none(_, let mark): return mark
+  }
 }
 
 @MainActor

@@ -2,8 +2,8 @@
 
 `--library DIR` is the folder `make_library.py` wrote and `--port N` the relay's port.
 The run writes a temporary `HOME` holding a token and a relay config (the library as the
-one music root, an invented `.local` name), written through the relay's own
-`write_config`, so a value its `check_config` refuses (a bad `--port`) is refused with
+one music root, an invented `.local` name), written
+through the relay's own `write_config`, so a value its `check_config` refuses (a bad `--port`) is refused with
 that check's message before anything starts. It then starts
 `relay.py serve --bind 127.0.0.1 --no-fetch` there, so it answers on loopback only and fetches nothing, waits for its page
 to answer, prints the page's address, and posts each record in name order, a pause
@@ -43,11 +43,6 @@ import launchd_agent  # noqa: E402 - same
 import rl_config  # noqa: E402 - on sys.path above
 import rl_host  # noqa: E402 - same
 import store_token  # noqa: E402 - on sys.path once rl_libs is imported
-
-if sys.platform == "win32":
-    # The relay runs on POSIX only; this arm also lets a win32 type-check pass treat
-    # the POSIX names below as unreachable rather than missing.
-    raise ImportError("the relay sample needs POSIX")
 
 RECORDS: Final = _HERE / "records"
 RELAY_SCRIPT: Final = _HERE.parent / "relay.py"
@@ -170,6 +165,13 @@ def record_body(path: Path, library: Path) -> bytes:
     return json.dumps(record).encode("utf-8")
 
 
+def _uid() -> int:
+    """This process's uid, or 0 on Windows where launchd never runs."""
+    if sys.platform == "win32":  # pragma: only-on win32
+        return 0
+    return os.getuid()  # pragma: only-on posix
+
+
 def write_home(home: Path, library: Path, port: int, run: launchd_agent.RunCmd) -> str:
     """Write the relay config, checked as the relay checks it, and the token; the token.
 
@@ -177,7 +179,7 @@ def write_home(home: Path, library: Path, port: int, run: launchd_agent.RunCmd) 
     """
     config = rl_config.RelayConfig(port, (library,), LOCAL_NAME, IDLE_AFTER_S)
     rl_config.write_config(home, config, run)
-    token, _ = store_token.ensure_token(store_token.token_path(home), uid=os.getuid())
+    token, _ = store_token.ensure_token(store_token.token_path(home), uid=_uid())
     return token
 
 

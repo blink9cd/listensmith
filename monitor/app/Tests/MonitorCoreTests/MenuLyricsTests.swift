@@ -1,16 +1,20 @@
 import Foundation
 import Testing
 
+import enum MenubarKitCore.SectionFill
+
 @testable import MonitorCore
 
 /// Both lyrics switches on.
 private let bothOn = MonitorPreferences(showBarLine: true, showMenuLyrics: true)
 
-/// The sample track's view in `state` at `position`, at rate 1.
-private func view(_ state: PlayState, at position: Double = 102) -> RelayView {
+/// The sample track's view in `state` at `position`, at rate 1, `ended` as the relay says.
+private func view(_ state: PlayState, at position: Double = 102, ended: Bool = false)
+  -> RelayView
+{
   RelayView(
     state: state, positionSeconds: position, rate: 1,
-    track: RelayTrack(title: "Glass Harbor", durationSeconds: 268), key: "k-7f3a")
+    track: RelayTrack(title: "Glass Harbor", durationSeconds: 268), key: "k-7f3a", ended: ended)
 }
 
 /// The whole model for `view` arrived at 0, read at 0, with `lyrics` under `preferences`.
@@ -53,7 +57,15 @@ private let timed = LyricsState.loaded(.timed(Sample.timedLines))
       == BarLine(state: .playing, content: .line("salt on the window")))
   #expect(model(view(.playing, at: 104), lyrics: timed).barLine?.content == .line("lanterns low"))
   #expect(model(view(.playing, at: 50), lyrics: timed).barLine?.content == .mark(.start))
-  #expect(model(view(.playing, at: 200), lyrics: timed).barLine?.content == .mark(.end))
+  #expect(model(view(.playing, at: 200), lyrics: timed).barLine?.content == .mark(.gap))
+  #expect(
+    model(view(.paused, at: 268, ended: true), lyrics: timed).barLine
+      == BarLine(state: .paused, content: .mark(.end)))
+}
+
+/// The relay is authoritative: an ended view shows the end mark even mid-song.
+@Test func anEndedViewShowsTheEndMarkWhateverThePosition() {
+  #expect(model(view(.playing, ended: true), lyrics: timed).barLine?.content == .mark(.end))
 }
 
 /// A track held still (paused, or a stale view) shows the pause symbol and dims.
@@ -69,10 +81,13 @@ func theBarLinePausesWhileHeldStill(state: PlayState) {
   #expect(BarLine(state: .paused, content: .mark(.gap)).dimmed)
 }
 
-@Test func theBarLineIsAbsentWithoutTimedLyrics() {
-  #expect(model(view(.playing), lyrics: .loaded(.untimed("words"))).barLine == nil)
-  #expect(model(view(.playing), lyrics: .loaded(.none)).barLine == nil)
-  #expect(model(view(.playing), lyrics: .unknown).barLine == nil)
+/// Untimed lyrics and no lyrics add no slot to the bar, ended or not: the glyph shows alone,
+/// and their mark row is in the menu only.
+@Test(arguments: [false, true])
+func theBarLineIsAbsentWithoutTimedLyrics(ended: Bool) {
+  #expect(model(view(.playing, ended: ended), lyrics: .loaded(.untimed("words"))).barLine == nil)
+  #expect(model(view(.playing, ended: ended), lyrics: .loaded(.none)).barLine == nil)
+  #expect(model(view(.playing, ended: ended), lyrics: .unknown).barLine == nil)
 }
 
 @Test func theBarLineIsAbsentWithoutATrack() {
@@ -84,28 +99,45 @@ func theBarLinePausesWhileHeldStill(state: PlayState) {
 
 // MARK: the lyrics section
 
+/// The sample's rows: the intro, its lines, the outro's gap, and the end.
+private let allRows =
+  [.mark(.start)] + Sample.timedLines.map { LyricContent.line($0.text) }
+  + [.mark(.gap), .mark(.end)]
+
 /// The sample's first line starts late, so the box opens on the start mark (the intro).
 @Test func timedLyricsListEveryStampAndMarkTheCurrentOne() {
-  let all = [.mark(.start)] + Sample.timedLines.map { LyricContent.line($0.text) } + [.mark(.end)]
-  #expect(section(view(.playing), lyrics: timed) == .timed(lines: all, current: 1, following: true))
+  #expect(
+    section(view(.playing), lyrics: timed) == .timed(lines: allRows, current: 1, following: true))
   #expect(
     section(view(.paused, at: 104), lyrics: timed, following: false)
-      == .timed(lines: all, current: 2, following: false))
+      == .timed(lines: allRows, current: 2, following: false))
 }
 
 @Test func beforeTheFirstLineTheStartMarkIsCurrent() {
   #expect(
     section(view(.playing, at: 50), lyrics: timed)
-      == .timed(
-        lines: [.mark(.start)] + Sample.timedLines.map { .line($0.text) } + [.mark(.end)],
-        current: 0, following: true))
+      == .timed(lines: allRows, current: 0, following: true))
 }
 
-/// Timed lyrics with no lines hold only the end mark, and nothing is current before it.
+/// Past the last line the outro's gap row is current; the end row only once ended, at any
+/// position.
+@Test func theEndRowIsCurrentOnlyOnceEnded() {
+  #expect(
+    section(view(.playing, at: 200), lyrics: timed)
+      == .timed(lines: allRows, current: 4, following: true))
+  #expect(
+    section(view(.playing, ended: true), lyrics: timed)
+      == .timed(lines: allRows, current: 5, following: true))
+}
+
+/// Timed lyrics with no lines hold only the end mark, current only once ended.
 @Test func noLinesHaveNoCurrentRowBeforeTheEnd() {
   #expect(
     section(view(.playing, at: 1), lyrics: .loaded(.timed([])))
       == .timed(lines: [.mark(.end)], current: nil, following: true))
+  #expect(
+    section(view(.playing, at: 1, ended: true), lyrics: .loaded(.timed([])))
+      == .timed(lines: [.mark(.end)], current: 0, following: true))
 }
 
 /// Regression: a wordless line mid-song showed as a blank row in the box. It shows the gap
@@ -122,41 +154,86 @@ func theBarLinePausesWhileHeldStill(state: PlayState) {
       == .timed(
         lines: [
           .mark(.start), .line("salt on the window"), .mark(.gap), .mark(.gap),
-          .line("  lanterns low  "), .mark(.end),
+          .line("  lanterns low  "), .mark(.gap), .mark(.end),
         ],
         current: 2, following: true))
 }
 
-@Test func untimedLyricsShowANoteOverTheText() {
-  #expect(
-    section(view(.playing), lyrics: .loaded(.untimed("salt on the window")))
-      == .untimed(note: MenuText.untimedNote, text: "salt on the window"))
+/// Untimed lyrics show their note over the text, then one mark row: the gap mark until the
+/// relay says ended, the end mark after, whatever the position.
+@Test(arguments: [(false, LyricMark.gap), (true, .end)])
+func untimedLyricsShowANoteOverTheTextThenAMark(ended: Bool, mark: LyricMark) {
+  for position in [0.0, 102, 268] {
+    #expect(
+      section(
+        view(.playing, at: position, ended: ended), lyrics: .loaded(.untimed("salt on the window"))
+      ) == .untimed(note: MenuText.untimedNote, text: "salt on the window", mark: mark))
+  }
 }
 
-@Test func noLyricsShowsANote() {
-  #expect(section(view(.playing), lyrics: .loaded(.none)) == .none(note: MenuText.noLyricsNote))
+/// No lyrics show the note, then one mark row: the gap mark until ended, the end mark after.
+@Test(arguments: [(false, LyricMark.gap), (true, .end)])
+func noLyricsShowsANoteThenAMark(ended: Bool, mark: LyricMark) {
+  for position in [0.0, 102, 268] {
+    #expect(
+      section(view(.playing, at: position, ended: ended), lyrics: .loaded(.none))
+        == .none(note: MenuText.noLyricsNote, mark: mark))
+  }
 }
 
-@Test func theSectionIsAbsentWhileUnknownSwitchedOffOrWithoutATrack() {
-  #expect(section(view(.playing), lyrics: .unknown) == nil)
+@Test func theSectionIsAbsentOnlyWhenSwitchedOff() {
   let barOnly = MonitorPreferences(showBarLine: true, showMenuLyrics: false)
   #expect(section(view(.playing), lyrics: timed, preferences: barOnly) == nil)
-  #expect(section(RelayView(state: .idle), lyrics: timed) == nil)
-  #expect(section(nil, lyrics: timed) == nil)
+  #expect(section(nil, lyrics: timed, preferences: barOnly) == nil)
+}
+
+/// The LYRICS header stays put with nothing playing, over the SONG section's own line, so the
+/// two empty sections say the same thing.
+@Test func withoutATrackTheSectionSaysSo() {
+  #expect(
+    section(RelayView(state: .idle), lyrics: timed) == .noTrack(note: MenuText.nothingPlaying))
+  #expect(section(nil, lyrics: timed) == .noTrack(note: MenuText.nothingPlaying))
+  #expect(
+    section(RelayView(state: .playing, key: "k-7f3a"), lyrics: .unknown)
+      == .noTrack(note: MenuText.nothingPlaying))
+}
+
+/// While a track's lyrics load the header stays, so it does not blink out between tracks.
+@Test func whileTheLyricsAreUnknownTheSectionIsLoading() {
+  #expect(section(view(.playing), lyrics: .unknown) == .loading)
+}
+
+/// LYRICS answers E3 (the owner, 2026-12-01): with no track its `Nothing playing` line is the
+/// section's empty message, drawn by the kit under the heading as before. Loading keeps the
+/// heading alone, as the test above pins, so it is not the empty state.
+@Test func withoutATrackTheLyricsSectionIsEmptyWithItsLine() {
+  let empty = LyricsSection.noTrack(note: MenuText.nothingPlaying)
+  #expect(empty.isEmpty)
+  #expect(
+    SectionFill.decide(isEmpty: empty.isEmpty, whenEmpty: empty.whenEmpty)
+      == .message("Nothing playing"))
+  let filled: [LyricsSection] = [
+    .loading, .none(note: MenuText.noLyricsNote, mark: .gap),
+    .untimed(note: MenuText.untimedNote, text: "salt", mark: .gap),
+    .timed(lines: [], current: nil, following: true),
+  ]
+  for section in filled {
+    #expect(!section.isEmpty)
+    #expect(
+      SectionFill.decide(isEmpty: section.isEmpty, whenEmpty: section.whenEmpty) == .content)
+  }
 }
 
 @Test func theNotesReadAsDecided() {
   #expect(MenuText.untimedNote == "Lyrics not synced · scroll to read")
   #expect(MenuText.noLyricsNote == "No lyrics found")
+  #expect(MenuText.nothingPlaying == "Nothing playing")
 }
 
+/// Settings opens in place now, as the other trays' does, so its title drops the ellipsis a
+/// window-opening item carries.
 @Test func thePreferencesItemReadsAsPlaced() {
-  #expect(MenuText.preferencesItem == "Settings…")
-}
-
-@Test func aShortcutShowsTheCommandMarkAndAnUppercasedKey() {
-  #expect(MenuText.shortcutLabel("q") == "⌘Q")
-  #expect(MenuText.shortcutLabel(",") == "⌘,")
+  #expect(MenuText.preferencesItem == "Settings")
 }
 
 // MARK: regression
@@ -181,6 +258,50 @@ func theBarLinePausesWhileHeldStill(state: PlayState) {
     return
   }
   #expect(ready.lyrics == nil)
+  #expect(ready.lyricsTiming == nil)
+}
+
+// MARK: the Lyrics timing row
+
+/// The Lyrics timing row of the ready model for `view` with `lyrics` and `offsetMs`.
+private func timingRow(_ view: RelayView?, lyrics: LyricsState, offsetMs: Int) -> LyricsTimingRow? {
+  let latest = view.map { ArrivedView(view: $0, arrivedAt: 0) }
+  let built = MenuModel.build(
+    settings: Sample.settings, board: HealthBoard(),
+    feed: FeedState(status: .connected, latest: latest), now: 0, hostName: Sample.hostName
+  ).addingLyrics(
+    lyrics, preferences: .defaults, following: true, latest: latest, now: 0, offsetMs: offsetMs)
+  guard case .ready(let ready) = built.content else { return nil }
+  return ready.lyricsTiming
+}
+
+@Test func timedLyricsForTheShownTrackCarryTheRowAndItsNudge() {
+  #expect(
+    timingRow(view(.paused), lyrics: timed, offsetMs: -500)
+      == LyricsTimingRow(offsetText: "-0.50 s"))
+}
+
+@Test func hidingTimingControlsOmitsTheRowEvenWithTimedLyrics() {
+  let hidden = MonitorPreferences(
+    showBarLine: true, showMenuLyrics: true, showLyricsTiming: false, globalHotkeys: true)
+  let latest = ArrivedView(view: view(.playing), arrivedAt: 0)
+  let built = MenuModel.build(
+    settings: Sample.settings, board: HealthBoard(),
+    feed: FeedState(status: .connected, latest: latest), now: 0, hostName: Sample.hostName
+  ).addingLyrics(timed, preferences: hidden, following: true, latest: latest, now: 0, offsetMs: 250)
+  guard case .ready(let ready) = built.content else {
+    Issue.record("a configured menu should be ready")
+    return
+  }
+  #expect(ready.lyricsTiming == nil)
+  #expect(ready.lyrics != nil)
+}
+
+@Test func noShownTrackOrNoTimingCarriesNoRow() {
+  #expect(timingRow(nil, lyrics: timed, offsetMs: 0) == nil)
+  #expect(timingRow(RelayView(state: .idle), lyrics: timed, offsetMs: 0) == nil)
+  #expect(timingRow(view(.playing), lyrics: .loaded(.untimed("words")), offsetMs: 0) == nil)
+  #expect(timingRow(view(.playing), lyrics: .unknown, offsetMs: 0) == nil)
 }
 
 @Test func lyricsLeaveTheRestOfTheMenuUnchanged() {

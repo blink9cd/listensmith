@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import stat
 import sys
@@ -102,12 +103,16 @@ class GenerationTest(unittest.TestCase):
         body = gen.BASELINE_SAMPLE.read_bytes()
         expected = {store_layout.MANIFEST_NAME, store_layout.SIDECAR_NAME} | listens
         self.assertEqual(names, expected | set(gen.baseline_files(body)))
-        for name in names:
-            with self.subTest(file=name):
-                self.assertEqual(mode_of(self.generation / name), PRIVATE_FILE)
-        inner = (store_layout.LISTENS_DIR, store_layout.BASELINES_DIR)
-        for folder in (self.generation, *(self.generation / name for name in inner)):
-            self.assertEqual(mode_of(folder), PRIVATE_FOLDER)
+        if os.name == "posix":
+            for name in names:
+                with self.subTest(file=name):
+                    self.assertEqual(mode_of(self.generation / name), PRIVATE_FILE)
+            inner = (store_layout.LISTENS_DIR, store_layout.BASELINES_DIR)
+            for folder in (
+                self.generation,
+                *(self.generation / name for name in inner),
+            ):
+                self.assertEqual(mode_of(folder), PRIVATE_FOLDER)
         self.assertEqual(sorted(self.destination.iterdir()), [self.generation])
 
     def test_each_listens_file_is_its_submission_body(self) -> None:
@@ -206,10 +211,13 @@ class ReservationTest(unittest.TestCase):
         self.assertEqual(files_under(self.final), {"theirs"})
 
     def test_an_unwritable_destination_is_refused(self) -> None:
-        self.destination.chmod(0o500)
-        self.addCleanup(self.destination.chmod, PRIVATE_FOLDER)
-        with self.assertRaises(store_export.ExportError):
-            self.write()
+        if sys.platform == "win32":
+            with mock.patch("os.mkdir", side_effect=PermissionError("denied")):
+                self.assertRaises(store_export.ExportError, self.write)
+        else:
+            self.destination.chmod(0o500)
+            self.addCleanup(self.destination.chmod, PRIVATE_FOLDER)
+            self.assertRaises(store_export.ExportError, self.write)
         self.assertEqual(list(self.destination.iterdir()), [])
 
 
@@ -458,7 +466,8 @@ class DueAndLockTest(unittest.TestCase):
     def test_a_run_records_its_success_privately(self) -> None:
         result = run(self.conn, self.destination, self.state)
         self.assertEqual(result.generation, self.destination / WHEN_NAME)
-        self.assertEqual(mode_of(self.state / LAST), PRIVATE_FILE)
+        if os.name == "posix":
+            self.assertEqual(mode_of(self.state / LAST), PRIVATE_FILE)
         document = json.loads((self.state / LAST).read_text())
         self.assertEqual(document["last_success"], int(WHEN.timestamp()))
         self.assertFalse(store_export.export_due(self.state, WHEN))

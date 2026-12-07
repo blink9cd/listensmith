@@ -153,7 +153,19 @@ test("fetchOnce asks each wanted route once per key", async (t) => {
   assert.deepEqual(first, {
     lyrics: { path: "/lyrics/k_once0000001" },
     artist: undefined,
+    album: undefined,
+    song: undefined,
   });
+});
+
+test("fetchOnce asks for the album and song notes when wanted", async (t) => {
+  const calls = fakeFetch(t);
+  const wants = { lyrics: false, artist: false, album: true, song: true };
+  const got = await fetchOnce("k_notes000001", wants);
+  await fetchOnce("k_notes000001", wants);
+  assert.deepEqual(calls, ["/album/k_notes000001", "/song/k_notes000001"]);
+  assert.deepEqual(got.album, { path: "/album/k_notes000001" });
+  assert.deepEqual(got.song, { path: "/song/k_notes000001" });
 });
 
 test("a refused fetch is not cached, so the next event asks again", async (t) => {
@@ -162,6 +174,8 @@ test("a refused fetch is not cached, so the next event asks again", async (t) =>
   assert.deepEqual(await fetchOnce("k_refused0001", wants), {
     lyrics: undefined,
     artist: undefined,
+    album: undefined,
+    song: undefined,
   });
   await fetchOnce("k_refused0001", wants);
   assert.equal(calls.length, 2);
@@ -182,6 +196,25 @@ test("past the cap the oldest cached record is dropped", async (t) => {
   assert.equal(calls.at(-1), "/lyrics/k_cap0");
 });
 
+test("a refresh asks for the lyrics again, and keeps the new answer", async (t) => {
+  const calls = fakeFetch(t);
+  const wants = { lyrics: true, artist: true };
+  const first = await fetchOnce("k_retimed0001", wants);
+  const again = await fetchOnce("k_retimed0001", wants, true);
+  // The lyrics are asked twice, the artist record once.
+  assert.deepEqual(calls, [
+    "/lyrics/k_retimed0001",
+    "/artist/k_retimed0001",
+    "/lyrics/k_retimed0001",
+  ]);
+  assert.notEqual(again.lyrics, first.lyrics);
+  assert.equal(again.artist, first.artist);
+  // The refreshed answer is the one held from now on.
+  const held = await fetchOnce("k_retimed0001", wants);
+  assert.equal(held.lyrics, again.lyrics);
+  assert.equal(calls.length, 3);
+});
+
 test("getFresh asks every time, past the browser's cache too", async (t) => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (path, options) => {
@@ -194,6 +227,23 @@ test("getFresh asks every time, past the browser's cache too", async (t) => {
     { path: "/recent", cache: "no-store" },
     { path: "/recent", cache: "no-store" },
   ]);
+});
+
+test("a 503 from /track-facts or /status is no answer, its body unread", async (t) => {
+  // A relay that has never read the store answers Track facts 503, with a
+  // JSON error body that must never be taken for facts.
+  let read = 0;
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: false,
+    status: 503,
+    json: async () => {
+      read += 1;
+      return { format: 1, track: 0, album: 0, artist: 0, first_played: 0 };
+    },
+  }));
+  assert.equal(await getFresh("/track-facts/k_unread00001"), undefined);
+  assert.equal(await getFresh("/status"), undefined);
+  assert.equal(read, 0);
 });
 
 test("getFresh answers undefined when refused or offline", async (t) => {

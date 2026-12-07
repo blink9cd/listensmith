@@ -48,6 +48,13 @@ final class LoopbackServer: @unchecked Sendable {
     lock.withLock { stopped }
   }
 
+  /// The request bytes read from the one connection: its head, and the body its
+  /// `Content-Length` states. Empty until a request has been read.
+  var received: Data {
+    lock.withLock { request }
+  }
+  private var request = Data()
+
   /// Accept one connection, read its request head, write `reply`, and close.
   private func serve(_ reply: Data) {
     defer { finished.signal() }
@@ -57,7 +64,8 @@ final class LoopbackServer: @unchecked Sendable {
       let connection = accept(listener, nil, nil)
       guard connection >= 0 else { continue }
       Self.configure(connection)
-      Self.readHead(connection)
+      let read = Self.readRequest(connection)
+      lock.withLock { request = read }
       Self.writeAll(reply, to: connection)
       close(connection)
       return
@@ -106,16 +114,40 @@ final class LoopbackServer: @unchecked Sendable {
     setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, size)
   }
 
-  /// Read until the request head's blank line, the cap, or the timeout.
-  private static func readHead(_ connection: Int32) {
+  /// Read until the request head's blank line and then the body its `Content-Length`
+  /// states, the cap, or the timeout; return what was read.
+  private static func readRequest(_ connection: Int32) -> Data {
     var data = Data()
-    var buffer = [UInt8](repeating: 0, count: 4096)
     let end = Data("\r\n\r\n".utf8)
     while data.count < maxRequestBytes, data.range(of: end) == nil {
-      let count = read(connection, &buffer, buffer.count)
-      if count <= 0 { return }
-      data.append(contentsOf: buffer[0..<count])
+      guard readMore(connection, into: &data) else { return data }
     }
+    guard let headEnd = data.range(of: end)?.upperBound else { return data }
+    let wanted = headEnd + statedLength(in: data[..<headEnd])
+    while data.count < min(wanted, maxRequestBytes) {
+      guard readMore(connection, into: &data) else { return data }
+    }
+    return data
+  }
+
+  /// Append one read's bytes to `data`; false at the end of the stream, an error, or a
+  /// timeout.
+  private static func readMore(_ connection: Int32, into data: inout Data) -> Bool {
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    let count = read(connection, &buffer, buffer.count)
+    if count <= 0 { return false }
+    data.append(contentsOf: buffer[0..<count])
+    return true
+  }
+
+  /// The `Content-Length` a request head states, or 0 when it states none.
+  private static func statedLength(in head: Data) -> Int {
+    let lines = (String(bytes: head, encoding: .utf8) ?? "").split(separator: "\r\n")
+    let prefix = "content-length:"
+    for line in lines where line.lowercased().hasPrefix(prefix) {
+      return Int(line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)) ?? 0
+    }
+    return 0
   }
 
   /// Write every byte of `data`, stopping at the first error.

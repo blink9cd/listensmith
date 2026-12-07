@@ -109,8 +109,17 @@ a symlink, not a regular file (a FIFO never blocks), unreadable, over 1 MiB
 (`MAX_LRC_BYTES`), or not UTF-8; a UTF-8 BOM is dropped. `parse_lrc` takes the same line
 stamps lyricsmith does, `[m:ss]` with an optional 1 to 3 digit fraction after `.` or `:`,
 minutes up to 9 digits, and seconds 0 to 59, expands a line with several stamps in place,
-skips tags and `[offset:]`, and sorts by time with ties in file order. A text with no
-timed line is untimed, verbatim.
+skips tags, and sorts by time with ties in file order. A text with no timed line is
+untimed, verbatim.
+
+The first well-formed `[offset:N]` line, the name in any ASCII letter case (`[Offset:]`,
+`[OFFSET:]`), `N` an optional `+` or `-` and 1 to 6 ASCII digits of milliseconds,
+whitespace around `N` allowed and nothing else on the line, is
+kept as the timed lyrics' `tag_ms`, clamped to 60 seconds either way, and is never a
+lyric line; a malformed one counts as no tag. The stamps stay as written:
+the tag, with the track's saved nudge, shifts them only when `/lyrics/<key>` is served,
+by the LRC sign, so a positive offset shows lyrics sooner (*The lyrics nudge* in
+[relay.md](relay.md)). lyricsmith's reader is unchanged and still ignores the tag.
 
 Unlike lyricsmith, the enhanced-LRC word stamps are kept. Each `<m:ss.ff>` starts a
 word running to the next one, whitespace collapsed; text before the first is a word at the
@@ -150,6 +159,12 @@ escapes, 12 bytes, so up to 12 times the character budget.
 | 5 | The unsynced tag | ID3 USLT, MP4 `©lyr`, or Vorbis `LYRICS`. |
 | 6 | None | The artist panel's turn. |
 
+Whichever source wins, the track table then drops its credit lines (`rl_credits`, the
+config's `hide_lyric_lines`): a line a pattern finds goes, timed or untimed, and nothing
+takes a dropped timed line's place, so credits at the top give way to the page's intro
+mark. Untimed text also loses the blank lines its credits led. Lyrics left with no line
+count as none. The files are never changed.
+
 The `.txt` is read by `rl_lyrics.read_sidecar`, at 1 MiB and decoded as the `.lrc` is. A
 sidecar that is a symlink, a FIFO, over the cap, or not UTF-8 is absent; one that exists
 (`os.path.lexists`, a dangling symlink included) but reads as None is named by class,
@@ -181,7 +196,7 @@ The relay reads linernotes' cache and overrides, never its network, except throu
 | `ln_paths.read_albums_dir` | The albums folder, `install`'s music root when none is given. |
 | `ln_paths.store_data_dir` | The store's data folder, where the agent's logs go. |
 | `ln_read.cover_for` | A stream's held cover. |
-| `ln_read.artist_info` | A lyricless track's artist: summary, page link, photo, and credit. |
+| `ln_read.artist_info` | A track's artist, lyrics or not: summary, page link, photo, and credit. |
 | `ln_read.recent_albums` | The cover wall's newest albums from the listen store, opened read-only through `store_db.open_readonly`, corrections applied (`rl_recent`). |
 | `ln_read.fetch_now` | A fetch for an artist linernotes holds nothing for, on the fetch worker ([linernotes.md](../linernotes/linernotes.md), "The read API"). |
 | `ln_paths.paths_for` | linernotes' file locations under the home folder, which the track table reads through. |

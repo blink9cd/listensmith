@@ -6,17 +6,20 @@ line that builds and installs it. Both read one layout file, ``layout.json`` bes
 file, through `mon_layout` here and through constants a Swift test holds equal to it
 there.
 
-The commands are ``version``, ``build``, ``install``, ``uninstall``, and ``status``; what
-each does is in ``monitor.md`` and in the modules under ``src/`` that hold it:
-`mon_bundle` (build and sign), `mon_agent` (install and uninstall), `mon_status` (status,
-its JSON form, and the session check), `mon_host` (the process facts every command reads),
-`mon_layout` (the names, the paths, and the settings), and `mon_libs` (the library
-lookup). A refusal is one ``ERROR:`` line and exit 2; a build, sign, or launchd step that
-fails, or any other ``OSError``, is one ``ERROR:`` line and exit 1, never a traceback.
+The commands are ``version``, ``build``, ``install``, ``uninstall``, ``enable``,
+``disable``, and ``status``; what each does is in ``monitor.md`` and in the modules under
+``src/`` that hold it: `mon_bundle` (the build's options), `mon_agent` (the settings and
+install), `mon_status` (status, its JSON form, and the session check), `mon_layout` (the
+layout and the settings), and `mon_libs` (the library lookup, the kit's included); the
+build, install, uninstall, own-agent switch (`mk_switch`), and the agent and app checks
+are the kit's (`menubar_kit`, at the repository root), found as `mon_libs` explains. A refusal is one
+``ERROR:`` line and exit 2; a build, sign, or launchd step that fails, or any other
+``OSError``, is one ``ERROR:`` line and exit 1, never a traceback. ``enable`` and
+``disable`` are run by the app itself, which shows their first stdout line: each prints
+one outcome line there, and exits 0 switched or 2 could not.
 
 Importing this module puts ``src/`` on ``sys.path``, and `mon_libs` there puts the store's
-modules, the shared libraries, and signed_app on it too. signed_app, the shared library
-of the generic build, sign, and install steps, is found as `mon_libs` explains.
+modules, the shared libraries, and the menu-bar kit (and signed_app through it) on it too.
 
 Entry point assumptions: run as a script, or imported for `main` by `listensmith.py`.
 """
@@ -35,14 +38,18 @@ SRC_DIR: Final = Path(__file__).resolve().parent / "src"
 sys.path.insert(0, str(SRC_DIR))
 
 import mon_libs  # noqa: E402, F401 - after the bootstrap; puts the libraries on sys.path
+import app_host  # noqa: E402 - on sys.path once mon_libs is imported
 import help_formatter  # noqa: E402 - on sys.path once mon_libs is imported
 import launchd_agent  # noqa: E402 - on sys.path once mon_libs is imported
+import mk_agent  # noqa: E402 - on sys.path once mon_libs is imported
+import mk_layout  # noqa: E402 - on sys.path once mon_libs is imported
+import mk_switch  # noqa: E402 - on sys.path once mon_libs is imported
 import mon_agent  # noqa: E402 - on sys.path above
 import mon_bundle  # noqa: E402 - on sys.path above
-import mon_host  # noqa: E402 - on sys.path above
 import mon_layout  # noqa: E402 - on sys.path above
 import mon_status  # noqa: E402 - on sys.path above
 import stdio_utf8  # noqa: E402 - on sys.path once mon_libs is imported
+import store_agent_env  # noqa: E402 - on sys.path once mon_libs is imported
 
 #: The layout file every command reads; a test points it elsewhere.
 LAYOUT_FILE: Path = mon_layout.LAYOUT_FILE
@@ -58,7 +65,8 @@ EXIT_CANNOT: Final = 2
 #: path is layout.json's `signing_config`, which a test holds this text to.
 _EPILOG: Final = (
     "Prerequisites: the Python release requires-python names in the project's "
-    "pyproject.toml, and macOS 14 or later. build and install need the Swift toolchain; "
+    "pyproject.toml, and macOS 14 or later. build and install need the Swift toolchain "
+    "and Inkscape for the app icon (on PATH, through $INKSCAPE, or as the macOS app); "
     "build --sign and install also need codesign and a signing identity set in "
     "~/.config/swift_gate/signing.toml, outside every checkout. Run install from the "
     "repository's main checkout, never a linked worktree, with the interpreter the app "
@@ -66,22 +74,29 @@ _EPILOG: Final = (
     "status, healthy; 1 a build, sign, verify, launchd, or file-system step that "
     "failed, an installed app not confirmed running, or, for status, needs attention; "
     "2 could not "
-    "run or refused, or, for status, cannot judge, not installed included."
+    "run or refused, or, for status, cannot judge, not installed included; for enable "
+    "and disable, 0 switched and 2 could not. A switched-off app's status is off, "
+    "exit 0; turn it back on with enable."
 )
 #: The failures that end a command with exit 1, and the refusals that end it with 2.
 #: OSError is a failure too: any the commands do not turn into one of their own (an
 #: uninstall's plist that cannot be removed, say) is still one ERROR line.
 _FAILURES: Final = (mon_bundle.BuildFailed, launchd_agent.LaunchdError, OSError)
-_REFUSALS: Final = (mon_bundle.Refused, mon_layout.LayoutError)
+_REFUSALS: Final = (mon_bundle.Refused, mk_layout.LayoutError)
 #: How a command gets its host: built only when the command needs one.
-HostSource = Callable[[], mon_host.Host]
+HostSource = Callable[[], app_host.Host]
 #: A command's handler: the parsed arguments and the host source in, the exit code out.
 Handler = Callable[[argparse.Namespace, HostSource], int]
 
 
-def real_host() -> mon_host.Host:  # pragma: no cover - the real host seam
-    """This process's host, with this file as the entry script."""
-    return mon_host.real_host(Path(__file__).resolve())
+def real_host() -> app_host.Host:  # pragma: no cover - the real host seam
+    """This process's host, with this file as the entry script.
+
+    Its fstab is the one the store's `store_agent_env` routes a live install from.
+    """
+    return app_host.real_host(
+        Path(__file__).resolve(), fstab=store_agent_env.LIVE_FSTAB
+    )
 
 
 def run_version(_args: argparse.Namespace, _host: HostSource) -> int:
@@ -90,7 +105,9 @@ def run_version(_args: argparse.Namespace, _host: HostSource) -> int:
     return 0
 
 
-def run_build(args: argparse.Namespace, host: HostSource) -> int:
+def run_build(
+    args: argparse.Namespace, host: HostSource
+) -> int:  # pragma: only-on posix
     """Build the bundle into --out, signed and verified with --sign."""
     built = host()
     layout = mon_layout.load_layout(LAYOUT_FILE)
@@ -109,8 +126,28 @@ def run_install(args: argparse.Namespace, host: HostSource) -> int:
 def run_uninstall(_args: argparse.Namespace, host: HostSource) -> int:
     """Unload the agent; keep the app and its settings."""
     built = host()
-    mon_agent.uninstall(built, mon_layout.load_layout(LAYOUT_FILE))
+    mk_agent.uninstall_app(built, mon_layout.load_layout(LAYOUT_FILE))
     return 0
+
+
+def _switch_own(host: HostSource, *, on: bool) -> int:
+    """Switch the Monitor's own login agent on or off; 0 switched, 2 could not."""
+    try:
+        built = host()
+        layout = mon_layout.load_layout(LAYOUT_FILE)
+    except (ValueError, launchd_agent.LaunchdError, OSError) as error:
+        return mk_switch.report_unbuilt(tool=mon_status.STEM, on=on, error=error)
+    return mk_switch.switch_own(built, layout, tool=mon_status.STEM, on=on)
+
+
+def run_enable(_args: argparse.Namespace, host: HostSource) -> int:
+    """Enable the Monitor's login agent and start the app if stopped."""
+    return _switch_own(host, on=True)
+
+
+def run_disable(_args: argparse.Namespace, host: HostSource) -> int:
+    """Disable the Monitor's login agent; keep it loaded until the app quits."""
+    return _switch_own(host, on=False)
 
 
 def run_status(args: argparse.Namespace, host: HostSource) -> int:
@@ -132,14 +169,14 @@ def run_status(args: argparse.Namespace, host: HostSource) -> int:
     return report.exit_code
 
 
-def _session_lines(host: mon_host.Host) -> list[str]:
+def _session_lines(host: app_host.Host) -> list[str]:
     """The session lines; a layout the tool cannot trust is one line, never an exit 2.
 
     The line names no path, since the layout error's text may hold one under the home.
     """
     try:
         layout = mon_layout.load_layout(LAYOUT_FILE)
-    except mon_layout.LayoutError:
+    except mk_layout.LayoutError:
         return [mon_status.layout_failure_line()]
     return mon_status.session_lines(host, layout)
 
@@ -226,6 +263,18 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "unload the login agent; keep the app and its settings",
         run_uninstall,
     )
+    _subparser(
+        commands,
+        "enable",
+        "enable the login agent and start the app if stopped",
+        run_enable,
+    )
+    _subparser(
+        commands,
+        "disable",
+        "disable the login agent; keep the app loaded until quit",
+        run_disable,
+    )
     _add_status(commands)
     return parser
 
@@ -234,14 +283,14 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     prog: str | None = None,
-    host: mon_host.Host | None = None,
+    host: app_host.Host | None = None,
 ) -> int:
     """Run one command and return its exit code; `host` replaces this process's."""
     stdio_utf8.force_utf8_streams(sys.stdout, sys.stderr)
     args = build_parser(prog).parse_args(argv)
-    built: list[mon_host.Host] = []
+    built: list[app_host.Host] = []
 
-    def source() -> mon_host.Host:
+    def source() -> app_host.Host:
         # Each command asks once; the host is kept so a failure prints on its stream.
         built.append(host if host is not None else real_host())
         return built[-1]
@@ -250,12 +299,12 @@ def main(
         code: int = args.handler(args, source)
     except _REFUSALS as error:
         return _report(error, built, EXIT_CANNOT)
-    except _FAILURES as error:
+    except _FAILURES as error:  # pragma: only-on posix
         return _report(error, built, EXIT_FAILED)
     return code
 
 
-def _report(error: Exception, built: list[mon_host.Host], code: int) -> int:
+def _report(error: Exception, built: list[app_host.Host], code: int) -> int:
     """Print `error` as one ERROR line on the host's stderr, and return `code`.
 
     A host already built owns the stream; a command that failed before building one

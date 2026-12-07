@@ -42,6 +42,9 @@ client that sent the listen.
 | `install` | writes the config, makes the token when absent, and loads both agents (*Install*) | `0`; `2` refused |
 | `uninstall` | unloads both agents and removes their plists, keeping the data, the config, and the token | `0`; `2` launchd did not confirm |
 
+Both agents name Listensmith Monitor.app in their plists (`AssociatedBundleIdentifiers`), so
+System Settings' Login Items lists them under that app.
+
 Any command's misuse (an unknown option, a missing required one) exits `2` with
 argparse's usage line.
 
@@ -118,7 +121,16 @@ lands and both agents would then run nothing. In order, it:
    configured or given, and checks every value (*The config*);
 2. refuses a linked worktree, asking git once, before anything is written: the check is
    `refuse_linked_worktree` in `src/store_config.py`, which linernotes' and the relay's
-   installs run too;
+   installs run too. Then, still before anything is written, it chooses how both agents
+   start, with one `locate` (`src/store_launcher.py`, which linernotes' install uses too):
+   through Listensmith Launcher (`--profile listensmith`) when it is in this checkout and
+   healthy, directly when it
+   is absent, and a refusal at exit 2 when it is present but not healthy. The refusal is
+   one `ERROR:` line giving the launcher's reason and the fix: reinstall the launcher, or,
+   when its allowlist did not hold `store.py`, re-run from the checkout the launcher was
+   installed from. That re-run ending also appears when `store.py` joined the launcher's
+   allowlist after the launcher was last installed; then the fix is to reinstall the
+   launcher first;
 3. makes the export folder owner-only when it is missing, and leaves one already there
    as it is. It makes only that last folder, never a parent: it exits 2, with nothing
    written, naming the missing parent, when the parent folder does not exist (an
@@ -142,7 +154,9 @@ take every export locally while `status` read healthy.
 | server | `local.listensmith.store` | `store.py serve` | at load, and again whenever it exits |
 | export | `local.listensmith.export.daily` | `store.py export --if-due` | daily at `export_time`, and at load |
 
-Both run the interpreter `install` ran under and this checkout's `store.py`, from the
+Both run this checkout's `store.py` under the interpreter `install` ran under (its
+virtual environment's `<venv>/bin/python` when started through the launcher, whatever
+spelling ran install), from the
 script's folder, with `PATH` `/usr/bin:/bin`, and log to `<state>/logs/server.*.log` and
 `<state>/logs/export.*.log`. The export's run at load catches up a day the Mac slept
 through; `--if-due` makes it a no-op once the day's export exists. `uninstall` unloads
@@ -309,6 +323,20 @@ endpoint and the one-account assumption above accept. The server speaks
 HTTP/1.0 and answers one request per connection, which is what keeps a body it never
 read from parsing as a next request; a switch to HTTP/1.1 must also close after any
 declared body it did not read.
+
+**The soak.** The suites prove each limit once; `tests/test_store_soak.py` proves they hold
+for minutes. With `LISTENSMITH_SOAK=1` it holds the server one slot under `MAX_HANDLERS`
+with clients dripping their headers, each closed at the deadline and connecting again,
+pushes past the cap in bursts that must each be answered 503 at once, and submits a listen
+and checks the token throughout, every one answered 200. Once the clients have gone, the
+threads and open descriptors must return to where they started. The soak runs in a child
+interpreter under `bounded_run`'s `memory_limit=`, so a resident size that climbs past
+`STORE_MEMORY_LIMIT` fails it; CPython keeps memory it has freed, so the bound, not a
+return to the starting size, is what is checked. `LISTENSMITH_SOAK_SECONDS` sets its
+length, `DEFAULT_SOAK_S` when unset. The relay has the same soak
+(`relay/tests/test_rl_soak.py`), whose shared clients and readings live in
+`tests/_store_soak.py`. Neither runs in the gate: run one by hand, niced, from its
+`tests/` folder, as `nice python -m unittest test_store_soak.StoreSoakTest`.
 
 **No hostile second account.** The loopback endpoints, the store's and the relay's,
 assume no hostile second account on the Mac: a program another account starts on the

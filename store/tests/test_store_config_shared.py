@@ -95,7 +95,9 @@ class ReadConfigFileTests(unittest.TestCase):
     def test_the_file_s_values_are_read(self) -> None:
         data = self.kit.home / "elsewhere"
         self.path.parent.mkdir(parents=True)
-        atomic_write.replace_text(self.path, f'data_dir = "{data}"\n')
+        atomic_write.replace_text(
+            self.path, f"data_dir = {store_config.toml_string(str(data))}\n"
+        )
         self.assertEqual(store_config.read_config_file(self.kit.home).data_dir, data)
         self.assertEqual(self.kit.git.calls, [])
 
@@ -124,12 +126,14 @@ class PrivateFolderTests(unittest.TestCase):
         folder.mkdir(mode=0o755)
         folder.chmod(0o755)
         store_config.make_private_folder(folder, keep_existing=True)
-        self.assertEqual(mode_of(folder), 0o755)
+        if os.name == "posix":
+            self.assertEqual(mode_of(folder), 0o755)
 
     def test_a_new_folder_kept_is_still_made_private(self) -> None:
         folder = self.home / "a" / "b"
         store_config.make_private_folder(folder, keep_existing=True)
-        self.assertEqual(mode_of(folder), store_config.FOLDER_MODE)
+        if os.name == "posix":
+            self.assertEqual(mode_of(folder), store_config.FOLDER_MODE)
 
     def test_the_token_takes_the_one_modes(self) -> None:
         path = store_token.token_path(self.home)
@@ -139,21 +143,24 @@ class PrivateFolderTests(unittest.TestCase):
         ):
             # The temporary home's owner is this process's user, read without os.getuid.
             store_token.ensure_token(path, uid=self.home.stat().st_uid)
-        self.assertEqual(mode_of(path.parent), PATCHED_FOLDER)
-        self.assertEqual(mode_of(path), PATCHED_TOKEN_FILE)
+        if os.name == "posix":
+            self.assertEqual(mode_of(path.parent), PATCHED_FOLDER)
+            self.assertEqual(mode_of(path), PATCHED_TOKEN_FILE)
 
     def test_the_database_folder_takes_the_one_folder_mode(self) -> None:
         path = fixtures.store_path(self)
         with mock.patch.object(store_config, "FOLDER_MODE", PATCHED_FOLDER):
             store_db.open_store(path).close()
-        self.assertEqual(mode_of(path.parent), PATCHED_FOLDER)
+        if os.name == "posix":
+            self.assertEqual(mode_of(path.parent), PATCHED_FOLDER)
 
     def test_an_existing_database_folder_keeps_its_mode(self) -> None:
         path = fixtures.store_path(self)
         path.parent.mkdir(mode=0o755)
         path.parent.chmod(0o755)
         store_db.open_store(path).close()
-        self.assertEqual(mode_of(path.parent), 0o755)
+        if os.name == "posix":
+            self.assertEqual(mode_of(path.parent), 0o755)
 
     def test_the_export_takes_the_one_modes(self) -> None:
         staging = self.home / "staging"
@@ -164,65 +171,19 @@ class PrivateFolderTests(unittest.TestCase):
             store_export.make_private_folder_exclusive(staging)
             store_export.put(staging, "member", b"invented")
             store_export.reserve(self.home / "final")
-        self.assertEqual(mode_of(staging), PATCHED_FOLDER)
-        self.assertEqual(mode_of(staging / "member"), PATCHED_FILE)
-        # reserve's exclusive mkdir sets no mode after it, so the umask still applies.
-        self.assertEqual(
-            mode_of(self.home / "final"), PATCHED_FOLDER & ~current_umask()
-        )
+        if os.name == "posix":
+            self.assertEqual(mode_of(staging), PATCHED_FOLDER)
+            self.assertEqual(mode_of(staging / "member"), PATCHED_FILE)
+            # reserve's exclusive mkdir sets no mode after it, so the umask still applies.
+            self.assertEqual(
+                mode_of(self.home / "final"), PATCHED_FOLDER & ~current_umask()
+            )
 
     def test_the_export_s_folder_must_be_absent(self) -> None:
         staging = self.home / "staging"
         staging.mkdir()
         with self.assertRaises(FileExistsError):
             store_export.make_private_folder_exclusive(staging)
-
-
-class ExportDestinationRaceTests(unittest.TestCase):
-    """A link planted at the export destination while install runs moves no mode."""
-
-    def setUp(self) -> None:
-        self.home = kits.make_kit(self).home
-        self.victim = self.home / "victim"
-        self.victim.mkdir(mode=0o755)
-        self.victim.chmod(0o755)
-        self.destination = self.home / "exports"
-        self.real_mkdir = os.mkdir
-
-    def prepare_with(self, plant: object) -> str:
-        """Run prepare with `plant` swapped for os.mkdir; the ConfigError's text."""
-        with (
-            mock.patch.object(os, "mkdir", plant),
-            self.assertRaises(store_config.ConfigError) as caught,
-        ):
-            store_config.prepare_export_destination(self.destination, "install")
-        return str(caught.exception)
-
-    def test_a_link_planted_before_the_folder_is_made_is_refused(self) -> None:
-        def plant(path: object, mode: int = 0o777) -> None:
-            self.destination.symlink_to(self.victim)
-            self.real_mkdir(path, mode)  # type: ignore[arg-type]
-
-        self.assertIn("is not a folder", self.prepare_with(plant))
-        self.assertEqual(mode_of(self.victim), 0o755)
-
-    def test_a_link_swapped_in_after_the_folder_is_made_is_refused(self) -> None:
-        def plant(path: object, mode: int = 0o777) -> None:
-            self.real_mkdir(path, mode)  # type: ignore[arg-type]
-            os.rmdir(self.destination)
-            self.destination.symlink_to(self.victim)
-
-        self.assertIn("cannot be made", self.prepare_with(plant))
-        self.assertEqual(mode_of(self.victim), 0o755)
-
-    def test_a_folder_made_meanwhile_is_kept_as_it_is(self) -> None:
-        def plant(path: object, mode: int = 0o777) -> None:
-            self.real_mkdir(path, 0o755)  # type: ignore[arg-type]
-            self.real_mkdir(path, mode)  # type: ignore[arg-type]
-
-        with mock.patch.object(os, "mkdir", plant):
-            store_config.prepare_export_destination(self.destination, "install")
-        self.assertEqual(mode_of(self.destination), 0o755 & ~current_umask())
 
 
 if __name__ == "__main__":

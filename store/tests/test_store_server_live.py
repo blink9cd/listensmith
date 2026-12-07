@@ -32,10 +32,6 @@ import store_config  # noqa: E402 - on sys.path once fixtures is imported
 import store_db  # noqa: E402 - on sys.path once fixtures is imported
 import store_token  # noqa: E402 - on sys.path once fixtures is imported
 
-if sys.platform == "win32":
-    # POSIX only, as the store is; also lets the win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("the listen store runs on POSIX only")
-
 #: The store's entry script, launched as the server agent launches it.
 STORE_SCRIPT = Path(__file__).resolve().parents[1] / "store.py"
 #: Bound on each wait: the line, the request, and the exit.
@@ -52,6 +48,7 @@ def pump_lines(stream: IO[str], lines: queue.Queue[str]) -> None:
         lines.put(line)
 
 
+@unittest.skipIf(sys.platform == "win32", "live store server runs on POSIX only")
 class LiveServerTest(unittest.TestCase):
     """Launch, submit one sample, SIGTERM, exit 0: the scrobbler's whole view."""
 

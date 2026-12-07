@@ -1,0 +1,27 @@
+{
+  "id": "00000000-0000-4000-8000-000000000041",
+  "title": "Lantern Tide",
+  "relations": [
+    {
+      "type": "composer",
+      "target-type": "artist",
+      "artist": {
+        "name": "Ana Vale"
+      }
+    },
+    {
+      "type": "lyricist",
+      "target-type": "artist",
+      "artist": {
+        "name": "Theo Marsh"
+      }
+    },
+    {
+      "type": "wikidata",
+      "target-type": "url",
+      "url": {
+        "resource": "https://www.wikidata.org/wiki/Q90000041"
+      }
+    }
+  ]
+}

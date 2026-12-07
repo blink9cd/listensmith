@@ -12,7 +12,6 @@ import errno
 import io
 import json
 import os
-import sys
 import tracemalloc
 import unittest
 from pathlib import Path
@@ -27,8 +26,6 @@ from mutagen.id3 import ID3
 from mutagen.mp4 import MP4, MP4FreeForm
 from rl_types import Art
 
-if sys.platform == "win32":
-    raise unittest.SkipTest("the relay runs on POSIX only")  # pragma: only-on win32
 
 ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")

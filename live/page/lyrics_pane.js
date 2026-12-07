@@ -1,13 +1,14 @@
-// The lyrics pane: built once per track and kind, then updated every frame
-// for as little as possible. A frame writes the time header only when the
-// whole second changes, moves the line and word marks only when their index
-// changes, measures the layout only when the line changes or the pane was
-// resized, and writes the shift only when it moves by a whole pixel. Drag
-// and wheel input add a manual offset (manual_scroll.js) that snaps back,
-// on one timer per pane that each input replaces.
-import { timeHeader } from "./clock.js";
+// The lyrics pane: built once per track and lyrics document, then updated
+// every frame for as little as possible. A frame moves the line and word marks only when
+// their index changes, measures the layout only when the line changes or the
+// pane was resized, and writes the shift only when it moves by a whole pixel;
+// the header line and the footer (lyrics_chrome.js) write only when their
+// text changes. Drag and wheel input add a manual offset (manual_scroll.js)
+// that snaps back, on one timer per pane that each input replaces.
 import { currentLine } from "./lyrics.js";
+import { lyricsChrome, updateChrome } from "./lyrics_chrome.js";
 import {
+  DRAG_SLOP_PX,
   NOT_MANUAL,
   dragTo,
   pressAt,
@@ -19,13 +20,15 @@ import {
   wheel,
   wheelPixels,
 } from "./manual_scroll.js";
-import { element } from "./panes.js";
+import { barline, element } from "./panes.js";
 import { untimedFraction } from "./scroll.js";
-import { timedList } from "./timed_list.js";
+import { GAP_MARK, timedList } from "./timed_list.js";
 
 /** @typedef {import("./lyrics.js").LyricsDoc} LyricsDoc */
 /** @typedef {import("./lyrics.js").Line} Line */
 /** @typedef {import("./manual_scroll.js").Manual} Manual */
+/** @typedef {import("./lyrics_chrome.js").Chrome} Chrome */
+/** @typedef {import("./lyrics_chrome.js").FooterSpec} FooterSpec */
 
 /** Where the current line's center sits: this share of the pane's height. */
 export const LYRIC_ANCHOR = 1 / 3;
@@ -38,6 +41,8 @@ const MS_PER_SECOND = 1000;
  * @property {(ms: number, run: () => void) => () => void} after  run once,
  *   later; the function it returns cancels the run
  * @property {() => void} redraw  draw the page again now (after a resize)
+ * @property {() => void} [tap]  told of a press released inside the drag
+ *   slop, so the page can show its picker button (a drag never opens it)
  */
 
 /**
@@ -46,12 +51,16 @@ const MS_PER_SECOND = 1000;
  * @property {HTMLElement} pane
  * @property {HTMLElement | null} body  the moving list or text; null until fetched
  * @property {"timed" | "untimed" | null} kind
- * @property {Line[]} stamps  the lines, then the end mark
- * @property {HTMLElement[]} items  the list's items, the end mark last
+ * @property {LyricsDoc | undefined} drawn  the lyrics the body draws; none
+ *   until fetched, or when they are of another kind than the step
+ * @property {Chrome} chrome  the header line and the footer
+ * @property {HTMLElement | null} mark  untimed text's mark row under it: the
+ *   gap mark until the track ends, then the barline; null for timed lyrics
+ * @property {boolean} ended  whether the mark row last drew the end
+ * @property {Line[]} stamps  the drawn lines, the outro gap mark's among them
+ * @property {HTMLElement[]} items  the list's items: one per stamp, then the
+ *   end mark, which has no stamp
  * @property {HTMLElement[][]} words  each item's word spans
- * @property {HTMLElement} timeText
- * @property {HTMLElement | null} timeFill  null when the duration is unknown
- * @property {number} second  the whole second the header shows
  * @property {number} line  the marked item, -1 for none
  * @property {number} word  the marked word, -1 for none
  * @property {boolean} dirty  the layout must be measured again
@@ -66,26 +75,6 @@ const MS_PER_SECOND = 1000;
  */
 
 /**
- * The header above the anchor: the time, and a bar when the duration is known.
- * @param {Document} doc
- * @param {boolean} durationKnown
- */
-function header(doc, durationKnown) {
-  const block = element(doc, "div", "time-header");
-  const timeText = element(doc, "p", "time-text");
-  block.append(timeText);
-  /** @type {HTMLElement | null} */
-  let timeFill = null;
-  if (durationKnown) {
-    const bar = element(doc, "div", "time-bar");
-    timeFill = element(doc, "div", "time-fill");
-    bar.append(timeFill);
-    block.append(bar);
-  }
-  return { block, timeText, timeFill };
-}
-
-/**
  * The moving part of the pane for the fetched lyrics, when their kind
  * matches the step; nothing until then.
  * @param {Document} doc
@@ -94,41 +83,55 @@ function header(doc, durationKnown) {
  */
 function lyricsBody(doc, step, lyrics) {
   if (step === "timed" && lyrics?.kind === "timed") {
-    return { kind: step, ...timedList(doc, lyrics.lines) };
+    const list = timedList(doc, lyrics.lines);
+    return { kind: step, drawn: lyrics, ...list, mark: null };
   }
-  const empty = { stamps: [], items: [], words: [] };
+  const empty = { stamps: [], items: [], words: [], mark: null };
   if (step === "untimed" && lyrics?.kind === "untimed") {
-    const body = element(doc, "div", "lyrics-untimed", lyrics.text);
-    return { kind: step, body, ...empty };
+    const body = element(doc, "div", "lyrics-untimed");
+    // The mark row is inside the moving body, so it climbs with the text.
+    const mark = element(doc, "div", "untimed-mark line gap-mark", GAP_MARK);
+    mark.setAttribute("aria-hidden", "true");
+    body.append(element(doc, "div", "untimed-text", lyrics.text), mark);
+    return { kind: step, drawn: lyrics, body, ...empty, mark };
   }
-  return { kind: null, body: null, ...empty };
+  return { kind: null, drawn: undefined, body: null, ...empty };
 }
 
 /**
- * Build the pane for `step`.
+ * Build the pane for `step`: the header line, the moving body in its still
+ * window, and the footer when `footer` is given.
  * @param {Document} doc
  * @param {"timed" | "untimed"} step
  * @param {LyricsDoc | undefined} lyrics
- * @param {boolean} durationKnown
  * @param {PageHost | undefined} host  none: the pane takes no input
+ * @param {FooterSpec | null} [footer]  none: no footer
  * @returns {LyricsPane}
  */
-export function createLyricsPane(doc, step, lyrics, durationKnown, host) {
+export function createLyricsPane(doc, step, lyrics, host, footer = null) {
   const pane = element(doc, "section", "lyrics-pane");
   pane.setAttribute("aria-label", "Lyrics");
-  const top = header(doc, durationKnown);
+  const chrome = lyricsChrome(doc, footer);
   const built = lyricsBody(doc, step, lyrics);
-  pane.append(top.block);
+  pane.append(chrome.header);
   if (built.body) {
-    pane.append(built.body);
+    // A still window around the moving body: views.css fades its top band, so
+    // a line fades out before it reaches the header. On the body itself the
+    // fade would slide with the lyrics' transform.
+    const frame = element(doc, "div", "lyrics-window");
+    frame.append(built.body);
+    pane.append(frame);
+  }
+  if (chrome.footer) {
+    pane.classList.add("has-footer");
+    pane.append(chrome.footer);
   }
   /** @type {LyricsPane} */
   const state = {
     pane,
     ...built,
-    timeText: top.timeText,
-    timeFill: top.timeFill,
-    second: Number.NaN,
+    chrome,
+    ended: false,
     line: -1,
     word: -1,
     dirty: true,
@@ -232,7 +235,9 @@ function snapBackTimer(state, host) {
 
 /**
  * Wire one pointer's drag to the manual offset: the first primary press
- * owns the gesture, and other pointers are ignored until it ends.
+ * owns the gesture, and other pointers are ignored until it ends. A press
+ * steers the lyrics only once they are drawn; any press lifted without
+ * passing the drag slop is a tap, told to the host.
  * @param {LyricsPane} state
  * @param {PageHost} host
  * @param {{schedule: () => void, cancel: () => void}} timer
@@ -242,11 +247,19 @@ function listenPointer(state, host, timer, signal) {
   const { pane } = state;
   /** @type {number | null} */
   let active = null;
+  // Whether the active press found lyrics to steer.
+  let steering = false;
+  // Where the active press began, for a lift that never steered.
+  let pressY = 0;
   pane.addEventListener(
     "pointerdown",
     (event) => {
-      if (state.body && active === null && event.button === 0) {
+      if (active === null && event.button === 0) {
         active = event.pointerId;
+        steering = !!state.body;
+        pressY = event.clientY;
+      }
+      if (steering && active === event.pointerId) {
         state.manual = pressAt(state.manual, event.clientY);
         pane.setPointerCapture?.(event.pointerId);
         timer.cancel();
@@ -257,7 +270,7 @@ function listenPointer(state, host, timer, signal) {
   pane.addEventListener(
     "pointermove",
     (event) => {
-      if (event.pointerId === active) {
+      if (steering && event.pointerId === active) {
         const bounds = shiftBounds(state.anchorY, state.contentHeight);
         const { autoShift } = state;
         const now = host.now();
@@ -276,11 +289,23 @@ function listenPointer(state, host, timer, signal) {
   );
   /** @param {PointerEvent} event */
   const lift = (event) => {
-    if (event.pointerId === active) {
-      active = null;
+    if (event.pointerId !== active) {
+      return;
+    }
+    active = null;
+    // With no lyrics to steer, manual.dragging never moves: the press's
+    // own travel tells a tap from a drag, as dragTo's slop does.
+    const still = steering
+      ? !state.manual.dragging
+      : Math.abs(event.clientY - pressY) < DRAG_SLOP_PX;
+    const tapped = still && event.type === "pointerup";
+    if (steering) {
       state.manual = release(state.manual, host.now());
       pane.classList.remove("is-dragging");
       timer.schedule();
+    }
+    if (tapped) {
+      host.tap?.();
     }
   };
   pane.addEventListener("pointerup", lift, { signal });
@@ -343,25 +368,6 @@ function listen(state, host) {
 }
 
 /**
- * Write the time header when its whole second has changed.
- * @param {LyricsPane} state
- * @param {number} seconds
- * @param {number | undefined} duration
- */
-function updateHeader(state, seconds, duration) {
-  // The whole second first, so a frame within it formats nothing.
-  if (Math.floor(seconds) === state.second) {
-    return;
-  }
-  const shown = timeHeader(seconds, duration);
-  state.second = shown.second;
-  state.timeText.textContent = shown.text;
-  if (state.timeFill) {
-    state.timeFill.style.setProperty("--progress", String(shown.progress));
-  }
-}
-
-/**
  * Move the current marks to `at`, touching only the items that change.
  * @param {LyricsPane} state
  * @param {{line: number, word: number}} at
@@ -379,13 +385,18 @@ function moveMarks(state, at) {
 
 /**
  * Mark the current item and word, and put the item's center at the anchor;
- * before the first line, line 0 waits there unmarked.
+ * before the first line, line 0 waits there unmarked. Once the track has
+ * ended the end mark, the last item, is current whatever the position;
+ * until then it never is, since it has no stamp.
  * @param {LyricsPane} state
  * @param {HTMLElement} body
  * @param {number} seconds
+ * @param {boolean} ended
  */
-function markTimed(state, body, seconds) {
-  const at = currentLine(state.stamps, seconds * MS_PER_SECOND);
+function markTimed(state, body, seconds, ended) {
+  const at = ended
+    ? { line: state.items.length - 1, word: -1 }
+    : currentLine(state.stamps, seconds * MS_PER_SECOND);
   const lineMoved = at.line !== state.line;
   if (lineMoved || at.word !== state.word) {
     moveMarks(state, at);
@@ -400,8 +411,33 @@ function markTimed(state, body, seconds) {
 }
 
 /**
+ * Draw untimed text's mark row for `ended`, only when it changes: the gap
+ * mark while the track plays on, the barline, current, once it has ended.
+ * The row's height may change with it, so the layout is measured again.
+ * @param {LyricsPane} state
+ * @param {HTMLElement} mark
+ * @param {boolean} ended
+ */
+function markUntimed(state, mark, ended) {
+  if (ended === state.ended) {
+    return;
+  }
+  state.ended = ended;
+  if (ended) {
+    mark.className = "untimed-mark end-mark is-current";
+    mark.replaceChildren(barline(mark.ownerDocument));
+  } else {
+    mark.className = "untimed-mark line gap-mark";
+    mark.replaceChildren(GAP_MARK);
+  }
+  state.dirty = true;
+}
+
+/**
  * Untimed text: its top starts at the anchor and climbs its own height over
- * the song, so its last line reaches the anchor as the song ends.
+ * the song, so its last row reaches the anchor as the song ends. That height
+ * is the body's, so it counts the mark row under the text: the climb ends
+ * with the mark at the anchor and the whole text above it.
  * @param {LyricsPane} state
  * @param {HTMLElement} body
  * @param {number} seconds
@@ -418,19 +454,22 @@ function scrollUntimed(state, body, seconds, duration) {
 
 /**
  * Bring the pane up to `seconds` with as little DOM work as possible.
+ * `ended` is the view's own (the relay decides it from the player); the pane
+ * never compares the position with the duration to decide it.
  * @param {LyricsPane} state
  * @param {number} seconds
  * @param {number | undefined} duration
+ * @param {boolean} ended
  */
-export function updateLyricsPane(state, seconds, duration) {
-  updateHeader(state, seconds, duration);
+export function updateLyricsPane(state, seconds, duration, ended) {
   const { body } = state;
-  if (!body) {
-    return; // not fetched yet: the header alone
-  }
-  if (state.kind === "timed") {
-    markTimed(state, body, seconds);
-  } else {
+  if (body && state.kind === "timed") {
+    markTimed(state, body, seconds, ended);
+  } else if (body) {
+    markUntimed(state, /** @type {HTMLElement} */ (state.mark), ended);
     scrollUntimed(state, body, seconds, duration);
   }
+  // After the marks, so the header is worked out for the line just marked.
+  const at = { seconds, duration, line: state.line, ended };
+  updateChrome(state.chrome, state.drawn, at);
 }

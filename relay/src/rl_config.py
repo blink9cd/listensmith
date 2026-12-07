@@ -1,21 +1,26 @@
 """The relay's config file, `~/.config/listensmith/relay.toml`.
 
-Five keys: `roots` (the music folders the relay reads lyrics and art from, at least one,
+The keys: `roots` (the music folders the relay reads lyrics and art from, at least one,
 each absolute) and `local_name` (the Mac's `.local` name a page's `Host` header may carry)
 are required; `port` (the contract's relay port when unset), `idle_after_seconds` (five
-minutes when unset), and `bind` (`127.0.0.1`, which `serve` then listens on alone; every
-interface when unset) are optional. A missing file is no config: the relay is not installed.
+minutes when unset), `bind` (`127.0.0.1`, which `serve` then listens on alone; every
+interface when unset), `hide_lyric_lines` (the credit-line patterns, `rl_credits`'s
+defaults when unset), and `scrobbler` (the scrobbler's entry script for `/status`, omitted
+from `/status` when unset) are optional. A missing file is no config: the relay is not
+installed. The retired `layouts` key (item 55: each device now sets its own page up) is
+refused by its own message rather than as an unknown key.
 
 Every value is checked when read and before it is written: no unknown key, the right
 type, a port the contract's `check_defaults` accepts as `relay_port` beside the store's
 port (its own `store.toml`'s, else the contract default): in the contract's user range
 and not the store's, a lower-case DNS label ending `.local`, an idle window from 60 to 86400
 seconds, a bind of `127.0.0.1` alone (`loopback_bind`, which `install --bind` checks
-too), and the config file outside every git work tree, by the store's `check_path`
-rule applied to the file's folder (as the store applies it).
+too), credit-line patterns that compile, and the config file outside every git work
+tree, by the store's `check_path` rule applied to the file's folder (as the store
+applies it).
 
-The writer emits TOML by hand, one `key = value` line per key (`bind` only when set),
-each string through
+The writer emits TOML by hand, one `key = value` line per key (`bind`,
+`hide_lyric_lines`, and `scrobbler` only when set), each string through
 `store_config.toml_string`, atomically and owner-only in an owner-only folder.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`.
@@ -32,6 +37,7 @@ from pathlib import Path
 from typing import Final
 
 import rl_libs  # noqa: F401 - puts the store, the contract and the libraries on sys.path
+import rl_credits
 import rl_serving
 
 import atomic_write
@@ -45,8 +51,28 @@ CONFIG_NAME: Final = store_config.RELAY_CONFIG_NAME
 DEFAULT_IDLE_AFTER_S: Final = 300
 #: The idle windows the config may name, in seconds: a minute to a day.
 IDLE_RANGE: Final = range(60, 86400 + 1)
+#: The credit-line patterns' key: unset is rl_credits' defaults, [] hides nothing.
+HIDE_KEY: Final = "hide_lyric_lines"
+#: The scrobbler's entry script key: unset omits the Scrobbler row from `/status`.
+SCROBBLER_KEY: Final = "scrobbler"
 #: The keys the config may hold, in the order the writer emits them.
-CONFIG_KEYS: Final = ("port", "roots", "local_name", "idle_after_seconds", "bind")
+CONFIG_KEYS: Final = (
+    "port",
+    "roots",
+    "local_name",
+    "idle_after_seconds",
+    "bind",
+    HIDE_KEY,
+    SCROBBLER_KEY,
+)
+#: The live page's retired named arrangements: a config still holding
+#: them is refused with `RETIRED_REFUSAL`, which says where the setting went, rather than
+#: as an unknown key.
+RETIRED_KEY: Final = "layouts"
+RETIRED_REFUSAL: Final = (
+    f"{CONFIG_NAME}: {RETIRED_KEY}: retired; set the live page up on each device "
+    "(open it, tap, Layout)"
+)
 #: The bind when the config names none: every interface, dual-stack.
 EVERY_INTERFACE: Final = rl_serving.EVERY_INTERFACE
 #: The one address the agent's relay may be bound to: the one its clients post to.
@@ -74,6 +100,8 @@ class RelayConfig:
     local_name: str
     idle_after_s: int
     bind: str = EVERY_INTERFACE
+    hide_lyric_lines: tuple[str, ...] = rl_credits.DEFAULT_PATTERNS
+    scrobbler: Path | None = None
 
 
 def bind_address(text: str) -> str:
@@ -155,8 +183,50 @@ def roots_of(document: dict[str, object]) -> tuple[Path, ...]:
     return tuple(Path(root) for root in value)
 
 
+def hide_of(document: dict[str, object]) -> tuple[str, ...]:
+    """`document["hide_lyric_lines"]`, a list of strings; the defaults when absent."""
+    value = document.get(HIDE_KEY, list(rl_credits.DEFAULT_PATTERNS))
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise RelayConfigError(f"{CONFIG_NAME}: {HIDE_KEY} must be a list of strings")
+    return tuple(value)
+
+
+def check_hide(patterns: tuple[str, ...]) -> None:
+    """Refuse a credit-line pattern that will not compile, by its place."""
+    try:
+        rl_credits.compile_patterns(patterns)
+    except ValueError as error:
+        raise RelayConfigError(f"{CONFIG_NAME}: {HIDE_KEY}: {error}") from None
+
+
+def scrobbler_of(document: dict[str, object]) -> Path | None:
+    """`document["scrobbler"]` as a path when present, or None when absent."""
+    if SCROBBLER_KEY not in document:
+        return None
+    value = document[SCROBBLER_KEY]
+    if not isinstance(value, str):
+        raise RelayConfigError(f"{CONFIG_NAME}: {SCROBBLER_KEY} must be a string")
+    return Path(value)
+
+
+def check_scrobbler(scrobbler: Path | None) -> None:
+    """Refuse a configured scrobbler path that is not UTF-8 text or not absolute."""
+    if scrobbler is None:
+        return
+    try:
+        store_config.require_utf8(SCROBBLER_KEY, scrobbler, CONFIG_NAME)
+    except store_config.ConfigError as error:
+        raise RelayConfigError(str(error)) from None
+    if not scrobbler.is_absolute():
+        raise RelayConfigError(
+            f"{CONFIG_NAME}: {SCROBBLER_KEY} must be an absolute path"
+        )
+
+
 def parse_document(document: dict[str, object]) -> RelayConfig:
     """The config a parsed file states, over the defaults; types and keys checked."""
+    if RETIRED_KEY in document:
+        raise RelayConfigError(RETIRED_REFUSAL)
     unknown = sorted(set(document) - set(CONFIG_KEYS))
     if unknown:
         raise RelayConfigError(f"{CONFIG_NAME}: unknown key {unknown[0]!r}")
@@ -166,6 +236,8 @@ def parse_document(document: dict[str, object]) -> RelayConfig:
         local_name=string_of(document, "local_name"),
         idle_after_s=integer_of(document, "idle_after_seconds", DEFAULT_IDLE_AFTER_S),
         bind=bind_of(document),
+        hide_lyric_lines=hide_of(document),
+        scrobbler=scrobbler_of(document),
     )
 
 
@@ -258,6 +330,8 @@ def check_config(
         raise RelayConfigError(
             f"{CONFIG_NAME}: bind {LOOPBACK_ONLY}; leave it unset for every interface"
         ) from None
+    check_hide(config.hide_lyric_lines)
+    check_scrobbler(config.scrobbler)
     # The folder, not the file: git runs `-C` on the nearest existing path, and `-C` on a
     # file fails as "cannot change to", which reads as no answer. A file is in a work
     # tree exactly when its folder is, so the rule keeps its meaning.
@@ -273,16 +347,38 @@ def load_config(home: Path, run: launchd_agent.RunCmd) -> RelayConfig | None:
     return check_config(parse_document(document), home, run)
 
 
+def hide_text(patterns: tuple[str, ...]) -> str:
+    """The `hide_lyric_lines` line, or "" for the defaults, which need none."""
+    if patterns == rl_credits.DEFAULT_PATTERNS:
+        return ""
+    listed = ", ".join(store_config.toml_string(pattern) for pattern in patterns)
+    return f"{HIDE_KEY} = [{listed}]\n"
+
+
 def config_text(config: RelayConfig) -> str:
-    """The config as TOML: one `key = value` line per key, `bind` only when set."""
+    """The config as TOML: one `key = value` line per key, the optional ones when set.
+
+    `bind`, the credit-line patterns, and `scrobbler` are written only when they differ
+    from the defaults.
+    """
     roots = ", ".join(store_config.toml_string(str(root)) for root in config.roots)
     bind = "" if config.bind == EVERY_INTERFACE else config.bind
+    scrobbler = (
+        f"{SCROBBLER_KEY} = {store_config.toml_string(str(config.scrobbler))}\n"
+        if config.scrobbler is not None
+        else ""
+    )
     return (
-        f"port = {config.port}\n"
-        f"roots = [{roots}]\n"
-        f"local_name = {store_config.toml_string(config.local_name)}\n"
-        f"idle_after_seconds = {config.idle_after_s}\n"
-    ) + (f"bind = {store_config.toml_string(bind)}\n" if bind else "")
+        (
+            f"port = {config.port}\n"
+            f"roots = [{roots}]\n"
+            f"local_name = {store_config.toml_string(config.local_name)}\n"
+            f"idle_after_seconds = {config.idle_after_s}\n"
+        )
+        + (f"bind = {store_config.toml_string(bind)}\n" if bind else "")
+        + hide_text(config.hide_lyric_lines)
+        + scrobbler
+    )
 
 
 def write_config(home: Path, config: RelayConfig, run: launchd_agent.RunCmd) -> None:

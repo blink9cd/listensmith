@@ -8,16 +8,21 @@ artist, album, ID, URL path, summary and credit is invented.
 
 | File | What it is |
 | --- | --- |
-| `make_albums.py` | Writes the albums folder: three invented artists' tagged, empty `.mp3` files, made at run time, so no binary is committed. |
+| `make_albums.py` | Writes the albums folder: three invented artists' tagged (titles included), empty `.mp3` files, made at run time, so no binary is committed. |
 | `replay.py` | Runs `bulk`, `review`, `show` or `override` through `linernotes.main` with a fixed clock and a fetch that answers from `responses/`. |
-| `responses/` | The invented MusicBrainz, Wikidata and Wikipedia answers, and `index.json`, which maps each request URL to its file. |
+| `responses/` | The invented MusicBrainz, Wikidata and Wikipedia answers (artists, album notes and song notes), and `index.json`, which maps each request URL to its file. |
 | `expected/` | What each command below prints, made once by running it and read line by line before it was committed. |
 
 The three artists take linernotes' three artist paths: The Glass Orchards carry a tagged
 MusicBrainz artist ID, so they are sure without a search and get a summary and a photo;
 Marigold Static's search gives one candidate whose album matches, so they are sure by
 the album match, with no Wikipedia link; Velvet Orchard's gives two candidates that both match,
-so they wait for review.
+so they wait for review. Album notes follow each sure artist: The Glass Orchards' Harbor
+Lights gets its year, two tracks and a summary, Marigold Static's Night Transit its year and
+one track with no Wikipedia link, and Velvet Orchard's Low Tide waits for its artist. Song
+notes follow the albums, each matched among its album's release tracks: Lantern Tide gets
+its writers, producer, featured singer and a summary through its work, Copper Morning and
+Quiet Engines their few credits and no summary, and Slow Current waits for its artist.
 
 From the repository root, with the venv's Python (3.12 or newer, set up as the root
 README's *Install* says) in `PY`, set the folder once and reuse it, because `review`,
@@ -25,7 +30,7 @@ README's *Install* says) in `PY`, set the folder once and reuse it, because `rev
 
 ```bash
 PY=python
-SAMPLE="$(mktemp -d)"
+SAMPLE="$(mktemp -d "${TMPDIR:-/tmp}/linernotes.XXXXXX")"
 HOME="$SAMPLE" "$PY" linernotes/samples/make_albums.py --out "$SAMPLE/Albums"
 HOME="$SAMPLE" "$PY" linernotes/samples/replay.py --home "$SAMPLE" --albums "$SAMPLE/Albums" --command bulk | diff - linernotes/samples/expected/bulk.txt && echo same
 HOME="$SAMPLE" "$PY" linernotes/samples/replay.py --home "$SAMPLE" --command review | diff - linernotes/samples/expected/review.txt && echo same
@@ -35,7 +40,12 @@ HOME="$SAMPLE" "$PY" linernotes/samples/replay.py --home "$SAMPLE" --command ove
 
 Each prints `same`, and each command exits `0`. What to read in each:
 
-- `bulk.txt`: each artist's line as it finishes, then the counts: two sure and one review.
+- `bulk.txt`: each artist's line as it finishes, then each album's, then each song's
+  (`artist / title`, its credit count and whether it has a summary: Quiet Engines one
+  credit, Copper Morning none, Lantern Tide four and a summary; the skipped song prints no
+  line), then the artist counts
+  (two sure and one review), the album counts (two sure, one skipped for its artist) and
+  the song counts (three sure, one skipped for its artist).
 - `review.txt`: Velvet Orchard's two candidates with their disambiguations and the album
   each matched, and the exact `override` command that answers each, every value given as
   `--option=<quoted value>` so a name starting with `-` still parses.

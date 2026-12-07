@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,6 +26,7 @@ from test_rl_app import AppTestCase
 DEAD_PID = 4_194_305
 
 
+@unittest.skipIf(sys.platform == "win32", "relay app install needs POSIX make_private")
 class InstallAppTest(AppTestCase):
     def install(self) -> Path:
         return rl_app.install_app(self.host)
@@ -67,6 +69,19 @@ class InstallAppTest(AppTestCase):
         atomic_write.replace_text(marker, "old")
         self.tools.confirm_rc = 1
         with self.assertRaises(rl_app.InstallError):
+            self.install()
+        self.assertEqual(marker.read_text(encoding="utf-8"), "old")
+        self.assertEqual(
+            [p.name for p in rl_app.relay_dir(self.home).iterdir()],
+            ["Listensmith Relay.app"],
+        )
+
+    def test_a_failed_icon_build_leaves_the_installed_app_untouched(self) -> None:
+        self.install()
+        marker = rl_app.app_path(self.home) / "Contents" / "invented-old"
+        atomic_write.replace_text(marker, "old")
+        self.kit.icons.fail("inkscape")
+        with self.assertRaisesRegex(rl_app.InstallError, "inkscape"):
             self.install()
         self.assertEqual(marker.read_text(encoding="utf-8"), "old")
         self.assertEqual(
@@ -168,6 +183,7 @@ class InstallAppTest(AppTestCase):
         self.assertIn("PermissionError", self.kit.err.getvalue())
 
 
+@unittest.skipIf(sys.platform == "win32", "relay app install needs POSIX make_private")
 class RemoveAppTest(AppTestCase):
     def test_remove_takes_the_bundle_away(self) -> None:
         rl_app.install_app(self.host)

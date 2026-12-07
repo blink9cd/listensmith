@@ -1,0 +1,13 @@
+{
+  "id": "00000000-0000-4000-8000-000000000033",
+  "title": "Quiet Engines",
+  "relations": [
+    {
+      "type": "producer",
+      "target-type": "artist",
+      "artist": {
+        "name": "Jun Okafor"
+      }
+    }
+  ]
+}

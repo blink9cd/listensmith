@@ -32,13 +32,9 @@ import rl_libs  # noqa: F401 - puts launchd_agent, bounded_run, the store and si
 
 import app_host
 import launchd_agent
+import store_agent_env
 import store_config
 from bounded_run import run_bounded
-
-if sys.platform == "win32":
-    # The relay runs under launchd only; this arm also lets a win32 type-check pass treat
-    # the POSIX names below as unreachable rather than missing.
-    raise ImportError("listensmith relay needs POSIX")
 
 
 class ToolRun(Protocol):
@@ -114,10 +110,17 @@ def run_tool(
     cwd: Path,
     timeout: float,
     env: Mapping[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:  # pragma: no cover - the real tool seam
-    """Run `argv` in `cwd` on this machine, bounded, in `env` or the tool environment."""
+) -> subprocess.CompletedProcess[str]:
+    """Run `argv` in `cwd` on this machine, bounded, in `env` or the tool environment.
+
+    A system tool named bare (codesign, sips, iconutil) runs from its fixed path in
+    `/usr/bin`, through signed_app's `system_tool_argv`, so a same-named program earlier
+    on PATH never receives the signing identity or decides what was signed.
+    """
     chosen = app_host.tool_environment(os.environ) if env is None else env
-    return run_bounded(argv, timeout=timeout, cwd=cwd, env=chosen)
+    return run_bounded(
+        app_host.system_tool_argv(argv), timeout=timeout, cwd=cwd, env=chosen
+    )
 
 
 @dataclass(frozen=True)
@@ -126,8 +129,9 @@ class Host:
 
     `script` is this checkout's `relay.py`, resolved; `clock`
     returns wall seconds (`time.time`); `run` runs git and scutil, bounded; `pid` names
-    the app build's staging folder; `run_tool` runs the app build's tools; and
-    `interpreter` is the build the app is copied from.
+    the app build's staging folder; `run_tool` runs the app build's tools;
+    `interpreter` is the build the app is copied from; and `fstab` is the file handed
+    to the store's `store_agent_env` at install, which reads none when it is None.
     """
 
     home: Path
@@ -141,6 +145,7 @@ class Host:
     interpreter: Interpreter
     out: TextIO
     err: TextIO
+    fstab: Path | None
 
 
 def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
@@ -149,6 +154,8 @@ def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
     git runs under `store_config.untranslated`, because `store_config` reads its "not a
     git repository" message as text.
     """
+    if sys.platform == "win32":
+        raise RuntimeError("listensmith relay needs POSIX")
     return Host(
         home=Path.home(),
         uid=os.getuid(),
@@ -163,4 +170,5 @@ def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
         interpreter=current_interpreter(),
         out=sys.stdout,
         err=sys.stderr,
+        fstab=store_agent_env.LIVE_FSTAB,
     )

@@ -180,3 +180,60 @@ class ListenLimitTests(unittest.TestCase):
     def test_an_unknown_module_attribute_is_an_attribute_error(self) -> None:
         with self.assertRaises(AttributeError):
             getattr(contract, "NO_SUCH_LIMIT")
+
+
+class EndToleranceTests(unittest.TestCase):
+    """The allowance before a track's duration at which the relay calls it ended."""
+
+    def test_the_tolerance_is_the_one_defaults_json_holds(self) -> None:
+        shipped = json.loads(contract.DEFAULTS_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(shipped["end_tolerance_seconds"], 1.0)
+        self.assertEqual(contract.load_end_tolerance(), 1.0)
+
+    def test_an_integer_tolerance_reads_as_seconds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.json"
+            path.write_text(
+                '{"end_tolerance_seconds": 2}', encoding="utf-8", newline="\n"
+            )
+            self.assertEqual(contract.load_end_tolerance(path), 2.0)
+
+    def test_a_missing_tolerance_says_it_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.json"
+            path.write_text('{"store_port": 47831}', encoding="utf-8", newline="\n")
+            with self.assertRaises(contract.ContractError) as caught:
+                contract.load_end_tolerance(path)
+        self.assertEqual(
+            str(caught.exception), "x.json: end_tolerance_seconds is missing"
+        )
+
+    def test_a_malformed_tolerance_is_refused_naming_the_file(self) -> None:
+        cases: dict[str, str] = {
+            "not-an-object": "[]",
+            "bool": '{"end_tolerance_seconds": true}',
+            "text": '{"end_tolerance_seconds": "1.0"}',
+            "negative": '{"end_tolerance_seconds": -0.5}',
+            "infinite": '{"end_tolerance_seconds": Infinity}',
+            "not-a-number": '{"end_tolerance_seconds": NaN}',
+        }
+        for label, body in cases.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "x.json"
+                path.write_text(body, encoding="utf-8", newline="\n")
+                with self.assertRaises(contract.ContractError) as caught:
+                    contract.load_end_tolerance(path)
+                self.assertTrue(str(caught.exception).startswith("x.json: "))
+
+    def test_a_negative_tolerance_names_the_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.json"
+            path.write_text(
+                '{"end_tolerance_seconds": -0.5}', encoding="utf-8", newline="\n"
+            )
+            with self.assertRaises(contract.ContractError) as caught:
+                contract.load_end_tolerance(path)
+        self.assertEqual(
+            str(caught.exception),
+            "x.json: end_tolerance_seconds -0.5 must be finite, at least 0",
+        )

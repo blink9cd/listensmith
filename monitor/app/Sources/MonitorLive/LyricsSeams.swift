@@ -7,6 +7,8 @@
 import Foundation
 import MonitorCore
 
+import protocol MenubarKitCore.Cancellable
+
 /// `HTTPFetcher` over its own ephemeral URLSession: no cache, no cookies, a timeout on
 /// each request, and the body read only up to the byte cap.
 @MainActor

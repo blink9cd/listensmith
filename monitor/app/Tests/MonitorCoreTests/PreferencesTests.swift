@@ -4,18 +4,23 @@ import Testing
 
 @Test func theDefaultsHideTheBarLineAndShowTheMenuLyrics() {
   #expect(
-    MonitorPreferences.defaults == MonitorPreferences(showBarLine: false, showMenuLyrics: true))
+    MonitorPreferences.defaults
+      == MonitorPreferences(
+        showBarLine: false, showMenuLyrics: true, showLyricsTiming: true, globalHotkeys: true))
 }
 
 @Test func theKeysAreTheAppsOwn() {
   #expect(PreferenceKey.showBarLine == "showLyricLineInMenuBar")
   #expect(PreferenceKey.showMenuLyrics == "showLyricsInMenu")
+  #expect(PreferenceKey.showLyricsTiming == "showLyricsTimingControls")
+  #expect(PreferenceKey.globalHotkeys == "globalHotkeysEnabled")
 }
 
 @Test func thePreferencesWordingReadsAsPlaced() {
-  #expect(PreferencesText.windowTitleSuffix == "Settings")
   #expect(PreferencesText.showBarLine == "Show the current lyric line in the menu bar")
   #expect(PreferencesText.showMenuLyrics == "Show the lyrics box in the menu")
+  #expect(PreferencesText.showLyricsTiming == "Show lyrics timing controls")
+  #expect(PreferencesText.globalHotkeys == "Global hotkeys")
 }
 
 @MainActor
@@ -89,4 +94,36 @@ import Testing
   let book = PreferencesBook(store: store)
   book.setShowBarLine(true)
   #expect(store.bool(forKey: PreferenceKey.showBarLine) == true)
+}
+
+@MainActor
+@Test func storedTimingAndHotkeySwitchesOverrideTheirDefaults() {
+  let store = FakePreferenceStore(values: [
+    PreferenceKey.showLyricsTiming: false,
+    PreferenceKey.globalHotkeys: false,
+  ])
+  let book = PreferencesBook(store: store)
+  #expect(
+    book.current
+      == MonitorPreferences(
+        showBarLine: false, showMenuLyrics: true, showLyricsTiming: false, globalHotkeys: false))
+}
+
+@MainActor
+@Test func writingTimingAndHotkeySwitchesPersistsAndNotifies() {
+  let store = FakePreferenceStore()
+  let book = PreferencesBook(store: store)
+  var calls = 0
+  book.onChange = { calls += 1 }
+  book.setShowLyricsTiming(false)
+  book.setGlobalHotkeys(false)
+  book.setShowLyricsTiming(false)
+  book.setGlobalHotkeys(false)
+  #expect(calls == 2)
+  #expect(
+    store.writes == [
+      FakePreferenceStore.Write(key: PreferenceKey.showLyricsTiming, value: false),
+      FakePreferenceStore.Write(key: PreferenceKey.globalHotkeys, value: false),
+    ])
+  #expect(PreferencesBook(store: store).current == book.current)
 }

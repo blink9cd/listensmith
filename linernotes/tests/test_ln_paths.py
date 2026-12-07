@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import stat
 import unittest
 from pathlib import Path
@@ -61,7 +63,7 @@ class PathsTest(unittest.TestCase):
     def test_honors_a_store_toml_data_dir(self) -> None:
         home = _ln_fixtures.temp_home(self)
         data = home / "elsewhere"
-        write_store_toml(home, f'data_dir = "{data}"\n')
+        write_store_toml(home, f"data_dir = {json.dumps(str(data))}\n")
         self.assertEqual(ln_paths.store_data_dir(home), data)
         self.assertEqual(ln_paths.paths_for(home).root, data / "linernotes")
         self.assertEqual(ln_paths.paths_for(home).store_db, data / "listens.sqlite3")
@@ -90,8 +92,9 @@ class AlbumsDirTest(unittest.TestCase):
         albums = home / "Music" / 'Alb "q" ums'
         ln_paths.write_albums_dir(home, albums)
         self.assertEqual(ln_paths.read_albums_dir(home), albums)
-        mode = stat.S_IMODE(ln_paths.config_path(home).stat().st_mode)
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            mode = stat.S_IMODE(ln_paths.config_path(home).stat().st_mode)
+            self.assertEqual(mode, 0o600)
 
     def test_a_tilde_expands_with_home(self) -> None:
         home = _ln_fixtures.temp_home(self)

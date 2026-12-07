@@ -20,9 +20,6 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, SYLT
 from rl_types import Art, Line, TimedLyrics
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip os.mkfifo.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")
@@ -308,6 +305,8 @@ class BadFileTest(TagsCase):
         self.assertEqual(tags.problems, ("ENOENT",))
 
     def test_a_fifo_gives_empty_tags_without_blocking(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes in the file system")
         fifo = self.folder / "03.mp3"
         os.mkfifo(fifo)
         tags = rl_tags.read_tags(fifo)

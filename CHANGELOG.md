@@ -2,6 +2,61 @@
 
 Notable changes to this project, newest first.
 
+## 0.4.0 - 2026-12-07
+
+### Added
+
+- Composable live-page tile layouts (`One`, `Two`, `Three`, `Four`) with an on-page Layout
+  picker, per-device storage, shareable `?cells=` links via `Copy link`, and views for
+  Cover, Lyrics, Artist, Album, Song, Track facts, Artist and album, Lyrics over cover,
+  Recent wall, and Status. Cells with nothing to show display a quiet icon and note.
+- Album notes (release year, track list, and English Wikipedia summary) and song notes
+  (recording match, writers, producers, featured performers, and summary) in `linernotes`,
+  fetched on first play and by `bulk`, with `review` listing and `override` rulings for
+  album and song notes.
+- Relay endpoints `/album/<key>`, `/song/<key>`, `/track-facts/<key>`, and `/status`, plus
+  `relay install --scrobbler` to include the scrobbler row on `/status` when you run it.
+- Lyrics timing nudge (`POST /1/lyrics-offset`) and `.lrc` `[offset:]` tag support: shift
+  timed lyrics earlier or later in 250 ms steps, saved per track in
+  `~/.config/listensmith/lyric_offsets.json` without editing music files, with optional
+  timing controls in Listensmith Monitor.
+- Credit-line filtering on served lyrics (`hide_lyric_lines` in `relay.toml`), hiding
+  leading credit labels and bare URLs from timed and untimed lyrics without modifying files.
+- Global hotkeys in Listensmith Monitor (Lyrics Earlier `⌃⌥⌘[`, Lyrics Later `⌃⌥⌘]`,
+  Lyrics Reset `⌃⌥⌘\`, toggle menu-bar lyric line `⌃⌥⌘L`, Open Live Page `⌃⌥⌘O`) via macOS
+  Carbon hotkeys (no Accessibility or Input Monitoring permission required), plus a Start
+  at login switch (`monitor enable` / `monitor disable`) and a Show lyrics timing controls
+  toggle.
+- Icon generator (`icons/`) producing the crossed hammer and guitar-head SVGs and
+  metadata-stripped PNG for Listensmith Monitor.app, Listensmith Relay.app, the live-page
+  favicon, and `apple-touch-icon.png` (rendered via Inkscape).
+- Hardened Runtime (`--options runtime`) enabled when signing Listensmith Monitor.app, and
+  `AssociatedBundleIdentifiers` on LaunchAgents so macOS Login Items lists each agent under
+  its app.
+- Bundled `menubar_kit` (shared Swift and Python menu-bar framework) and `inkscape_locate`
+  (Inkscape discovery).
+
+### Changed
+
+- Listensmith Monitor is built on the bundled `menubar_kit` frame, rows, and seams, with a
+  template menu-bar mark drawn in code, inline Settings disclosure, and aligned
+  three-column health rows.
+- Retired server-side named layouts (`relay.toml` `layouts` and `/layouts`); each device
+  composes its own layout in the live page's picker or via `?cells=`.
+- The live page's end mark follows the relay's `ended` flag from the player state, with a
+  drawn final barline for timed, untimed, and no-lyrics tracks.
+
+### Fixed
+
+- Store and relay write endpoints reject requests with duplicate `Authorization` headers
+  (401), and the relay preserves `close_connection` across `read_capped_body`.
+- Standalone `mypy` resolves `store/tests` for `relay/tests/test_rl_soak.py`, and the
+  README SwiftLint command targets `Sources`, `Tests`, and `Package.swift` directly so it
+  stays clean after `swift test` writes `.build/`.
+- Bundled `bounded_run` adds `memory_limit=` process-tree bounds and `stream_bounded`;
+  bundled `launchd_agent` classifies launch-constraint failures and supports enabling and
+  disabling agents.
+
 ## 0.3.0 - 2026-11-18
 
 ### Added

@@ -77,8 +77,10 @@ export function connect(url, onView, onBuild) {
 }
 
 /**
- * Records held at most: the relay's key table holds 64 tracks, and each has
- * two routes here (lyrics, artist), so the cache spans the same 64 keys.
+ * Records held at most: twice the relay's key table of 64 tracks, which
+ * spans every key for its two common routes (lyrics, artist). A key with
+ * album or song notes too holds up to four, so fewer keys fit; an evicted
+ * record is only fetched again. The relay's test_rl_tracks pins this value.
  */
 export const CACHE_CAP = 64 * 2;
 
@@ -90,9 +92,14 @@ const cache = new Map();
  * CACHE_CAP newer paths push it out, oldest first; a failure is not cached,
  * so a later event asks again.
  * @param {string} path
+ * @param {boolean} [refresh]  ask again even when held, keeping the new answer
  * @returns {Promise<unknown>}  undefined when the route did not answer
  */
-function getOnce(path) {
+function getOnce(path, refresh = false) {
+  if (refresh) {
+    // Re-inserted below as the newest, so the cap evicts it last.
+    cache.delete(path);
+  }
   const held = cache.get(path);
   if (held) {
     return held;
@@ -130,21 +137,31 @@ export function getFresh(path) {
 }
 
 /**
- * The lyrics and artist record for `key`, each fetched only when the view
- * says its route will answer, and each at most once per key.
+ * The lyrics, artist record, album notes, and song notes for `key`, each
+ * fetched only when the view says its route will answer, and each at most
+ * once per key, except that `retimed` asks for the lyrics again: the relay
+ * serves new stamps for the key once its lyrics offset changes (steps.js
+ * `lyricsRetimed`). The relay answers every JSON route `no-store`, so the
+ * browser's cache holds none. The album and song answers come back as
+ * fetched; steps.js checks them as it merges them.
  * @param {string} key
- * @param {{lyrics: boolean, artist: boolean}} wants
- * @returns {Promise<{lyrics?: LyricsDoc, artist?: ArtistInfo}>}
+ * @param {{lyrics: boolean, artist: boolean, album?: boolean, song?: boolean}} wants
+ * @param {boolean} [retimed]
+ * @returns {Promise<{lyrics?: LyricsDoc, artist?: ArtistInfo, album?: unknown, song?: unknown}>}
  */
-export async function fetchOnce(key, wants) {
+export async function fetchOnce(key, wants, retimed = false) {
   const name = encodeURIComponent(key);
-  const [lyrics, artist] = await Promise.all([
-    wants.lyrics ? getOnce(`/lyrics/${name}`) : undefined,
+  const [lyrics, artist, album, song] = await Promise.all([
+    wants.lyrics ? getOnce(`/lyrics/${name}`, retimed) : undefined,
     wants.artist ? getOnce(`/artist/${name}`) : undefined,
+    wants.album ? getOnce(`/album/${name}`) : undefined,
+    wants.song ? getOnce(`/song/${name}`) : undefined,
   ]);
   return {
     lyrics: /** @type {LyricsDoc | undefined} */ (lyrics),
     artist: /** @type {ArtistInfo | undefined} */ (artist),
+    album,
+    song,
   };
 }
 

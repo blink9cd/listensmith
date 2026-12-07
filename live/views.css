@@ -1,0 +1,411 @@
+/* The live page's views, each drawn in its tile: the Cover view (the art,
+   the timer, the caption), the lyrics pane with its header and footer, and
+   the artist panel. live.css holds the page, the shapes, the tiles, and the
+   idle wall, and defines the custom properties used here; index.html links
+   this file after it. */
+
+/* The art pane, the Cover view: the stack of the art and its timer takes
+   the height the caption leaves, so the art shrinks for it and is never
+   covered by it. */
+.art-pane {
+  --stack-gap: clamp(0.4rem, 1.2vw, 1rem);
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap);
+  min-height: 0;
+}
+
+/* The stack is a size container, so --art-side, which its children use,
+   resolves against it: the art's side is the smaller of the stack's width
+   and its height less the timer's row (one line of its type) and the gap.
+   The art's frame and the timer both take that side as their width, so the
+   timer is exactly as wide as the art at every tile size. */
+.art-stack {
+  --art-side: min(
+    100cqw,
+    100cqh - var(--time-font) * var(--time-line) - var(--stack-gap)
+  );
+
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--stack-gap);
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  container-type: size;
+}
+
+/* The frame is a size container too, so the placeholder can measure both
+   of its sides. */
+.art-frame {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--art-side);
+  height: var(--art-side);
+  container-type: size;
+}
+
+.art-stack > .time-header {
+  width: var(--art-side);
+}
+
+.art {
+  box-sizing: border-box;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+
+/* A div has no object-fit, so the image's height and max-width clamp would
+   stretch it: the plain tile takes the pane's smaller side instead. */
+.art-placeholder {
+  box-sizing: border-box;
+  width: min(100cqw, 100cqh);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: clamp(0.25rem, 0.8vw, 0.75rem);
+  background: var(--tile);
+}
+
+/* The caption under the art: the title large, the artist, and a dimmed
+   album and year line. Centered under the art, wrapping rather than
+   overflowing at a narrow width. */
+.caption {
+  flex: none;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.caption > * {
+  margin: 0;
+  line-height: 1.25;
+}
+
+.caption-title {
+  font-size: clamp(1.1rem, 2.6vw, 2.2rem);
+  font-weight: 600;
+}
+
+.favorite {
+  color: var(--accent);
+}
+
+/* The padding is the end mark's reach (its margin and its width) on both
+   sides, so the line stays centered and a name that fills it still holds
+   the mark inside the caption. */
+.caption-artist {
+  padding-inline: 0.8em;
+  font-size: clamp(0.95rem, 1.9vw, 1.6rem);
+}
+
+.caption-artist-name {
+  position: relative;
+}
+
+/* A track with no lyric slot shows its end here: the final barline after
+   the artist, accented like the lyrics' current end mark, sized as the end
+   mark's is but in the artist line's em. Out of flow, just past the name's
+   right edge (its last line's, when it wraps), so the artist line neither
+   shifts nor wraps and the caption keeps its height when it appears. */
+.caption-end {
+  position: absolute;
+  left: 100%;
+  margin-inline-start: 0.4em;
+  color: var(--accent);
+}
+
+.caption-meta {
+  color: var(--ink-dim);
+  font-size: clamp(0.8rem, 1.4vw, 1.2rem);
+}
+
+/* The lyrics pane: the text slides so the current line sits at the anchor,
+   a third down. A drag or wheel moves it by hand (touch-action keeps a
+   touch drag from scrolling or zooming the page), and while a pointer is
+   down the transition is off so the text tracks it.
+
+   The header's sizes are custom properties so the lyric window's fade can
+   add them up: --fade-start is just under the header line (its line box and
+   a small clear gap below it), and the fade runs --fade-length below that,
+   about a line's glyph height, so a line is all but gone before its top
+   meets the header. The header is a little larger than the caption's artist
+   line and smaller than a lyric line. --foot-space is the footer's height
+   (its title line, a gap, the timer's line), for a pane that has one. */
+.lyrics-pane {
+  --head-font: clamp(1rem, 2.4vw, 2rem);
+  --head-line: 1.25;
+  --fade-gap: clamp(0.3rem, 0.8vw, 0.6rem);
+  --fade-start: calc(var(--head-font) * var(--head-line) + var(--fade-gap));
+  --fade-length: var(--line-font);
+  --foot-font: clamp(0.95rem, 1.9vw, 1.6rem);
+  --foot-space: calc(
+    var(--foot-font) * 1.25 + var(--time-gap) + var(--time-font) *
+      var(--time-line)
+  );
+
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The still window the lyrics slide through (lyrics_pane.js), filling the
+   pane. Its mask hides everything above the header's line and fades a line
+   in over a short band under it, so a passing line fades out before it
+   reaches the header rather than being cut at it. The mask is on the window,
+   not on the moving list, so it stays put while the list slides; the header
+   is not inside it, so it draws whole. */
+.lyrics-window {
+  position: absolute;
+  inset: 0;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent var(--fade-start),
+    #000 calc(var(--fade-start) + var(--fade-length))
+  );
+}
+
+/* With a footer, the window stops above it and fades out over the same
+   band at its foot, so a line passing under the title fades as it goes. */
+.lyrics-pane.has-footer .lyrics-window {
+  bottom: calc(var(--foot-space) + var(--fade-gap));
+  mask-image: linear-gradient(
+    to bottom,
+    transparent var(--fade-start),
+    #000 calc(var(--fade-start) + var(--fade-length)),
+    #000 calc(100% - var(--fade-length)),
+    transparent
+  );
+}
+
+/* The lyrics header: one line at the pane's top, in the accent color, so it
+   never reads as a lyric (lyrics_chrome.js writes it). It has no
+   background: passing lines fade out under it (the window's mask) instead
+   of being cut off by an opaque band. */
+.lyrics-header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  margin: 0;
+  overflow: hidden;
+  color: var(--accent);
+  font-size: var(--head-font);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--head-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The footer of a Lyrics tile with no Cover beside it: the title, then the
+   timer, at the pane's foot. */
+.lyrics-footer {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+}
+
+.footer-title {
+  margin: 0 0 var(--time-gap);
+  overflow: hidden;
+  font-size: var(--foot-font);
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lyrics-timed,
+.lyrics-untimed {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  transform: translateY(var(--lyrics-shift, 0));
+  transition: transform 0.4s ease-out;
+}
+
+.lyrics-pane.is-dragging .lyrics-timed,
+.lyrics-pane.is-dragging .lyrics-untimed {
+  transition: none;
+}
+
+.lyrics-timed {
+  list-style: none;
+}
+
+/* The timer (timer.js), under the cover or in a footer: one row of the
+   elapsed time, a hairline bar taking the rest of the row and filling in
+   the accent color, and the total, both times dimmed and small.
+   The bar is written once a second, and its one-second linear transition
+   makes that a steady glide. */
+.time-header {
+  display: flex;
+  flex: none;
+  gap: clamp(0.4rem, 1vw, 0.8rem);
+  align-items: center;
+}
+
+.time-elapsed,
+.time-total {
+  color: var(--ink-dim);
+  font-size: var(--time-font);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--time-line);
+  white-space: nowrap;
+}
+
+.time-bar {
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--tile);
+}
+
+.time-fill {
+  height: 100%;
+  background: var(--accent);
+  transform: scaleX(var(--progress, 0));
+  transform-origin: left;
+  transition: transform 1s linear;
+}
+
+.line {
+  margin: 0 0 0.6em;
+  color: var(--ink-dim);
+  font-size: var(--line-font);
+  line-height: 1.25;
+  transition: color 0.3s;
+}
+
+.line.is-current {
+  color: var(--ink);
+}
+
+.word.is-current-word {
+  color: var(--accent);
+}
+
+/* The end mark closing the list: a final barline, left-aligned like the
+   lines and dim, accented once the view says the track ended. A wordless
+   line, mid-song or in the outro after the last sung line, draws a row of
+   three notes instead, the gap mark: it is a .line, so it dims and lights
+   like the lines around it. */
+.end-mark {
+  color: var(--ink-dim);
+  font-size: var(--line-font);
+  line-height: 1.25;
+  transition: color 0.3s;
+}
+
+.end-mark.is-current {
+  color: var(--accent);
+}
+
+/* The barline is an inline SVG in currentColor, sized with the text: about
+   a capital letter's height, its box half as wide as tall (timed_list.js). */
+.end-mark .barline,
+.caption-end .barline {
+  display: inline-block;
+  width: 0.4em;
+  height: 0.8em;
+  vertical-align: baseline;
+}
+
+/* A wordless line before the first sung line draws one note, the intro
+   mark: a .line, so it dims and lights like one, drawn 3 times a line's size
+   so the intro fills the band above the first line. */
+.intro-mark {
+  font-size: calc(var(--line-font) * 3);
+  line-height: 1;
+}
+
+/* Untimed text starts at the anchor and climbs its own height over the
+   song (the shift lyrics_pane.js writes), so its last row, the mark under
+   the text, arrives as the song ends. */
+.lyrics-untimed {
+  font-size: clamp(1rem, 2.2vw, 1.9rem);
+  line-height: 1.4;
+  white-space: pre-line;
+}
+
+/* The mark row under untimed text: the gap mark (a .line, dim) while the
+   track plays on, the end mark's barline, accented, once it has ended. */
+.untimed-mark {
+  margin: 0.6em 0 0;
+}
+
+/* The artist panel: photo, summary, credit line, and the Read more link,
+   centered in the tile. The summary is the one part that gives up room, so
+   the rest always fits; safe center falls back to the top, rather than
+   overflowing both ways, should even those not fit a tiny tile. */
+.artist-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: clamp(0.5rem, 1.5vw, 1.25rem);
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* At most 45% of the screen's height, as when the panel always had a full
+   tile; in a half-height tile, at most half the tile, so the summary keeps
+   room below it. Never shrunk by a long summary. */
+.artist-photo {
+  flex: none;
+  max-width: 100%;
+  max-height: min(45vh, 50cqh);
+  object-fit: contain;
+  align-self: flex-start;
+}
+
+/* Shrinks to the room the rest leaves (overflow: hidden lets it go below
+   its text's height), its foot fading out where the text is cut; Read more
+   holds the rest. */
+.artist-summary {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: clamp(0.95rem, 1.8vw, 1.5rem);
+  line-height: 1.45;
+}
+
+/* The fade, one line tall (the 1.45 line height). Sticky at the summary's
+   foot: when the text is cut it is pinned over the last line shown; when
+   the text fits it sits in flow under the last line, over empty space, so
+   a short summary keeps that one line of room below it. The gradient ends
+   in the page's ground, which the panel sits on. */
+.artist-summary::after {
+  content: "";
+  display: block;
+  position: sticky;
+  bottom: 0;
+  height: 1.45em;
+  background: linear-gradient(transparent, var(--ground));
+}
+
+.artist-credit {
+  flex: none;
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(0.7rem, 1.1vw, 0.95rem);
+}
+
+.artist-credit a {
+  color: var(--accent);
+}
+
+.artist-more {
+  flex: none;
+  color: var(--accent);
+  font-size: clamp(0.9rem, 1.5vw, 1.2rem);
+}

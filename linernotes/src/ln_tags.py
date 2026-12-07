@@ -8,6 +8,9 @@ for an album artist, the artist ID tag for a track artist, and never the other's
 guest's track the artist ID names the guest. A file mutagen cannot read is reported to `on_skip` by file name only
 and passed over, so one bad file costs one entry, never the walk.
 
+The same walk hands each titled track to an `on_song` callback, as its artist, title and
+album, so `bulk` reads every file's tags once for both.
+
 Only tags are read: nothing is written into an audio file.
 
 Entry point assumptions: imported only; `root` is an existing albums folder.
@@ -28,8 +31,8 @@ from library_walk import album_dirs
 from mutagen.id3 import ID3
 from mutagen.mp3 import HeaderNotFoundError
 
-from ln_names import artist_key
-from ln_types import ArtistSeed
+from ln_names import artist_key, song_key
+from ln_types import ArtistSeed, SongRequest
 
 AUDIO_SUFFIXES: Final = frozenset({".mp3", ".m4a", ".flac", ".ogg", ".opus", ".aiff"})
 #: The tag keys that hold a MusicBrainz artist ID: ID3, MP4 freeform, then Vorbis comment.
@@ -48,6 +51,7 @@ ALBUM_ARTIST_MBID_TAG_KEYS: Final = (
 _ARTIST_KEYS: Final = ("TPE1", "\xa9ART", "artist")
 _ALBUM_ARTIST_KEYS: Final = ("TPE2", "aART", "albumartist")
 _ALBUM_KEYS: Final = ("TALB", "\xa9alb", "album")
+_TITLE_KEYS: Final = ("TIT2", "\xa9nam", "title")
 #: The album artist that means "no single artist": each track's own artist stands.
 _VARIOUS_ARTISTS: Final = "various artists"
 _MBID_SEPARATORS: Final = re.compile(r"[;/]")
@@ -65,6 +69,7 @@ class TrackTags:
         str, ...
     ] = ()  # every valid ID the tag holds, so a seed can tell one from many
     album_artist_mbids: tuple[str, ...] = ()  # every valid album artist ID, likewise
+    title: str | None = None  # the track's title, for song notes
 
 
 def _texts(raw: Any) -> list[str]:
@@ -132,6 +137,7 @@ def read_track(path: Path) -> TrackTags | None:
         artist_mbid=ids[0] if ids else None,
         all_mbids=ids,
         album_artist_mbids=_mbids(tags, ALBUM_ARTIST_MBID_TAG_KEYS),
+        title=_first_text(tags, _TITLE_KEYS),
     )
 
 
@@ -161,10 +167,29 @@ def _audio_files(album: Path) -> list[Path]:
     )
 
 
+def _ignore_song(_song: SongRequest) -> None:
+    """Drop a song met on the walk: the caller wants the artists alone."""
+
+
+def _song_of(name: str, tags: TrackTags, album: Path) -> SongRequest | None:
+    """The song a titled track is, as its artist, title and album; None untitled."""
+    if tags.title is None:
+        return None
+    record = tags.album or album.name
+    return SongRequest(song_key(name, tags.title, record), name, tags.title, record)
+
+
 def seeds_from_folder(
-    root: Path, *, on_skip: Callable[[str], None]
+    root: Path,
+    *,
+    on_skip: Callable[[str], None],
+    on_song: Callable[[SongRequest], None] = _ignore_song,
 ) -> list[ArtistSeed]:
-    """One seed per artist found in the tags under `root`, sorted by artist key."""
+    """One seed per artist found in the tags under `root`, sorted by artist key.
+
+    Each titled track is handed to `on_song` as it is read, so one walk, reading each
+    file's tags once, gives `bulk` both its artists and its songs.
+    """
     entries: dict[str, _Entry] = {}
     for album in album_dirs(root, on_skip):
         for path in _audio_files(album):
@@ -178,6 +203,9 @@ def seeds_from_folder(
             entry = entries.setdefault(artist_key(name), _Entry(name, set(), set()))
             entry.albums.add(tags.album or album.name)
             entry.mbids.update(mbids)
+            song = _song_of(name, tags, album)
+            if song is not None:
+                on_song(song)
     return [
         ArtistSeed(
             entry.name,
@@ -186,3 +214,19 @@ def seeds_from_folder(
         )
         for _, entry in sorted(entries.items())
     ]
+
+
+class SongSet:
+    """The songs met on a walk, each key once (the first met kept), read sorted by key."""
+
+    def __init__(self) -> None:
+        """An empty set."""
+        self._found: dict[str, SongRequest] = {}
+
+    def add(self, song: SongRequest) -> None:
+        """Keep `song` unless a song of its key is already kept."""
+        self._found.setdefault(song.key, song)
+
+    def sorted(self) -> list[SongRequest]:
+        """Every kept song, sorted by key."""
+        return [self._found[key] for key in sorted(self._found)]

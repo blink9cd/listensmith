@@ -69,7 +69,7 @@ class SayAndComplainTest(TerminalCase):
 class StrictStreamTest(unittest.TestCase):
     def test_a_lone_surrogate_is_spelled_not_raised_on_a_strict_stream(self) -> None:
         raw = io.BytesIO()
-        stream = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        stream = io.TextIOWrapper(raw, encoding="utf-8", errors="strict", newline="\n")
         ln_run.emit("Velvet\udcff Orchard", stream)
         stream.flush()
         self.assertEqual(raw.getvalue(), b"Velvet\\udcff Orchard\n")
@@ -156,7 +156,7 @@ class RunPrintsTest(RunCase, TerminalCase):
             )  # fmt: skip
 
     def test_bulk_spells_an_outcome_and_an_unreadable_file_name(self) -> None:
-        def walk(root: Path, *, on_skip: object) -> list[ArtistSeed]:
+        def walk(root: Path, *, on_skip: object, on_song: object) -> list[ArtistSeed]:
             assert callable(on_skip)
             on_skip(f"{HOSTILE}.mp3")
             return [SEED]

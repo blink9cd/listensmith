@@ -1,10 +1,23 @@
 """The relay's track table: each shown track's opaque key and what it resolved to.
 
 `Tracks.resolve` turns a `playing_now` record into a `Resolved`: its lyrics (`rl_lyrics`),
-its art (`rl_art`) and, only when it has no lyrics, what linernotes holds for its
-artist. A record's `ls_file_path` is confined by `rl_roots.resolve_inside` first; a path
-refused or missing resolves with no lyrics and the stream's art lookup, so a stream cover
-linernotes holds still shows.
+its art (`rl_art`) and what linernotes' local cache holds for its artist, lyrics or not
+(only a lyricless track starts a fetch). A record's
+`ls_file_path` is confined by `rl_roots.resolve_inside` first; a path refused or missing
+resolves with no lyrics and the stream's art lookup, so a stream cover linernotes holds
+still shows. Its album and song notes are read from linernotes the same way
+(`ln_read.album_info`, `ln_song_read.song_info`, item 28), and each held track keeps the
+names its record played it under (`names`), which track facts counts by.
+
+linernotes fetches album and song notes about a minute after a play is stored, so a
+`resolve` of a held track lacking its album notes, song notes, or artist record reads
+the missing ones again once its notes read (stamped on the injected monotonic `clock`)
+is `NOTES_RECHECK_S` old, outside the lock, and restamps it (`_recheck_notes`).
+
+A file track carries its saved lyrics nudge (`rl_offsets`), read from the table when it
+is resolved and replaced by `renudge` when it changes; its `/lyrics` answer is shifted by
+it (`rl_offsets.shift_lyrics`), and the copy `renudge` holds keeps no encoded answer, so a
+changed nudge never serves the old stamps.
 
 Each track is resolved once per identity (`track_identity`) and held under a key minted
 by `mint`, an unguessable token, in a least-recently-resolved table of `CAPACITY` tracks
@@ -29,6 +42,7 @@ import json
 import secrets
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -39,13 +53,26 @@ import rl_libs  # noqa: F401 - puts linernotes' src/ on sys.path before ln_read
 import ln_overrides
 import ln_read
 import rl_art
+import rl_credits
 import rl_lyrics
+import rl_offsets
 import rl_roots
 import rl_tags
-from ln_read import ArtistInfo
+import ln_song_read
+from ln_read import AlbumInfo, ArtistInfo
+from ln_song_read import SongInfo
 from ln_types import Paths
+from rl_notes import Notes, has_album_notes, has_panel, has_song_notes
 from rl_resources import lyrics_json
-from rl_types import Art, Lyrics, LyricsKind, NowRecord, TimedLyrics, TrackInfo
+from rl_types import (
+    Art,
+    Lyrics,
+    LyricsKind,
+    NowRecord,
+    TimedLyrics,
+    TrackInfo,
+    TrackNames,
+)
 
 #: How many tracks the table holds: the 64 newest.
 CAPACITY: Final = 64
@@ -56,6 +83,9 @@ CAPACITY: Final = 64
 HELD_BUDGET_BYTES: Final = 256 * 1024 * 1024
 #: The two failures linernotes' reads raise on purpose, caught and named by class.
 LINERNOTES_ERRORS: Final = (ln_overrides.OverrideError, sqlite3.Error)
+#: How old a held track's notes read must be before a resolve reads its missing notes
+#: again: linernotes' watch fetches them about a minute after a play is stored.
+NOTES_RECHECK_S: Final = 60.0
 #: The prefix of a minted key, and the random bytes after it (16 hex digits).
 KEY_PREFIX: Final = "k_"
 KEY_BYTES: Final = 8
@@ -67,12 +97,23 @@ _T = TypeVar("_T")
 
 @dataclass(frozen=True)
 class Resolved:
-    """What one shown track resolved to; `artist` is None whenever `lyrics` is not."""
+    """What one shown track resolved to; `artist` is linernotes' cached record, or None.
+
+    The record is read for every track, lyrics or not (P13): it is a local
+    read, and only a lyricless track's artist is ever fetched (M15, `rl_relay.wants_fetch`).
+    """
 
     key: str
     lyrics: Lyrics
     art: Art | None
     artist: ArtistInfo | None
+    #: The saved lyrics nudge, in ms, which `/lyrics` answers shifted by; 0 when none.
+    nudge_ms: int = 0
+    #: linernotes' album notes for the track's artist and album, read as the artist is
+    #: (P13, a local read); None when none are held or the record names no album.
+    album: AlbumInfo | None = None
+    #: linernotes' song notes for the track, read the same way; None when none are held.
+    song: SongInfo | None = None
 
     #: Guards this track's one encode of its `/lyrics` answer (`Tracks.lyrics_body`); one
     #: per track, so one track's encode never holds up another's. Not set by `replace`,
@@ -117,21 +158,21 @@ def lyrics_kind(lyrics: Lyrics) -> LyricsKind:
     return "timed" if isinstance(lyrics, TimedLyrics) else "untimed"
 
 
-def has_panel(artist: ArtistInfo | None) -> bool:
-    """Whether `artist` holds anything a panel shows: a summary, a page link or a photo."""
-    if artist is None:
-        return False
-    return any(
-        part is not None for part in (artist.summary, artist.page_url, artist.photo)
-    )
-
-
 @dataclass(frozen=True)
 class _Entry:
-    """One held track: what it resolved to, and the artist name it was resolved for."""
+    """One held track: what it resolved to, the names it played under, and when read.
+
+    `notes_read_at` is when its linernotes notes were last read, on the table's clock.
+    """
 
     resolved: Resolved
-    artist: str
+    names: TrackNames
+    notes_read_at: float
+
+    @property
+    def artist(self) -> str:
+        """The artist name the track was resolved for."""
+        return self.names.artist
 
 
 class Tracks:
@@ -144,12 +185,23 @@ class Tracks:
         ln_paths: Paths,
         mint: Callable[[], str] = mint_key,
         on_problem: Callable[[str], None] = lambda _cls: None,
+        hide: rl_credits.Patterns = rl_credits.DEFAULTS,
+        offsets: rl_offsets.OffsetTable | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """An empty table confining files to `roots` and reading linernotes at `ln_paths`."""
+        """An empty table confining files to `roots` and reading linernotes at `ln_paths`.
+
+        `hide` drops the credit lines it matches from every file's lyrics (item 48).
+        `offsets` holds the saved lyrics nudges (item 46); with none, a table in memory.
+        `clock` is the monotonic clock a held track's notes read is stamped by.
+        """
+        self.offsets = rl_offsets.OffsetTable(None) if offsets is None else offsets
         self.roots = tuple(roots)
+        self.hide = hide
         self.ln_paths = ln_paths
         self.mint = mint
         self.on_problem = on_problem
+        self.clock = clock
         self._lock = threading.Lock()
         self._by_identity: OrderedDict[tuple[str, ...], _Entry] = OrderedDict()
         self._identity_by_key: dict[str, tuple[str, ...]] = {}
@@ -175,6 +227,24 @@ class Tracks:
         """What linernotes holds for `name`; None when nothing, or when it refuses."""
         return self._guarded(lambda: ln_read.artist_info(self.ln_paths, name), None)
 
+    def _album(self, record: NowRecord) -> AlbumInfo | None:
+        """The album notes linernotes holds for `record`; None with no album, none, or refused."""
+        album = record.album
+        if not album:
+            return None
+        return self._guarded(
+            lambda: ln_read.album_info(self.ln_paths, record.artist, album), None
+        )
+
+    def _song(self, record: NowRecord) -> SongInfo | None:
+        """The song notes linernotes holds for `record`, on its album when it names one."""
+        return self._guarded(
+            lambda: ln_song_read.song_info(
+                self.ln_paths, record.artist, record.title, record.album or None
+            ),
+            None,
+        )
+
     def _read(self, record: NowRecord) -> tuple[Lyrics, Art | None]:
         """The lyrics and art of `record`, from its confined file or as a stream."""
         audio = None
@@ -186,7 +256,9 @@ class Tracks:
             tags = rl_tags.read_tags(audio)
             for problem in tags.problems:
                 self.on_problem(problem)
-            lyrics = rl_lyrics.lyrics_for(audio, tags, on_problem=self.on_problem)
+            lyrics = rl_credits.hide_credits(
+                rl_lyrics.lyrics_for(audio, tags, on_problem=self.on_problem), self.hide
+            )
         art = self._guarded(
             lambda: rl_art.art_for(
                 audio,
@@ -207,14 +279,13 @@ class Tracks:
             key = self.mint()
         return key
 
-    def _hit(self, identity: tuple[str, ...]) -> Resolved | None:
-        """The held track for `identity`, made the newest; None when not held."""
+    def _hit(self, identity: tuple[str, ...]) -> _Entry | None:
+        """The held entry for `identity`, made the newest; None when not held."""
         with self._lock:
             entry = self._by_identity.get(identity)
-            if entry is None:
-                return None
-            self._by_identity.move_to_end(identity)
-            return entry.resolved
+            if entry is not None:
+                self._by_identity.move_to_end(identity)
+            return entry
 
     def _hold(
         self, identity: tuple[str, ...], record: NowRecord, parts: Resolved
@@ -224,8 +295,12 @@ class Tracks:
             held = self._by_identity.get(identity)
             if held is not None:
                 return held.resolved  # another caller resolved it while this one read
-            resolved = replace(parts, key=self._fresh_key())
-            self._by_identity[identity] = _Entry(resolved, record.artist)
+            nudge = (
+                0 if record.file_path is None else self.offsets.get(record.file_path)
+            )
+            resolved = replace(parts, key=self._fresh_key(), nudge_ms=nudge)
+            names = TrackNames(record.artist, record.album, record.title)
+            self._by_identity[identity] = _Entry(resolved, names, self.clock())
             self._identity_by_key[resolved.key] = identity
             self._held_bytes += held_size(resolved)
             self._evict_past_bounds()
@@ -278,19 +353,67 @@ class Tracks:
         with resolved.body_lock:
             body = resolved.held_body()
             if body is None:
-                body = json.dumps(lyrics_json(resolved.lyrics)).encode("utf-8")
+                served = rl_offsets.shift_lyrics(resolved.lyrics, resolved.nudge_ms)
+                body = json.dumps(lyrics_json(served)).encode("utf-8")
                 self._keep_body(resolved, body)
             return body
+
+    def _missing_notes(self, record: NowRecord, resolved: Resolved) -> Notes:
+        """The notes `resolved` lacks, each read again; a part not read, or none, is None.
+
+        Album notes are asked for only when the record names an album.
+        """
+        lacks_album = bool(record.album) and not has_album_notes(resolved.album)
+        return Notes(
+            artist=self._artist(record.artist) if resolved.artist is None else None,
+            album=self._album(record) if lacks_album else None,
+            song=None if has_song_notes(resolved.song) else self._song(record),
+        )
+
+    def _recheck_notes(
+        self, identity: tuple[str, ...], record: NowRecord, entry: _Entry
+    ) -> Resolved:
+        """`entry`'s track, with notes it lacked read again once `NOTES_RECHECK_S` old.
+
+        linernotes is read outside the lock; then the entry is found again by identity
+        (left alone when dropped meanwhile), replaced with a copy carrying what was
+        found for the parts it still lacks, and restamped either way: a part set
+        meanwhile (a newer artist from `refresh_artist`) is kept over this older read.
+        The copy keeps no body, so the old track's body stops counting, as
+        `refresh_artist` does.
+        """
+        if self.clock() - entry.notes_read_at < NOTES_RECHECK_S:
+            return entry.resolved
+        found = self._missing_notes(record, entry.resolved)
+        with self._lock:
+            current = self._by_identity.get(identity)
+            if current is None:
+                return entry.resolved  # dropped while linernotes was read
+            resolved = current.resolved
+            held = Notes(resolved.artist, resolved.album, resolved.song)
+            notes = found.fill(held)
+            if notes != held:
+                resolved = replace(
+                    resolved, artist=notes.artist, album=notes.album, song=notes.song
+                )
+                self._held_bytes += held_size(resolved) - held_size(current.resolved)
+            self._by_identity[identity] = replace(
+                current, resolved=resolved, notes_read_at=self.clock()
+            )
+            return resolved
 
     def resolve(self, record: NowRecord) -> Resolved:
         """The track `record` plays, read on its first record and held after that."""
         identity = track_identity(record)
         held = self._hit(identity)
         if held is not None:
-            return held
+            return self._recheck_notes(identity, record, held)
         lyrics, art = self._read(record)
-        artist = self._artist(record.artist) if lyrics is None else None
-        return self._hold(identity, record, Resolved("", lyrics, art, artist))
+        artist = self._artist(record.artist)
+        parts = Resolved(
+            "", lyrics, art, artist, album=self._album(record), song=self._song(record)
+        )
+        return self._hold(identity, record, parts)
 
     def get(self, key: str) -> Resolved | None:
         """The track held under `key`, or None when the table no longer holds it."""
@@ -298,18 +421,24 @@ class Tracks:
             identity = self._identity_by_key.get(key)
             return None if identity is None else self._by_identity[identity].resolved
 
-    def _lyricless_of(self, artist: str) -> list[tuple[tuple[str, ...], _Entry]]:
-        """The held tracks by `artist` with no lyrics, the ones an artist panel serves."""
+    def names(self, key: str) -> TrackNames | None:
+        """The names the track held under `key` was played under; None when not held."""
+        with self._lock:
+            identity = self._identity_by_key.get(key)
+            return None if identity is None else self._by_identity[identity].names
+
+    def _held_by(self, artist: str) -> list[tuple[tuple[str, ...], _Entry]]:
+        """The held tracks by `artist`, lyrics or not: each carries the artist record."""
         with self._lock:
             return [
                 (identity, entry)
                 for identity, entry in self._by_identity.items()
-                if entry.artist == artist and entry.resolved.lyrics is None
+                if entry.artist == artist
             ]
 
     def refresh_artist(self, artist: str) -> list[str]:
-        """Re-read linernotes for `artist`'s lyricless tracks; the keys whose panel changed."""
-        candidates = self._lyricless_of(artist)
+        """Re-read linernotes for `artist`'s held tracks; the keys whose record changed."""
+        candidates = self._held_by(artist)
         if not candidates:
             return []
         try:
@@ -324,11 +453,38 @@ class Tracks:
                 if current is None or current.resolved.artist == info:
                     continue  # dropped while linernotes was read, or nothing new
                 resolved = replace(current.resolved, artist=info)
-                self._by_identity[identity] = _Entry(resolved, artist)
+                self._by_identity[identity] = replace(current, resolved=resolved)
                 # The copy keeps no body, so the old track's body stops counting.
                 self._held_bytes += held_size(resolved) - held_size(current.resolved)
                 changed.append(resolved.key)
         return changed
+
+    def held_track(self, key: str) -> tuple[tuple[str, ...], Resolved] | None:
+        """The identity and track held under `key`, or None when not held."""
+        with self._lock:
+            identity = self._identity_by_key.get(key)
+            if identity is None:
+                return None
+            return identity, self._by_identity[identity].resolved
+
+    def renudge(self, identity: tuple[str, ...], nudge_ms: int) -> bool:
+        """Hold the track `identity` names with `nudge_ms`; False when none is held.
+
+        By identity, not key: the track nudged may drop and be read again under a new
+        key while the table saves (`resolve` runs outside the relay's lock), and that
+        copy took the nudge from before the save. `_hold` reads the table under this
+        lock, so whichever copy holds the file when this runs is the one updated. The
+        copy keeps its key and no encoded answer, so the next `/lyrics/<key>` is encoded
+        again with the new nudge, and the old body stops counting.
+        """
+        with self._lock:
+            current = self._by_identity.get(identity)
+            if current is None:
+                return False
+            resolved = replace(current.resolved, nudge_ms=nudge_ms)
+            self._by_identity[identity] = replace(current, resolved=resolved)
+            self._held_bytes += held_size(resolved) - held_size(current.resolved)
+            return True
 
     def info(self, resolved: Resolved) -> TrackInfo:
         """Which routes answer for `resolved`, as a `now` event carries it."""
@@ -337,4 +493,8 @@ class Tracks:
             lyrics=lyrics_kind(resolved.lyrics),
             art=resolved.art is not None,
             artist_panel=resolved.lyrics is None and has_panel(resolved.artist),
+            artist=has_panel(resolved.artist),
+            lyrics_offset_ms=resolved.nudge_ms,
+            album=has_album_notes(resolved.album),
+            song=has_song_notes(resolved.song),
         )

@@ -41,7 +41,7 @@ test("title, heart, artist, and album · year when all are known", () => {
   );
 });
 
-test("the caption sits under the art, after it in the pane", () => {
+test("the caption sits under the art and its timer, last in the pane", () => {
   const { root } = makeRoot();
   draw(root, "timed", "playing", {
     view: views["playing-timed"],
@@ -50,7 +50,7 @@ test("the caption sits under the art, after it in the pane", () => {
   const pane = root.querySelector(".art-pane");
   assert.deepEqual(
     [...pane.children].map((node) => node.className),
-    ["art-frame", "caption"],
+    ["art-stack", "caption"],
   );
 });
 

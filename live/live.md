@@ -1,9 +1,10 @@
 # The live page
 
-The page the listensmith relay serves to a landscape tablet: the album art on the left
-with the track's caption under it, the song's lyrics on the right with the current line
-held a third of the way down and highlighted, word by word where the lyrics are stamped.
-It is static HTML, one
+The page the listensmith relay serves to a tablet, drawn as tiles: by default the album
+art on the left with its timer and the track's caption under it, the song's
+lyrics on the right under a one-line lyrics header, with the current line held a third of
+the way down and highlighted, word by word where the lyrics are stamped.
+It is static HTML, a stylesheet for the page, its views' own
 stylesheet, and plain ES modules annotated with JSDoc (a `tsconfig.json` for `checkJs`
 ships, unrun): no framework, no build step, and no runtime npm dependency. The npm
 packages in `package.json` are dev-only, for the linters and the tests. The relay
@@ -24,32 +25,64 @@ _The firewall prompt_).
 ## What the relay serves
 
 The relay answers exactly these files, under `/live/<file>`, and `index.html` at `/` too.
-`index.html` names its stylesheet and entry module by absolute `/live/` paths, so the page
-loads the same from either address.
+`index.html` names its stylesheets and entry module by absolute `/live/` paths, so the page
+loads the same from either address. The list it serves is `rl_resources.STATIC_FILES`, so a
+new file here needs a line there too, or the relay answers 404 for it and the page's
+modules fail to load. This folder's own gate cannot see that; the relay's
+`test_rl_server` checks the list against every page file on disk, so gate the relay
+folder too after adding one.
 
-| File                    | Role                                                                                           |
-| ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `index.html`            | the shell: the file note and the `<main class="layout-split">` root                            |
-| `live.css`              | the one layout, every size a `clamp()` of the viewport                                         |
-| `page/position.js`      | `livePosition`: the position now, from the event and its arrival                               |
-| `page/lyrics.js`        | `currentLine` and `endMarkMs`: the current line and word, the end mark                         |
-| `page/steps.js`         | `fallbackStep`: which step a view draws                                                        |
-| `page/scroll.js`        | `untimedFraction`: how far untimed lyrics have scrolled                                        |
-| `page/clock.js`         | `timeHeader`: the time header's text and its bar's share                                       |
-| `page/idle_grace.js`    | `receiveView`: the view shown, holding a track through a brief idle                            |
-| `page/manual_scroll.js` | the drag and wheel state machine and its snap-back                                             |
-| `page/awake.js`         | `wakeMode` and `wantsWakeLock`: when the page holds the Wake Lock                              |
-| `page/panes.js`         | the art, caption, and artist panes, built once each                                            |
-| `page/lyrics_pane.js`   | the lyrics pane, updated each frame for as little as possible                                  |
-| `page/timed_list.js`    | the timed list's items and its marks: intro, gap, and end                                      |
-| `page/wall.js`          | the cover wall's tile count, its grid, drift, swap, and timer math, and the caption's words    |
-| `page/idle_wall.js`     | when the wall fetches `/recent` and whether it runs its one timer, its browser seams passed in |
-| `page/wall_pane.js`     | the cover wall's DOM: a square tile per album and the caption, built once, changed where moved |
-| `page/render.js`        | `draw`: DOM work only, rebuilding a pane only when its own inputs change                       |
-| `page/build.js`         | `buildWatcher`: reload once for newer page files; a same-id reconnect refreshes the wall       |
-| `page/stream.js`        | the event stream, the once-per-key fetches, the uncached `/recent` fetch, the Wake Lock        |
-| `page/frame_loop.js`    | `frameLoop`: redraw each frame while playing, armed before each draw                           |
-| `page/main.js`          | the wiring, the grace timer, the idle wall's browser seams, and the browser's clock and frames |
+| File                      | Role                                                                                                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.html`              | the shell: the file note and the `<main class="layout-split">` root                                                                                                        |
+| `icon.svg`                | the tab icon; generated by `icons/`, never edit by hand                                                                                                                    |
+| `apple-touch-icon.png`    | the home-screen icon; generated by `icons/`, never edit by hand                                                                                                            |
+| `live.css`                | the page, its layouts and tiles, a blank cell's note, and the idle wall, every size a `clamp()` of the viewport                                                            |
+| `views.css`               | the views in the tiles: the Cover view, the lyrics pane, the timer, and the artist panel                                                                                   |
+| `tile_views.css`          | round two's views, each sized from its tile (`cqmin`), and Lyrics over cover's blur and dimming                                                                            |
+| `picker.css`              | the picker's button and panel, fixed over the tiles, and its drawings for the screen's orientation                                                                         |
+| `page/position.js`        | `livePosition`: the position now, from the event and its arrival                                                                                                           |
+| `page/lyrics.js`          | `currentLine` and `outroGapMs`: the current line and word, the outro gap mark                                                                                              |
+| `page/steps.js`           | `fallbackStep`: which step a view draws                                                                                                                                    |
+| `page/scroll.js`          | `untimedFraction`: how far untimed lyrics have scrolled                                                                                                                    |
+| `page/clock.js`           | `timeHeader`: the timer's text and its bar's share                                                                                                                         |
+| `page/idle_grace.js`      | `receiveView`: the view shown, holding a track through a brief idle                                                                                                        |
+| `page/manual_scroll.js`   | the drag and wheel state machine and its snap-back                                                                                                                         |
+| `page/awake.js`           | `wakeMode` and `wantsWakeLock`: when the page holds the Wake Lock                                                                                                          |
+| `page/panes.js`           | the art, caption, and artist panes, built once each, `rebuilt` (the signature check), and the end mark's drawn barline                                                     |
+| `page/timer.js`           | the timer's DOM, written only when its whole second changes                                                                                                                |
+| `page/cover_view.js`      | the Cover view: the art, the timer, and the caption, each rebuilt only for its own inputs                                                                                  |
+| `page/art_hold.js`        | the cover's slot: a new cover waits off the page until its image decodes, at most `ART_HOLD_MS`                                                                            |
+| `page/lyrics_chrome.js`   | the lyrics pane's header line and, with no Cover tile, its footer of title and timer                                                                                       |
+| `page/lyrics_pane.js`     | the lyrics pane, updated each frame for as little as possible                                                                                                              |
+| `page/tiles.js`           | `placeTiles` and `placeNotes`: a section per cell, the layout class, a blank cell's note and its icon                                                                      |
+| `page/timed_list.js`      | the timed list's items and its marks: intro, gap, and end                                                                                                                  |
+| `page/lyrics_header.js`   | `lyricsHeader`: the lyrics header's one line, its kind and the song's place in the lines                                                                                   |
+| `page/wall.js`            | the cover wall's tile count, its grid, drift, swap, and timer math, and the caption's words                                                                                |
+| `page/idle_wall.js`       | when the wall fetches `/recent` and whether it runs its one timer, its browser seams passed in                                                                             |
+| `page/layouts.js`         | `chooseCells`, `searchWithCells`, `withCount`, and `resolveTiles`: the setup shown, the address carrying it, a changed layout, the blank cells                             |
+| `page/checks.js`          | the field checks round two's answer parsers share                                                                                                                          |
+| `page/facts.js`           | `parseFacts`, `factsLines`, `factsPanel`, `awaitsCountedPlay`, and `FACTS_ASK_AGAIN_MS`: the `/track-facts` answer, its lines, the Track facts view, and when to ask again |
+| `page/album.js`           | `parseAlbum` and `playingIndex`: the `/album` answer, and the playing track found by title                                                                                 |
+| `page/album_view.js`      | the Album view and the Artist and album view, and the summary with its Read more link                                                                                      |
+| `page/song.js`            | `parseSong`, `joinNames`, `songLines`, and `songPanel`: the `/song` answer, its credit lines, the Song view                                                                |
+| `page/status.js`          | `parseStatus` and `statusPanel`: the `/status` answer and the Status view                                                                                                  |
+| `page/answer_keepers.js`  | `pollKeeper`, `keyedKeeper`, and `wantedAnswers`: when Status and Track facts are fetched, the newest answer kept, and whether a key's asking brought no good answer       |
+| `page/lyrics_slot.js`     | one lyrics pane in its place, rebuilt only for its own inputs, for Lyrics and Lyrics over cover alike                                                                      |
+| `page/lyrics_over.js`     | Lyrics over cover: the cover full-bleed behind a lyrics pane                                                                                                               |
+| `page/wall_tile.js`       | Recent wall in a tile: the cover wall sized to its tile, the now-playing card, the tile's size watch                                                                       |
+| `page/tile_views.js`      | round two's views placed in their tiles, each rebuilt only for its own inputs                                                                                              |
+| `page/picker_names.js`    | the picker's words: each layout's name and each view's name                                                                                                                |
+| `page/picker_drawings.js` | `cellRects` and `layoutDrawings`: each layout drawn as its cells, wide and upright                                                                                         |
+| `page/setup_store.js`     | `readCells`, `writeCells`, and `forgetSwaps`: the setup in the browser's storage, every call caught                                                                        |
+| `page/copy_link.js`       | `copyLinkControl`: Copy link, and the address shown where the clipboard is refused                                                                                         |
+| `page/picker.js`          | the picker: its button and panel, the setup chosen at start, and each change to the address and storage                                                                    |
+| `page/wall_pane.js`       | the cover wall's DOM: a square tile per album and the caption, built once, changed where moved                                                                             |
+| `page/render.js`          | `draw`: each view into its tile, DOM work only, rebuilding a view only when its own inputs change                                                                          |
+| `page/build.js`           | `buildWatcher`: reload once for newer page files; a same-id reconnect refreshes the wall                                                                                   |
+| `page/stream.js`          | the event stream, the once-per-key fetches, the uncached `/recent` fetch, the Wake Lock                                                                                    |
+| `page/frame_loop.js`      | `frameLoop`: redraw each frame while playing, armed before each draw                                                                                                       |
+| `page/main.js`            | the wiring, the grace timer, the picker's and idle wall's browser seams, the clock and frames                                                                              |
 
 The relay's policy, `rl_resources.CSP`, is `default-src 'self'; img-src 'self';
 connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, so
@@ -62,6 +95,8 @@ Opened from a file, the module never loads (its `/live/` path resolves nowhere o
 the page shows only its one static line, "This page only works when served by listensmith
 relay". `main.js` hides that line once it runs.
 
+The accent (`--accent`, `live.css`) is the icon's light copper, the guitar's own top stop.
+
 ## What the page consumes
 
 ### The stream: `GET /events`
@@ -72,6 +107,12 @@ forward from the moment an event arrived on its own monotonic clock (`performanc
 at the event's `rate`, only while `state` is `playing`; it never compares its clock with the
 Mac's. The relay sends the current view on every connect, and an event whose data is not
 JSON is skipped with a console warning.
+
+A view's `ended` says the track has ended, as the relay decides it from the player (the
+state `stopped` while the track is still shown, or the position at the duration within the
+contract's allowance). The page draws the end mark from it alone and never compares the
+position with the duration itself; a view without the field, from an older relay, reads as
+not ended.
 
 Every stream opens with a `build` event, `{"id": "<16 hex digits>"}`, naming the page files
 the relay serves. The page keeps the first id it hears as its own and reloads itself once
@@ -84,6 +125,14 @@ that has heard no id never reloads (`build.js`).
 The track's fields, all from `Track` in `steps.js`: `artist` and `title` always;
 `album`, `duration_seconds`, and `media_type` when known; and `year` (an integer) and
 `favorited` (a boolean) when known, absent otherwise. The caption reads these.
+
+A view's `lyrics_offset_ms` is the track's saved lyrics nudge, in integer milliseconds,
+set in the Monitor; a view without the field, from an older relay, reads as 0. The relay
+has already shifted the stamps `/lyrics/<key>` serves by it, so the page never shifts a
+stamp itself and has no control of its own. When a view keeps the shown view's `key` but
+brings a different `lyrics_offset_ms` (`lyricsRetimed` in `steps.js`), the page fetches
+that key's lyrics again past its once-per-key cache, and the new lyrics redraw the lyrics
+pane at the position the view gives (_The records, fetched once per key_).
 
 #### The idle grace
 
@@ -101,17 +150,25 @@ open starts that schedule again from 5 seconds.
 
 ### The records, fetched once per key
 
-| Route                 | Fetched when                                       | Shape                                                |
-| --------------------- | -------------------------------------------------- | ---------------------------------------------------- |
-| `/lyrics/<key>`       | the view's `lyrics` is not `none`                  | the lyrics JSON (`LyricsDoc` in `lyrics.js`)         |
-| `/artist/<key>`       | the view's `artist_panel` is true                  | the artist record below (`ArtistInfo` in `panes.js`) |
-| `/art/<key>`          | the view's `art` is true, as an `<img>`            | JPEG or PNG                                          |
-| `/artist-photo/<key>` | the artist record's `photo` is true, as an `<img>` | JPEG or PNG                                          |
+| Route                 | Fetched when                                        | Shape                                                |
+| --------------------- | --------------------------------------------------- | ---------------------------------------------------- |
+| `/lyrics/<key>`       | the view's `lyrics` is not `none`                   | the lyrics JSON (`LyricsDoc` in `lyrics.js`)         |
+| `/artist/<key>`       | the view's `artist` is true (`artist_panel` before) | the artist record below (`ArtistInfo` in `panes.js`) |
+| `/art/<key>`          | the view's `art` is true, as an `<img>`             | JPEG or PNG                                          |
+| `/artist-photo/<key>` | the artist record's `photo` is true, as an `<img>`  | JPEG or PNG                                          |
 
 A fetched record is kept, since a key names one track, until newer ones push it out: the
 cache holds twice the relay's table in paths, the two routes of each key the relay's
 table holds, and drops the oldest first. A failure (a 404, a network error) is not kept,
-so the next event for the key asks again. A missing art image draws the placeholder tile,
+so the next event for the key asks again. A retimed view (_The stream_) asks for its
+lyrics again and keeps the new answer in place of the old; the relay answers every JSON
+route `no-store`, so the browser's own cache holds no stale stamps. Two quick nudges can
+leave two lyrics requests in flight, answered in either order, so the page adopts lyrics
+only from the newest request it sent (`recordsKeeper` in `steps.js`); an older answer
+landing late still brings its artist record, never its stamps. The lyrics pane is
+rebuilt for a new lyrics document, not only for a new kind, which is how the retimed
+stamps reach the screen; the page holds one document per fetch, so an ordinary frame
+rebuilds nothing. A missing art image draws the placeholder tile,
 and the page does not ask for that key's art again, remembering as many such keys as the
 relay's table size; a missing artist photo is left out of the panel, and its credit line
 with it. The art's alt text is the album title, else the track title.
@@ -120,7 +177,12 @@ with it. The art's alt text is the album title, else the track title.
 
 On going idle the page fetches `/recent`, uncached (`getFresh` in `stream.js`), since its
 answer changes as music plays; the relay answers it `no-store`. While idle it fetches it
-again only when the stream reconnects or a cover is lost (_The cover wall_).
+again only when the stream reconnects or a cover is lost (_The cover wall_). A Recent wall
+tile wants the same answer while a track plays: the page fetches it when such a tile is
+first drawn, keeps it across idle and back, and fetches it again on each new track. The
+tile draws the covers without the last-listen caption, since its card names the track
+playing, and sizes them from the tile (measured when drawn and after it resizes), while
+idle still draws the wall over the whole screen.
 
 | Route          | Fetched when                                                 | Shape                    |
 | -------------- | ------------------------------------------------------------ | ------------------------ |
@@ -182,32 +244,197 @@ artist record with no photo, or a photo that fails to load, shows no credit line
 separate "Read more" link opens the artist's page.
 Both links open in a new tab, so the page keeps playing.
 
-## The steps
+The photo, the credit line, and Read more always keep their size. A summary longer than
+its tile has room for shrinks to what they leave, and its last line shown fades out, so
+Read more holds the rest. The fade shows only where the text is cut; a summary that fits
+keeps a line's room below it, where the fade would sit.
 
-`fallbackStep` picks the first that applies, and the root element carries it as
-`step-<name>`, beside `state-<state>` and the layout class:
+### Round two's answers
 
-| Step      | When                                           | Drawn                                                                                                                       |
-| --------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `timed`   | `lyrics` is `timed`                            | art and caption left; the time header, then the lines right, the current one at the anchor, its word emphasized             |
-| `untimed` | `lyrics` is `untimed`                          | art and caption left; the time header, then the text right, climbing `position / duration` of its height                    |
-| `artist`  | `artist_panel` is true                         | art and caption left; the photo, summary, credit line, and Read more link right                                             |
-| `art`     | otherwise, or an artist record not yet fetched | the art centered large, the caption under it                                                                                |
-| `idle`    | `state` is `idle`, or no track                 | the cover wall: up to `WALL_SHOWN_MAX` recent covers, centered, a caption for the last listen; dark until `/recent` answers |
+A view's `album` and `song` flags say whether `/album/<key>` and `/song/<key>` will answer
+(linernotes holds that track's album or song notes); the relay sends each only when true,
+so a missing one reads as false. Those two are fetched with the records, once per key
+(_The records, fetched once per key_), and checked as they are merged (`recordsKeeper` in
+`steps.js`), so a malformed answer is held as none. The other answers change as music
+plays, so they are fetched uncached, and only while a tile drawn wants them
+(`wantedAnswers` in `answer_keepers.js`, judged after each draw):
+
+| Route                | Fetched when                                                                                                                                    | Kept                                                                                         |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `/album/<key>`       | the view's `album` is true                                                                                                                      | per key, as the records are                                                                  |
+| `/song/<key>`        | the view's `song` is true                                                                                                                       | per key, as the records are                                                                  |
+| `/track-facts/<key>` | a Track facts tile is drawn and the key differs from the last asked; then every `FACTS_ASK_AGAIN_MS` (30 s) until an answer with a counted play | only an answer newer than the last adopted and the last key change, and only for its own key |
+| `/status`            | a Status tile is drawn: at once, then every `STATUS_POLL_MS` (30 s) while it stays                                                              | only an answer newer than the last adopted and the last hide                                 |
+| `/recent`            | idle, or a Recent wall tile is drawn: on either starting, a reconnect, a new track                                                              | as _The cover wall's answers_ says                                                           |
+
+`fixtures/album/`, `fixtures/song/`, `fixtures/track-facts/`, and `fixtures/status/` hold
+invented answers of each shape. Every field is checked as it arrives: a malformed answer is
+none, a malformed optional field reads as absent, and a malformed track, name, piece, or
+row is skipped. Any answer but a 200 (a 404, the 503 `/track-facts/<key>` gives while the
+relay has never read the store, a network error) is no answer, its body never read: it
+draws nothing invented (no zero counts, no `First play today`), and it never replaces an
+earlier good answer for the same key. Track facts asks again on each new key, on its tile
+being shown again, and, while shown, every 30 s for as long as the answer held for the key
+says the track has no counted play (`track` is 0, facts.js `awaitsCountedPlay`) or no good
+answer has arrived: one timer, stopped when the tile goes, the key changes, or an answer
+with a counted play arrives. The same answer again keeps the one held, drawing nothing new.
+
+## The tiles
+
+Each device composes its own page (item 55): a **setup** is a list of one to four views,
+distinct, one per cell, and its length names its layout: One, Two, Three, or Four. The
+address carries it as `?cells=`, view ids in cell order, and the browser keeps it in
+`localStorage["listensmith.live.cells"]` as a JSON list; nothing is written to the Mac.
+At start the page shows:
+
+| Address                            | Setup drawn                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------- |
+| `/?cells=cover,lyrics,album,song`  | the setup named, which also becomes the device's kept one                             |
+| `/`                                | the kept setup; with none kept, the default `cover,lyrics`: Two, Cover beside Lyrics  |
+| `/?cells=<anything invalid>`       | as `/`: an unknown id, a repeat, or a count of 0 or more than 4 is ignored as a whole |
+| `/?layout=<name>` (item 28's link) | as `/`: `layout` is ignored and dropped when the address is rewritten                 |
+
+The page then rewrites the address with `history.replaceState` to carry the setup shown,
+keeping every other query key exactly as written, so the address always reproduces the
+page. Item 28's `listensmith.live.swaps` key is removed on start. Every storage call is
+caught: a browser that refuses storage still draws the address's setup, or the default, and
+keeps a change on the page it was made on.
+
+`tiles.js` puts one `section.tile` per cell under the root, in order, and the layout as a
+`shape-<layout>` class beside the root's `step-*`, `state-*`, and layout classes. The
+orientation media queries in `live.css` turn Two and Three with the screen:
+
+| Layout  | Cells | Wide screen (`orientation: landscape`)                  | Upright screen (`portrait`)                             |
+| ------- | ----- | ------------------------------------------------------- | ------------------------------------------------------- |
+| `one`   | 1     | the whole screen                                        | the whole screen                                        |
+| `two`   | 2     | side by side, even halves                               | one above the other, even halves                        |
+| `three` | 3     | the left half; the right half split into top and bottom | the top half; the bottom half split into left and right |
+| `four`  | 4     | two by two                                              | two by two                                              |
+
+No layout ever changes on its own: a view is never replaced, dropped, or moved for what
+the track has, and Four is four cells on a phone too. A turned
+screen redraws nothing for the tiles; CSS alone lays them out again.
+
+Round one's views keep their screen-wide text size in every tile (`vw` clamps, as before
+tiles); only the artist photo sizes from its own tile (`cqh`). Round two's views size
+their text and images from their tile (`cqmin` clamps, `tile_views.css`), so each fills
+whatever tile it is given.
+
+### The picker
+
+A tap shows the Layout button, a grid icon, for `PICKER_BUTTON_MS`; a drag in the lyrics
+never does. It opens a panel titled `Layout`:
+
+- **Four layout buttons**, each a drawing of the layout over its word, `One`, `Two`,
+  `Three`, `Four`; the current one is marked `aria-current`. Each button
+  carries a wide and an upright drawing (`picker_drawings.js`), and `picker.css` shows the
+  one matching the screen's orientation, as the page itself does.
+- **A drawing of the current layout**, its cells laid out by the page's own `shape-*`
+  rules, each cell a button naming its view (`picker_names.js`). Tapping a cell lists the
+  views in the order Lyrics, Cover, Artist, Track facts, Album, Artist and album, Lyrics
+  over cover, Recent wall, Status, and Song: the cell's own marked current, and the views
+  shown in another cell left out, since a view shows once per layout. Picking one sets the
+  cell and closes the list; tapping the open cell again closes it.
+- **Changing layout** keeps the first cells in order; a cell added gets the first view in
+  that order not already shown, and a cell removed is dropped from the end.
+- **`Copy link`** copies the page's full address, with its `?cells=`, and says
+  `Copied` for `COPIED_MS` (`copy_link.js`). Where the clipboard is refused, as it is for
+  any page not served from a secure context (plain http to a tablet has no clipboard at
+  all), it shows the address selected in a read-only field to copy by hand.
+
+Each change updates the address and storage together and redraws the page. Another tap,
+or the cover wall, closes the panel. Set a tablet up on the tablet itself, or open a copied
+link there.
+
+### Cells with nothing to show
+
+A cell keeps its view; when the view has nothing to show for the track, the cell draws a
+quiet note in its place: a `p.cell-note`, centered in the tile in the dim text color
+(`live.css`), its words under a line icon for its view: three lines of
+different lengths for Lyrics, a person for Artist, a disc for Album, the person and the disc
+side by side for Artist and album, a pair of beamed notes for Song, and three bars for
+Track facts. The icon is an SVG built with DOM calls (`tiles.js`), hidden from assistive
+technology so the note reads as its words alone, and stroked by `live.css` in the note's own
+color, sized from the tile at about twice the text. The note is placed once and kept through every frame, and taken out once the
+view has something to show (a record a later fetch brings, say), so a frame never rebuilds a tile:
+
+| View (id)                         | Draws                                                                                                                                                       | Has something to show when                                                                                               | Its note, otherwise                    |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| Lyrics (`lyrics`)                 | the lyrics pane                                                                                                                                             | the track has lyrics, held or on their way                                                                               | `No lyrics for this track`             |
+| Artist (`artist`)                 | the artist panel                                                                                                                                            | the artist record is held; empty while on its way                                                                        | `No notes on this artist yet`          |
+| Cover (`cover`)                   | the art, the timer, the caption                                                                                                                             | always                                                                                                                   | none needed                            |
+| Track facts (`facts`)             | the cover, the title and artist, and the play-count lines once `/track-facts` answers, or its note's words in their place once asking brings no good answer | a track key is shown                                                                                                     | `No play counts for this track`        |
+| Album (`album`)                   | the cover, title, artist and year, summary and Read more, and the tracks, the playing one lit by title                                                      | the album notes are held; empty while on their way                                                                       | `No notes on this album yet`           |
+| Song (`song`)                     | the title and artist, the credit lines that have names, then the summary and Read more                                                                      | the song notes are held; empty while on their way                                                                        | `No notes on this song yet`            |
+| Artist and album (`artist-album`) | the artist panel and the Album view, side by side, stacked in a tile taller than wide                                                                       | the artist record or album notes are held; it draws the halves held, and is empty while neither is and one is on its way | `No notes on this artist or album yet` |
+| Lyrics over cover (`lyrics-over`) | the cover blurred and dimmed full-bleed, the lyrics pane over it                                                                                            | always: with no lyrics, or none from their fetch, it draws its cover alone, sharp                                        | none                                   |
+| Recent wall (`wall`)              | the recent covers sized to the tile, under a now-playing card: small cover, title, artist                                                                   | always                                                                                                                   | none needed                            |
+| Status (`status`)                 | each piece's name, its verdict, and its rows exactly as given; `No status yet` before any                                                                   | always                                                                                                                   | none needed                            |
+
+Artist, Album, Song, and Artist and album stay empty, with no note, while a record the
+`now` frame flags is on its way, and show their note only when the frame says none is held
+or the fetch brought none (a 404, a refusal, a network error, a malformed answer); a
+record that lands fills its cell in place (`steps.js` `recordStates`). Lyrics the frame
+flags draw their pane at once, and a fetch that brought none gives the cell its note; in
+Lyrics over cover it draws the view as a track with no lyrics does: the sharp cover
+alone, marked `is-bare`, with no pane and no note, and the caption showing the end mark.
+Track facts draws its cover at once and its lines once they arrive. While it is still
+asking, their place is empty; once an ask brings no good answer (a 404, a 503, a network
+error, a malformed answer) and none is held for the key, it reads
+`No play counts for this track` there (`p.facts-none`, in the dim text color, with no icon:
+the card keeps its cover and title), and a later good answer replaces the line
+(`answer_keepers.js` `keyedKeeper`'s `failed`). The Track facts lines
+read `This track · 12 plays`, `This album · 48 plays` (none for a track with no album),
+`This artist · 130 plays`, and `First played Nov 14, 2026`, or `First play today` when
+that is today on the device's calendar; one play reads `1 play`. While the answer says the
+track has no counted play (`track` is 0: the play now is its first, not yet counted),
+`First play today` stands in place of the track line, with no first-play line. The Song view's names are joined `A`, `A and B`, or `A, B, and C`. A
+Lyrics over cover tile is a Lyrics tile for the footer (it shows the title and timer when
+no Cover tile is drawn) and, while it has lyrics, for the end mark (the caption draws none
+beside it). Album's lit track, and the lit track in Artist and album's album half, is
+scrolled to the middle of its list once, when the view is built, by setting the list's own
+`scrollTop`: `scrollIntoView` would scroll every ancestor too. A later draw with the same
+inputs rebuilds nothing, so it scrolls nothing.
+
+`fallbackStep` picks the first step that applies, and the root element carries it as
+`step-<name>`; the default setup draws:
+
+| Step      | When                                           | The default setup (Cover, Lyrics) draws                                                                                               |
+| --------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `timed`   | `lyrics` is `timed`                            | Cover; then Lyrics: the lines, the current one at the anchor, its word emphasized                                                     |
+| `untimed` | `lyrics` is `untimed`                          | Cover; then Lyrics: the text, climbing `position / duration` of its height                                                            |
+| `artist`  | `artist_panel` is true                         | Cover; then the Lyrics cell's note (an Artist cell draws the photo, summary, credit line, and Read more link)                         |
+| `art`     | otherwise, or an artist record not yet fetched | Cover; then the Lyrics cell's note                                                                                                    |
+| `idle`    | `state` is `idle`, or no track                 | no tiles: the cover wall, up to `WALL_SHOWN_MAX` recent covers, centered, a caption for the last listen; dark until `/recent` answers |
 
 A view in state `stale` dims the page and freezes the lyrics where they were, because the
 animation-frame loop runs only while `playing`. Missing art, in any step, is a plain dark
-square tile with no text and no glyph. The layout is a class on the
-root (`layout-split`), so the second layout (full-screen art behind the lyrics) is a
-stylesheet and a toggle later.
+square tile with no text and no glyph. A Lyrics tile in a setup with no Cover tile
+shows a footer at its foot: the title, then the timer. Side by side with a Cover, the
+title and timer are shown once, under the art.
 
 ### The caption
 
-Under the art in every step but idle: the title, large, followed by a heart in the accent
+Under the art and its timer in every step but idle: the title, large, followed by a heart in the accent
 color only when `favorited` is `true` (announced as "Favorited"); the artist on the next
 line; and `album · year`, dimmed, on the line after: both when both are known, either
 alone when only one is, and no line at all when neither is. The art shrinks to leave the
-caption its room, so the caption never covers it.
+caption its room, so the caption never covers it. When no Lyrics tile is drawn (the art
+and artist steps, in the default), once the view's `ended` is true, the artist line ends
+with the end mark's barline (see "No lyrics" under the lyrics pane).
+
+### The timer
+
+Between the art and the caption, exactly as wide as the art: the elapsed time on the left,
+a hairline bar filling over the song in the accent color, and the total on the right
+(`1:04 ━━━━── 3:34`), each time `m:ss` (`h:mm:ss` from one hour), dimmed and small. The art
+and the timer share a stack that is a size container, and both take its `--art-side` (the
+smaller of its width and its height less the timer's row) as their width, so the two
+agree at every tile size. Its accessible text is one label, `1:04 / 3:34`, on the
+`role="timer"` row; the drawn parts are hidden from assistive tech so it is read once. It
+is written once a second, and the bar's one-second linear transition turns that into a
+steady glide. With no known duration it shows the elapsed time alone, and no bar or total.
+A Lyrics tile's footer draws the same timer, across the footer's width.
 
 Idle has its own caption, over the foot of the cover wall: "Last played 12 min ago"
 dimmed, then the last listen's title and, dimmed, its artist. Its age
@@ -264,18 +491,55 @@ such as `?wall=`, is ignored.
 
 - **The anchor.** The current timed line's center sits at `LYRIC_ANCHOR`, a third of the
   pane's height, for the whole song. Before the first sung line, the intro mark is the
-  current item there. Untimed text starts with its top
-  at the anchor and climbs its own height over the song.
-- **The time header.** In the band above the anchor, for timed and untimed lyrics alike:
-  elapsed and total as `m:ss / m:ss` (`h:mm:ss` from one hour), dimmed and small, with a
-  hairline bar under it that fills over the song. It is written once a second, and the
-  bar's one-second linear transition turns that into a steady glide. With no known
-  duration it shows the elapsed time alone, and no bar.
-- **The end mark.** Timed lyrics close with a square (`■`), dim and left-aligned like the
-  lines, as the Monitor's lyrics do. It starts the median gap
-  between the song's consecutive line starts after its last line (`END_MARK_FALLBACK_MS`,
-  4 seconds, when it has fewer than two lines), and from then it is the current item: it
-  takes the accent color and moves to the anchor like any line.
+  current item there. Untimed text starts with its top at the anchor and climbs its own
+  height over the song. That height counts the mark row under the text (below), so the
+  climb ends with the mark at the anchor and the whole text above it.
+- **The lyrics header.** One line at the pane's top, in the band above the anchor, a
+  little larger than the caption's artist line and in the accent color, so it never reads
+  as a lyric. Its text is `lyricsHeader`'s (`lyrics_header.js`): `Synced lyrics · line 6
+of 32` while a line is sung, `Synced lyrics · starts in 0:12` or `next line in 0:20`
+  before a line at least `COUNTDOWN_MIN_MS` away, the count (`Synced lyrics · 32 lines`)
+  otherwise, after the last line, and once the view's `ended` is true, and `Untimed
+lyrics · 28 lines` for untimed text; empty until the lyrics arrive. It follows the
+  song, never a hand scroll, and is worked out again only when the marked line, the whole
+  second, or the end changes, then written only when it differs: once per line, or once a
+  second in a countdown.
+- **The fade under the header.** The header has no background. The lyrics slide through a
+  still window (`.lyrics-window`) whose mask hides everything down to just under the
+  header's line and fades a line in over about a line's height below that, so a passing
+  line fades out before it reaches the header instead of being cut off at it. The mask is
+  on the window rather than the moving list, so it stays put while the list slides, and
+  the header sits outside it, so it always draws whole. The fade's start is added up from
+  the header's own sizes (custom properties on `.lyrics-pane` in `views.css`), so a change
+  to the header's type moves the fade with it. With a footer, the window stops above it
+  and fades out at its foot too.
+- **The end mark.** Timed lyrics close with a final barline (the shape of `𝄂`: a thin bar,
+  a gap, a thick bar), dim and left-aligned like the lines, as the Monitor's lyrics do. It
+  is an inline SVG drawn in the text's color and sized with it, never a font character,
+  since many fonts lack it. It is the current item only while the view's `ended` is true,
+  whatever the position: it then takes the accent color and moves to the anchor like any
+  line. No lyric timing ever makes it current.
+- **The outro gap mark.** After the last sung line, the gap mark below becomes current the
+  median gap between the song's consecutive line starts after that line
+  (`OUTRO_GAP_FALLBACK_MS`, 4 seconds, when it has fewer than two lines, or when that
+  median is 0 or less, as duplicate or out-of-order stamps make it, so the last line is
+  still current before the gap mark), and stays current through an instrumental outro
+  until the track ends. A song whose last line is already wordless needs none, and a timed
+  record with no lines draws the gap mark from 0:00.
+- **Untimed lyrics.** Untimed text has no lyric timing, so it never drives the end. It
+  draws one mark row under the text, inside the climbing text so it climbs with it: the
+  gap mark (`♪ ♪ ♪`, dim) while the view's `ended` is false, and the end mark's barline,
+  in the accent color, once it is true. The row is toggled in place, only when `ended`
+  changes.
+- **No lyrics.** When no Lyrics tile is drawn (in the default, a track with no lyrics
+  draws Cover beside the Lyrics cell's note), no pane holds the end. Once the view's
+  `ended` is true, the caption under the art shows the end instead: the same barline,
+  small, after the artist's name, in the accent color and sized in em with that line. It is out of flow, positioned just past the right edge of
+  the name's own span (`.caption-artist-name`), so the centered artist line neither shifts
+  nor wraps and the art does not shrink when it appears; the line's inline padding is the
+  mark's reach, so a name that fills the line still holds the mark inside the caption.
+  Nothing is drawn while not ended. With a Lyrics tile drawn the caption never draws it:
+  the pane holds the end mark.
 - **The gap mark.** A wordless timed line mid-song, one that would otherwise draw blank
   (its text blank, or every stamped word blank), draws a row of three notes (`♪ ♪ ♪`) in
   its place, dim and left-aligned. It keeps the line's timing: it becomes current at the
@@ -297,14 +561,19 @@ such as `?wall=`, is ignored.
 ### What a frame costs
 
 While playing, `main.js` redraws on every animation frame, so a frame does as little as it
-can. A pane is rebuilt only when its own inputs change: the art for a new key or art flag
-(so the image never blinks when the lyrics arrive a moment after a new track), the caption
-when its text changes, and the right-hand pane when its step, the fetched lyrics' kind, or
-the duration does (the artist record counts only for the artist step, so a late one never
-rebuilds a lyrics pane mid-song). A class changes only when it differs. The current line
-and word marks move only when the line or word changes, and the layout is measured only
-when the line changes or after the pane resizes. The time header is written once a second,
-and the shift only when it moves by a whole pixel. The loop arms the next frame before
+can. The tiles are rebuilt only when the shape or a tile's view changes, and then each
+view is moved into its new tile, not rebuilt. A view is rebuilt only when its own inputs
+change: the art for a new key or art flag (so the image never blinks when the lyrics
+arrive a moment after a new track; a new cover is built off the page and takes the old
+one's place only once its image has decoded, or after `ART_HOLD_MS`, so the art never
+empties between two covers), the timer when the duration becomes known or
+unknown, the caption when its text or its end mark changes, the lyrics pane when its
+step, the fetched lyrics document (a first fetch, or a retime), or its footer does (the
+artist record is not among them, so a late one never rebuilds a lyrics pane mid-song), and the artist panel for a new key
+or record. A class changes only when it differs. The current line and word marks move only
+when the line or word changes, and the layout is measured only when the line changes or
+after the pane resizes. The timer is written once a second, the lyrics header once per
+line (or once a second in a countdown), and the shift only when it moves by a whole pixel. The loop arms the next frame before
 each draw, so a draw that throws on a malformed record stops nothing: the next frame tries
 again.
 
@@ -339,7 +608,7 @@ a tablet.
 
 1. Open the page's tablet address in Safari, and check it shows what the Mac is playing.
 2. Add it to the home screen: the Share button, then _Add to Home Screen_. The page then
-   opens from its icon in one tap. It ships no icon of its own, so iPadOS draws one for it.
+   opens from its icon in one tap. It uses the page's `apple-touch-icon.png` for the home-screen icon.
 3. Keep the screen on, one of two ways:
    - **Auto-lock off**, for a tablet that stays plugged in: _Settings_, _Display &
      Brightness_, _Auto-Lock_, _Never_.

@@ -12,5 +12,7 @@
   "key": "k_9c0d7e6f5a4b",
   "lyrics": "untimed",
   "art": false,
-  "artist_panel": false
+  "artist_panel": false,
+  "artist": false,
+  "ended": false
 }

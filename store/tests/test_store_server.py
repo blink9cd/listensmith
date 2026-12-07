@@ -149,6 +149,22 @@ class SubmitTest(ServerCase):
         status, _, _ = self.call("POST", store_server.SUBMIT_PATH, SAMPLE, headers)
         self.assertEqual(status, 401)
 
+    def test_duplicate_authorization_headers_are_401(self) -> None:
+        request = (
+            f"POST {store_server.SUBMIT_PATH} HTTP/1.0\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Authorization: Token {self.token}\r\n"
+            f"Authorization: Token {self.token}\r\n"
+            f"Content-Length: {len(SAMPLE)}\r\n\r\n"
+        ).encode("ascii") + SAMPLE
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(request)
+            chunks: list[bytes] = []
+            while chunk := sock.recv(4096):
+                chunks.append(chunk)
+        self.assertIn(b" 401 ", b"".join(chunks).split(b"\r\n")[0])
+        self.assertEqual(self.stored(), 0)
+
     def test_a_foreign_listen_is_400_with_the_finding(self) -> None:
         foreign = fixtures.listen(play_id=PLAY_B, artist=ARTIST)
         del fixtures.info_of(foreign)["ls_play_id"]

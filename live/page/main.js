@@ -7,17 +7,45 @@
 // whether and how often it runs, and when to fetch the albums again). The
 // Wake Lock follows the shown state, and a stream that brings a new build id
 // reloads the page, while one that brings the same id refreshes the wall
-// (build.js). Every
+// (build.js). The setup (the views in each cell) is the device's own:
+// `?cells=`, else the browser's kept one, else Cover and Lyrics, chosen and
+// changed by the picker (picker.js), which keeps the address carrying it. A
+// tap shows the picker's button; a release in the lyrics pane counts only when it never
+// dragged (lyrics_pane.js). The records fetched follow the relay's `artist`
+// flag (steps.js), and a new `lyrics_offset_ms` for the same key fetches the
+// lyrics again (steps.js `lyricsRetimed`). After each draw, the tiles drawn
+// decide what else is fetched (answer_keepers.js): the recent albums while
+// idle or beside a Recent wall tile, Status every 30 seconds while shown,
+// and Track facts on each key change while shown, then every 30 seconds
+// while it has no counted play or no good answer; album and song notes
+// come with the records, when the view's flags say they exist, and a cell
+// waiting on a flagged record stays empty until its fetch settles. Every
 // decision lives in a tested module; this file holds only the browser's
 // clock, timers, and frame loop. Coverage excludes it; only a browser
 // exercises it.
+import {
+  STATUS_POLL_MS,
+  keyedKeeper,
+  pollKeeper,
+  wantedAnswers,
+} from "./answer_keepers.js";
 import { wakeMode, wantsWakeLock } from "./awake.js";
+import { FACTS_ASK_AGAIN_MS, awaitsCountedPlay, parseFacts } from "./facts.js";
+import { parseStatus } from "./status.js";
 import { buildWatcher } from "./build.js";
 import { frameLoop } from "./frame_loop.js";
 import { expireGrace, initialShown, receiveView } from "./idle_grace.js";
+import { listenTaps, startPicker } from "./picker.js";
 import { livePosition } from "./position.js";
 import { draw } from "./render.js";
-import { fallbackStep } from "./steps.js";
+import { browserStorage } from "./setup_store.js";
+import {
+  fallbackStep,
+  lyricsRetimed,
+  recordsKeeper,
+  recordsWanted,
+  settledWith,
+} from "./steps.js";
 import { connect, fetchOnce, getFresh, keepAwake } from "./stream.js";
 import { idleWall } from "./idle_wall.js";
 
@@ -27,6 +55,19 @@ import { idleWall } from "./idle_wall.js";
 
 const EVENTS_URL = "/events";
 const RECENT_URL = "/recent";
+const STATUS_URL = "/status";
+const FACTS_URL = "/track-facts/";
+
+/**
+ * The browser's interval, as the keepers take it: run every `ms`.
+ * @param {number} ms
+ * @param {() => void} run
+ * @returns {() => void}  its cancel
+ */
+function browserEvery(ms, run) {
+  const timer = setInterval(run, ms);
+  return () => clearInterval(timer);
+}
 
 /**
  * The idle wall's keeper (idle_wall.js), given the browser's seams.
@@ -36,10 +77,7 @@ function browserWall(redraw) {
   return idleWall(redraw, {
     fetchRecent: () => getFresh(RECENT_URL),
     now: () => performance.now(),
-    every: (ms, run) => {
-      const timer = setInterval(run, ms);
-      return () => clearInterval(timer);
-    },
+    every: browserEvery,
     after: (ms, run) => {
       const timer = setTimeout(run, ms);
       return () => clearTimeout(timer);
@@ -57,12 +95,43 @@ function start(root, note) {
   note.hidden = true;
   /** @type {Shown} */
   let shown = initialShown(performance.now());
-  /** @type {{lyrics?: import("./lyrics.js").LyricsDoc, artist?: import("./panes.js").ArtistInfo}} */
+  /**
+   * @type {{
+   *   lyrics?: import("./lyrics.js").LyricsDoc,
+   *   artist?: import("./panes.js").ArtistInfo,
+   *   album?: import("./album.js").AlbumInfo,
+   *   song?: import("./song.js").SongInfo,
+   * }}
+   */
   let records = {};
+  // Which records a fetch for the shown key has settled (steps.js
+  // `recordStates`): a flagged record not yet held waits, empty, until then.
+  /** @type {import("./steps.js").Settled} */
+  let settled = {};
+  const keeper = recordsKeeper();
   let graceTimer = 0;
   const mode = wakeMode(location.search);
   const setAwake = keepAwake();
   const wall = browserWall(() => render());
+
+  const status = pollKeeper(
+    () => render(),
+    { fetch: () => getFresh(STATUS_URL), every: browserEvery },
+    parseStatus,
+    STATUS_POLL_MS,
+  );
+  const facts = keyedKeeper(
+    () => render(),
+    {
+      fetch: (key) => getFresh(`${FACTS_URL}${encodeURIComponent(key)}`),
+      every: browserEvery,
+    },
+    parseFacts,
+    awaitsCountedPlay,
+    FACTS_ASK_AGAIN_MS,
+  );
+  // What the last draw's tiles wanted fetched (answer_keepers.js).
+  let wanted = wantedAnswers("idle", []);
 
   const render = () => {
     const { view } = shown;
@@ -70,14 +139,26 @@ function start(root, note) {
     const now = performance.now();
     const positionSeconds = livePosition(view, shown.arrivedMs, now, duration);
     const step = fallbackStep(view);
-    draw(root, step, view.state, {
+    const tiles = draw(root, step, view.state, {
       view,
       positionSeconds,
       host,
+      cells: picker.cells(),
       ...records,
+      settled,
+      facts: facts.current(view.key),
+      factsFailed: facts.failed(view.key),
+      status: status.current(),
+      recent: wall.answer(now),
+      epochMs: Date.now(),
       // Only while idle: a playing frame never measures the screen.
       wall: step === "idle" ? wall.data(now) : undefined,
     });
+    // Each keeper fetches only while a drawn tile (or idle) wants it.
+    wanted = wantedAnswers(step, tiles);
+    wall.sync(wanted.recent);
+    status.sync(wanted.status);
+    facts.sync(wanted.facts && view.key ? view.key : null);
   };
 
   /** @type {PageHost} */
@@ -88,7 +169,28 @@ function start(root, note) {
       return () => clearTimeout(timer);
     },
     redraw: render,
+    tap: () => picker.tap(),
   };
+
+  const picker = startPicker(document, {
+    parent: document.body,
+    host,
+    storage: browserStorage(window),
+    search: () => location.search,
+    // The address carries the setup, so a bookmark or a link reopens it.
+    replaceSearch: (search) =>
+      history.replaceState(
+        history.state,
+        "",
+        `${location.pathname}${search}${location.hash}`,
+      ),
+    redraw: () => render(),
+    address: () => location.href,
+    // Absent outside a secure context (plain http to another device): the
+    // throw is caught, and Copy link shows the address instead.
+    copy: (text) => navigator.clipboard.writeText(text),
+  });
+  listenTaps(root, () => picker.tap());
 
   const { restart } = frameLoop(render, () => shown.view.state === "playing", {
     request: (run) => requestAnimationFrame(run),
@@ -99,10 +201,16 @@ function start(root, note) {
   const show = (next) => {
     if (next.view.key !== shown.view.key) {
       records = {};
+      settled = {};
+      // A Recent wall tile shown beside a new track: the last one may now
+      // be among the recent albums. The wall syncs itself after each draw.
+      if (wanted.recent && next.view.key) {
+        wall.refresh();
+      }
     }
     shown = next;
     setAwake(wantsWakeLock(mode, shown.view.state));
-    wall.sync(fallbackStep(shown.view) === "idle");
+    picker.setIdle(fallbackStep(shown.view) === "idle");
     clearTimeout(graceTimer);
     if (shown.graceUntilMs !== null) {
       // On expiry expireGrace decides; a timer that fires a moment early
@@ -117,21 +225,22 @@ function start(root, note) {
     restart();
   };
 
-  /** @param {string} key */
-  const fetchRecords = (key) => {
-    const { view } = shown;
-    const wants = {
-      lyrics: view.lyrics !== "none",
-      artist: !!view.artist_panel,
-    };
-    fetchOnce(key, wants).then((fetched) => {
+  /**
+   * @param {string} key
+   * @param {boolean} retimed  the lyrics offset changed: fetch them again
+   */
+  const fetchRecords = (key, retimed) => {
+    const wants = recordsWanted(shown.view);
+    const ticket = keeper.ask(wants);
+    fetchOnce(key, wants, retimed).then((fetched) => {
       if (shown.view.key === key) {
-        // Merged, so an earlier fetch for the key finishing late never
-        // drops a record a later one already brought.
-        records = {
-          lyrics: fetched.lyrics ?? records.lyrics,
-          artist: fetched.artist ?? records.artist,
-        };
+        // Only the newest request's lyrics are adopted (steps.js
+        // `recordsKeeper`), so a retime's older answer landing late never
+        // brings back the stamps it replaced.
+        records = /** @type {typeof records} */ (
+          keeper.merge(records, fetched, ticket)
+        );
+        settled = settledWith(settled, wants);
         restart();
       }
     });
@@ -140,9 +249,12 @@ function start(root, note) {
   connect(
     EVENTS_URL,
     (incoming) => {
+      // Judged against the view shown before this one replaces it.
+      const retimed = lyricsRetimed(shown.view, incoming);
       show(receiveView(shown, incoming, performance.now()));
       if (shown.view === incoming && incoming.key) {
-        fetchRecords(incoming.key);
+        // Retimed, the new lyrics redraw at the position the view gives.
+        fetchRecords(incoming.key, retimed);
       }
     },
     // A reconnect with the same build id may follow a relay restart, whose
@@ -154,8 +266,9 @@ function start(root, note) {
   );
   setAwake(wantsWakeLock(mode, shown.view.state));
   wall.sync(fallbackStep(shown.view) === "idle");
-  // A turned or resized screen takes a new grid; any other step redraws as is.
-  window.addEventListener("resize", render);
+  // A turned or resized screen takes a new wall grid; the tiles follow the
+  // orientation in CSS alone, so any other step redraws as is.
+  window.addEventListener("resize", () => render());
 }
 
 const root = document.getElementById("live");

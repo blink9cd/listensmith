@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 import unittest
 import urllib.error
@@ -154,8 +155,9 @@ class SureTest(unittest.TestCase):
         self.assertEqual(name, ln_artist.photo_name(artist_key(ARTIST), IMAGE_URL))
         path = ctx.paths.photos / name
         self.assertEqual(path.read_bytes(), PNG)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(ctx.paths.photos.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(ctx.paths.photos.stat().st_mode), 0o700)
 
     def test_the_photo_takes_the_stores_one_pair_of_modes(self) -> None:
         ctx, _ = make_ctx(self, chain())
@@ -165,8 +167,11 @@ class SureTest(unittest.TestCase):
         ):
             ln_artist.fetch_artist(ctx, SEED)
         name = ln_artist.photo_name(artist_key(ARTIST), IMAGE_URL)
-        self.assertEqual(stat.S_IMODE((ctx.paths.photos / name).stat().st_mode), 0o640)
-        self.assertEqual(stat.S_IMODE(ctx.paths.photos.stat().st_mode), 0o750)
+        if os.name == "posix":
+            self.assertEqual(
+                stat.S_IMODE((ctx.paths.photos / name).stat().st_mode), 0o640
+            )
+            self.assertEqual(stat.S_IMODE(ctx.paths.photos.stat().st_mode), 0o750)
 
     def test_tagged_mbid_skips_the_search(self) -> None:
         ctx, fake = make_ctx(self, chain(search=False))
@@ -405,9 +410,9 @@ class OverrideAndDueTest(unittest.TestCase):
 
 
 class FailureTest(unittest.TestCase):
-    def test_a_503_from_musicbrainz_is_failed_naming_l4(self) -> None:
+    def test_a_403_from_musicbrainz_is_failed_naming_l4(self) -> None:
         url = ln_musicbrainz.search_url(ARTIST)
-        error = urllib.error.HTTPError(url, 503, "busy", Message(), None)
+        error = urllib.error.HTTPError(url, 403, "forbidden", Message(), None)
         ctx, _ = make_ctx(self, {url: error})
         outcome = ln_artist.fetch_artist(ctx, SEED)
         self.assertEqual(outcome.state, "failed")

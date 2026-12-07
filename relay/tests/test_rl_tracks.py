@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sys
 import threading
 import unittest
 from pathlib import Path
@@ -18,9 +17,6 @@ import ln_read
 import rl_tracks
 from rl_types import Art, Line, NowRecord, TimedLyrics, TrackInfo, UntimedLyrics
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")
@@ -121,7 +117,9 @@ class PageCapTest(unittest.TestCase):
         self.assertEqual(page_const("stream.js", "CACHE_CAP"), 2 * rl_tracks.CAPACITY)
 
     def test_the_missing_art_cap_is_the_table(self) -> None:
-        self.assertEqual(page_const("render.js", "MISSING_ART_CAP"), rl_tracks.CAPACITY)
+        self.assertEqual(
+            page_const("cover_view.js", "MISSING_ART_CAP"), rl_tracks.CAPACITY
+        )
 
     def test_a_missing_const_line_is_named(self) -> None:
         with self.assertRaises(AssertionError) as caught:
@@ -296,14 +294,13 @@ class LocalFileTest(TracksCase):
 
 
 class ArtistPanelTest(TracksCase):
-    def test_the_artist_only_when_there_are_no_lyrics(self) -> None:
+    def test_the_artist_with_or_without_lyrics(self) -> None:
         self.hold_artist(summary=SUMMARY, page_url=PAGE)
         with_lyrics = self.mp3(uslt="Lanterns low\n")
-        self.assertIsNone(self.tracks.resolve(self.local(with_lyrics)).artist)
-        artist = self.tracks.resolve(stream()).artist
-        self.assertIsNotNone(artist)
-        assert artist is not None
-        self.assertEqual((artist.summary, artist.page_url), (SUMMARY, PAGE))
+        for record in (self.local(with_lyrics), stream()):
+            artist = self.tracks.resolve(record).artist
+            assert artist is not None
+            self.assertEqual((artist.summary, artist.page_url), (SUMMARY, PAGE))
 
     def test_refresh_artist_after_the_cache_gains_the_artist(self) -> None:
         resolved = self.tracks.resolve(stream())
@@ -311,14 +308,22 @@ class ArtistPanelTest(TracksCase):
         other = self.tracks.resolve(stream(1, artist="The Invented Tide"))
         self.assertIsNone(resolved.artist)
         self.hold_artist(summary=SUMMARY)
-        self.assertEqual(self.tracks.refresh_artist(ARTIST), [resolved.key])
+        self.assertEqual(
+            self.tracks.refresh_artist(ARTIST), [resolved.key, lyrical.key]
+        )
         refreshed = self.tracks.get(resolved.key)
         assert refreshed is not None and refreshed.artist is not None
         self.assertEqual(refreshed.artist.summary, SUMMARY)
         self.assertEqual(refreshed.key, resolved.key)
         self.assertEqual(refreshed.lyrics, resolved.lyrics)
         self.assertIs(self.tracks.resolve(stream()), refreshed)
-        self.assertIsNone(self.tracks.get(lyrical.key).artist)  # type: ignore[union-attr]
+        kept = self.tracks.get(lyrical.key)
+        assert kept is not None
+        # The lyrics track gains its artist and keeps its lyrics: a stream's lyrics are
+        # None, so the check on `refreshed` above cannot catch a copy that drops them.
+        self.assertIsNotNone(kept.artist)
+        self.assertIsNotNone(kept.lyrics)
+        self.assertEqual(kept.lyrics, lyrical.lyrics)
         self.assertIs(self.tracks.get(other.key), other)
 
     def test_a_track_dropped_during_the_refresh_is_skipped(self) -> None:
@@ -369,21 +374,34 @@ class InfoTest(TracksCase):
 
     def test_timed_lyrics_and_art(self) -> None:
         resolved = rl_tracks.Resolved("k_a", TIMED, JPEG, None)
-        self.assertEqual(self.info(resolved), TrackInfo("k_a", "timed", True, False))
+        self.assertEqual(
+            self.info(resolved), TrackInfo("k_a", "timed", True, False, False)
+        )
 
     def test_untimed_lyrics_without_art(self) -> None:
         resolved = rl_tracks.Resolved("k_a", UntimedLyrics("x"), None, None)
-        self.assertEqual(self.info(resolved), TrackInfo("k_a", "untimed", False, False))
+        self.assertEqual(
+            self.info(resolved), TrackInfo("k_a", "untimed", False, False, False)
+        )
 
     def test_no_lyrics_and_no_artist(self) -> None:
         resolved = rl_tracks.Resolved("k_a", None, None, None)
-        self.assertEqual(self.info(resolved), TrackInfo("k_a", "none", False, False))
+        self.assertEqual(
+            self.info(resolved), TrackInfo("k_a", "none", False, False, False)
+        )
 
     def test_no_lyrics_with_an_artist_holding_something(self) -> None:
         self.hold_artist(summary=SUMMARY)
         resolved = self.tracks.resolve(stream())
         self.assertEqual(
-            self.info(resolved), TrackInfo(resolved.key, "none", False, True)
+            self.info(resolved), TrackInfo(resolved.key, "none", False, True, True)
+        )
+
+    def test_lyrics_with_an_artist_holding_something(self) -> None:
+        self.hold_artist(summary=SUMMARY)
+        resolved = self.tracks.resolve(self.local(self.mp3(uslt="Lanterns low\n")))
+        self.assertEqual(
+            self.info(resolved), TrackInfo(resolved.key, "untimed", False, False, True)
         )
 
     def test_an_artist_holding_nothing_shows_no_panel(self) -> None:
@@ -398,27 +416,7 @@ class InfoTest(TracksCase):
         resolved = self.tracks.resolve(stream())
         self.assertIsNotNone(resolved.artist)
         self.assertFalse(self.info(resolved).artist_panel)
-
-
-class HasPanelTest(unittest.TestCase):
-    def artist(self, **parts: Any) -> ln_read.ArtistInfo:
-        fields: dict[str, Any] = {
-            "summary": None, "page_url": None, "photo": None, **parts,
-        }  # fmt: skip
-        return ln_read.ArtistInfo(ARTIST, "sure", None, credit=None, **fields)
-
-    def test_each_part_alone_makes_a_panel(self) -> None:
-        for parts in (
-            {"summary": SUMMARY},
-            {"page_url": PAGE},
-            {"photo": Path("/invented/photos/a.jpg")},
-        ):
-            with self.subTest(parts=parts):
-                self.assertTrue(rl_tracks.has_panel(self.artist(**parts)))
-
-    def test_nothing_held_is_no_panel(self) -> None:
-        self.assertFalse(rl_tracks.has_panel(self.artist()))
-        self.assertFalse(rl_tracks.has_panel(None))
+        self.assertFalse(self.info(resolved).artist)
 
 
 class ProblemTest(TracksCase):
@@ -439,14 +437,18 @@ class ProblemTest(TracksCase):
         self.paths.overrides_file.write_bytes(b"\xff\xfe")
         resolved = self.tracks.resolve(stream())
         self.assertEqual((resolved.art, resolved.artist), (None, None))
-        self.assertEqual(self.problems, ["OverrideError", "OverrideError"])
+        # Cover, artist, album notes and song notes each read the overrides file, and
+        # each is guarded on its own, so each names the broken file once.
+        self.assertEqual(self.problems, ["OverrideError"] * 4)
 
     def test_a_broken_cache_resolves_without_art_or_artist(self) -> None:
         self.paths.root.mkdir(parents=True)
         self.paths.cache_db.write_bytes(b"invented, not a database" * 100)
         resolved = self.tracks.resolve(stream())
         self.assertEqual((resolved.art, resolved.artist), (None, None))
-        self.assertEqual(self.problems, ["DatabaseError", "DatabaseError"])
+        # Cover, artist, album notes and song notes each read the cache, and each is
+        # guarded on its own, so each names the broken cache once.
+        self.assertEqual(self.problems, ["DatabaseError"] * 4)
 
     def test_any_other_error_is_not_swallowed(self) -> None:
         with mock.patch.object(ln_read, "cover_for", side_effect=RuntimeError("x")):

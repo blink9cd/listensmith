@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 
+import struct MenubarKitCore.Command
+import enum MenubarKitCore.CommandOutcome
+
 @testable import MonitorCore
 
 @Test func theFourToolsComeInTheMenusOrder() {
@@ -54,7 +57,7 @@ import Testing
 
 @Test func aHealthyAnswerIsGreenWithItsSummary() {
   let row = HealthJudge.row(
-    for: .store, outcome: .exited(code: 0, output: Sample.status("store", exit: 0)))
+    for: .store, outcome: .exited(code: 0, output: Sample.status("store", exit: 0), errorTail: ""))
   #expect(row.light == .good)
   #expect(row.detail == "healthy")
   #expect(row.report?.tool == "store")
@@ -63,7 +66,8 @@ import Testing
 
 @Test func anExitOfOneIsOrangeWithItsSummary() {
   let output = Sample.status("linernotes", exit: 1, summary: "3 failures to retry")
-  let row = HealthJudge.row(for: .linernotes, outcome: .exited(code: 1, output: output))
+  let row = HealthJudge.row(
+    for: .linernotes, outcome: .exited(code: 1, output: output, errorTail: ""))
   #expect(row.light == .attention)
   #expect(row.detail == "3 failures to retry")
 }
@@ -72,7 +76,7 @@ import Testing
   // A tool that is not installed answers exit 2, verdict "cannot judge", and says so in
   // its summary; the row is gray, keeps the answer, and lights the dot.
   let output = Sample.status("store", exit: 2, summary: "not installed: no launch agent")
-  let row = HealthJudge.row(for: .store, outcome: .exited(code: 2, output: output))
+  let row = HealthJudge.row(for: .store, outcome: .exited(code: 2, output: output, errorTail: ""))
   #expect(row.light == .unknown)
   #expect(row.detail == "not installed: no launch agent")
   #expect(row.report?.exitCode == 2)
@@ -97,7 +101,8 @@ import Testing
 }
 
 @Test func anUndecodableAnswerCannotJudge() {
-  let row = HealthJudge.row(for: .store, outcome: .exited(code: 1, output: Data("oops".utf8)))
+  let row = HealthJudge.row(
+    for: .store, outcome: .exited(code: 1, output: Data("oops".utf8), errorTail: ""))
   #expect(row.light == .unknown)
   #expect(row.detail == HealthText.cannotJudge)
   #expect(row.problem == "the answer was not status JSON (exit 1)")
@@ -105,14 +110,14 @@ import Testing
 
 @Test func anAnswerForAnotherToolCannotJudge() {
   let row = HealthJudge.row(
-    for: .store, outcome: .exited(code: 0, output: Sample.status("relay", exit: 0)))
+    for: .store, outcome: .exited(code: 0, output: Sample.status("relay", exit: 0), errorTail: ""))
   #expect(row.light == .unknown)
   #expect(row.problem == "the answer was for relay, not store")
 }
 
 @Test func anAnswerDisagreeingWithItsExitCannotJudge() {
   let row = HealthJudge.row(
-    for: .store, outcome: .exited(code: 0, output: Sample.status("store", exit: 1)))
+    for: .store, outcome: .exited(code: 0, output: Sample.status("store", exit: 1), errorTail: ""))
   #expect(row.light == .unknown)
   #expect(row.problem == "the answer says exit 1 but the command exited 0")
 }
@@ -129,11 +134,13 @@ import Testing
   var board = HealthBoard()
   for tool in Tool.allCases {
     let output = Sample.status(tool.rawValue, exit: 0)
-    board.record(HealthJudge.row(for: tool, outcome: .exited(code: 0, output: output)))
+    board.record(
+      HealthJudge.row(for: tool, outcome: .exited(code: 0, output: output, errorTail: "")))
   }
   #expect(!board.needsAttention)
   let output = Sample.status("linernotes", exit: 1, summary: "3 failures to retry")
-  board.record(HealthJudge.row(for: .linernotes, outcome: .exited(code: 1, output: output)))
+  board.record(
+    HealthJudge.row(for: .linernotes, outcome: .exited(code: 1, output: output, errorTail: "")))
   #expect(board.needsAttention)
   #expect(board.rows.map(\.light) == [.good, .good, .good, .attention])
 }
@@ -148,7 +155,8 @@ import Testing
 @Test func eachSectionOfTheFullStatusCarriesItsAnswer() {
   var board = HealthBoard()
   let output = Sample.status("store", exit: 1, summary: "queue has 3 waiting")
-  board.record(HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output)))
+  board.record(
+    HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output, errorTail: "")))
   board.record(HealthJudge.row(for: .relay, outcome: .timedOut))
   let sections = board.sections
   #expect(sections.map(\.title) == ["Scrobbler", "Relay", "Store", "Linernotes"])
@@ -173,7 +181,8 @@ import Testing
   var board = HealthBoard()
   let reason = "see [the log](https://example.invalid/x) **now**"
   let output = Sample.status("store", exit: 1, summary: reason)
-  board.record(HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output)))
+  board.record(
+    HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output, errorTail: "")))
   #expect(board.sections[2].reasonLines == ["• " + reason])
   #expect(board.sections[1].reasonLines.isEmpty)
 }

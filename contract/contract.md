@@ -143,6 +143,33 @@ use, not at import, a malformed `defaults.json` fails only what needs the limit:
 checker exits `2` naming the file when a record holds a listen to measure, and the store
 and the relay, which build their body caps from it as their modules load, fail there.
 
+The same file holds `end_tolerance_seconds` (1.0), which is not a setting either. The relay
+calls a track ended once its live position comes within that many seconds of its known
+duration, and `load_end_tolerance()` reads it, refusing a missing, non-numeric, negative,
+or non-finite value.
+
+## The view the relay serves
+
+No schema file covers the view: it is the relay's own output, never a submission, so it is
+described here and in `relay/relay.md`, and `live/fixtures/views/*.json` holds one sample of
+each shown case, which the relay's suite proves are its real output. Every view carries
+a top-level boolean `ended`, the one end signal both views display and neither computes:
+
+| Holds when | `ended` |
+| --- | --- |
+| The track's duration is known and its live position is at least the duration minus `end_tolerance_seconds` | true |
+| Anything else: the duration unknown, a new track, an idle view | false |
+
+A stop serves the idle view, `{"state":"idle","ended":false}`: the relay drops a stopped
+track rather than showing it, so a served view is never `ended: true` because of a stop.
+
+Lyrics never take part. The rule is read literally, with no earlier view needed: a first
+record already within `end_tolerance_seconds` of its end starts as ended. A paused track
+at its end stays ended, and a scrub back before the end clears it. The relay pushes a
+fresh view at the moment `ended` turns true, not only on the next record. A client reads
+a missing `ended` (an older relay) as false, and never compares the position with the
+duration itself.
+
 ## The command name
 
 `DISPATCHER_COMMAND` is `python listensmith.py`, the command a reader types from the

@@ -107,9 +107,10 @@ test("the same step and state change no class on the root", () => {
     view: views["art-only"],
     positionSeconds: 0,
   });
+  // Within the same whole second, so the Cover's timer writes nothing either.
   draw(page.root, "art", "playing", {
     view: views["art-only"],
-    positionSeconds: 1,
+    positionSeconds: 0.5,
   });
   assert.deepEqual(page.changes.take(), []);
 });
@@ -187,6 +188,25 @@ test("the lyrics arriving leave the art image and the caption in place", () => {
   assert.ok(root.querySelector(".lyrics-timed"));
 });
 
+test("retimed lyrics for the same key redraw the pane at the position", () => {
+  const { root } = makeRoot();
+  const data = { view: TIMED, positionSeconds: 61.25, lyrics: timedLyrics() };
+  draw(root, "timed", "playing", data);
+  const pane = root.querySelector(".lyrics-pane");
+  assert.equal(root.querySelector(".is-current-word").textContent, "light");
+  // The relay now serves every stamp half a second sooner.
+  const retimed = timedLyrics();
+  for (const line of retimed.lines) {
+    line.ms -= 500;
+    for (const word of line.words ?? []) {
+      word.ms -= 500;
+    }
+  }
+  draw(root, "timed", "playing", { ...data, lyrics: retimed });
+  assert.notEqual(root.querySelector(".lyrics-pane"), pane);
+  assert.equal(root.querySelector(".is-current-word").textContent, "on");
+});
+
 test("a caption change rebuilds the caption alone", () => {
   const { root } = makeRoot();
   draw(root, "art", "playing", { view: TIMED, positionSeconds: 0 });
@@ -200,12 +220,17 @@ test("a caption change rebuilds the caption alone", () => {
   assert.equal(root.querySelector(".favorite"), null);
 });
 
-test("leaving a lyrics step for large art drops the right-hand pane", () => {
+test("leaving a lyrics step drops the pane; its cell keeps its note", () => {
   const { root } = makeRoot();
   draw(root, "timed", "playing", { view: TIMED, positionSeconds: 0 });
+  const tiles = [...root.children];
   draw(root, "art", "playing", { view: TIMED, positionSeconds: 0 });
   assert.equal(root.querySelector(".lyrics-pane"), null);
-  assert.equal(root.children.length, 1);
+  assert.deepEqual([...root.children], tiles);
+  assert.equal(
+    root.querySelector(".tile-lyrics > .cell-note").textContent,
+    "No lyrics for this track",
+  );
 });
 
 test("a late artist record leaves a lyrics pane in place", () => {
@@ -222,15 +247,23 @@ test("a late artist record leaves a lyrics pane in place", () => {
   }
 });
 
-test("the artist record arriving turns an artist step's large art to the panel", () => {
+test("the artist record arriving fills an Artist cell waiting for it", () => {
   const view = views["artist-panel"];
+  const cells = ["cover", "artist"];
   const { root } = makeRoot();
-  draw(root, "artist", "playing", { view, positionSeconds: 0 });
+  draw(root, "artist", "playing", { view, positionSeconds: 0, cells });
+  // Flagged and on its way: the cell is empty, with no note yet.
   assert.equal(root.querySelector(".artist-panel"), null);
+  assert.equal(root.querySelector(".cell-note"), null);
+  assert.equal(root.querySelector(".tile-artist").children.length, 0);
+  const art = root.querySelector("img.art");
   draw(root, "artist", "playing", {
     view,
     positionSeconds: 0,
     artist: artistInfo(),
+    cells,
   });
-  assert.ok(root.querySelector(".artist-panel"));
+  assert.ok(root.querySelector(".tile-artist > .artist-panel"));
+  assert.equal(root.querySelector(".cell-note"), null);
+  assert.equal(root.querySelector("img.art"), art);
 });

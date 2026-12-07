@@ -1,16 +1,11 @@
 """The Monitor's layout and settings: its names, its version, its paths, and settings.json.
 
 One JSON file, ``layout.json`` beside this module's folder, holds the names and the
-home-relative paths, and both halves read it: this module at runtime, and the Swift app
-through constants its `LayoutTests` holds equal to the file. Every other module reads a
-path only through `load_layout` and `Layout.paths`, so a name or a folder changes in one
-place.
-
-A layout file the loader cannot trust (unreadable, not a JSON object, a missing, unknown,
-empty, or non-string key, a path value that is not home-relative or holds a ".." part,
-or a name that is not one path part) is a `LayoutError` naming the problem, never a
-partial layout. Those last two refusals keep every derived path under the home a caller
-names.
+home-relative paths, and both halves read it: this module at runtime, through the kit's
+`mk_layout`, and the Swift app through constants its `LayoutTests` holds equal to the
+file. The kit refuses a file it cannot trust, as `mk_layout` says; the Monitor declares
+one key beyond the kit's base, `token_file`, checked as a home-relative path and read as
+`layout.extras["token_file"]`.
 
 `settings_document` is what `monitor install` writes to `settings.json`, the keys the
 app's `MonitorSettings` decodes: the interpreter, the dispatcher, the scrobbler when
@@ -21,30 +16,25 @@ answers, and until then turns that loopback address into the Mac's `.local` name
 `parse_settings` reads such a file back for `status`, with the app's own checks.
 
 Entry point assumptions: imported with this folder on ``sys.path`` (`mon_libs` arranges
-it); reads no environment and never touches the real home, which a caller passes to
-`Layout.paths`.
+it, the kit's `src/` included); reads no environment and never touches the real home,
+which a caller passes to `Layout.paths`.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import mk_layout
 
 #: The layout file, beside this module's ``src/`` folder.
 LAYOUT_FILE: Final = Path(__file__).resolve().parents[1] / "layout.json"
-#: The keys whose values are paths under the home a caller names.
-_PATH_KEYS: Final = frozenset(
-    {"data_dir", "settings_file", "signing_config", "launch_agents_dir"}
-)
-#: The keys whose values each name one file or folder inside a derived folder.
-_NAME_KEYS: Final = frozenset({"app_name", "launchd_label", "executable"})
-#: The path parts that would step out of, or stay at, the folder they are joined to.
-_DOT_PARTS: Final = frozenset({".", ".."})
+#: The Monitor's one layout key beyond the kit's base: the store's write token, which the
+#: app reads for a lyrics nudge, a path under the home a caller names.
+APP_PATH_KEYS: Final = frozenset({"token_file"})
 #: The one settings format the app reads. The optional `scrobbler` key needs no new
 #: format: a file holding it reads as before, and install writes the settings only once
 #: the new app is in place, so no app that requires the key ever reads a file without it.
@@ -59,60 +49,8 @@ SETTINGS_FILE_KEYS: Final = ("python", "listensmith", "scrobbler")
 _RELAY_SCHEMES: Final = frozenset({"http", "https"})
 
 
-class LayoutError(ValueError):
-    """The layout file cannot be read or does not hold exactly the expected keys."""
-
-
 class SettingsError(ValueError):
     """settings.json is not a settings file the app would read; the text says why."""
-
-
-@dataclass(frozen=True)
-class MonPaths:
-    """Every file and folder the Monitor's command line reads or writes, under one home."""
-
-    data_dir: Path
-    settings_file: Path
-    app_bundle: Path
-    logs_dir: Path
-    out_log: Path
-    err_log: Path
-    signing_config: Path
-    launch_agents_dir: Path
-    launch_agent_plist: Path
-
-
-@dataclass(frozen=True)
-class Layout:
-    """The layout file's values, one field per key, each spelled as its key."""
-
-    version: str
-    bundle_id: str
-    launchd_label: str
-    display_name: str
-    app_name: str
-    executable: str
-    data_dir: str
-    settings_file: str
-    signing_config: str
-    launch_agents_dir: str
-
-    def paths(self, home: Path) -> MonPaths:
-        """Every path the Monitor uses, derived under *home*."""
-        data = home / self.data_dir
-        logs = data / "logs"
-        agent_dir = home / self.launch_agents_dir
-        return MonPaths(
-            data_dir=data,
-            settings_file=home / self.settings_file,
-            app_bundle=data / self.app_name,
-            logs_dir=logs,
-            out_log=logs / "out.log",
-            err_log=logs / "err.log",
-            signing_config=home / self.signing_config,
-            launch_agents_dir=agent_dir,
-            launch_agent_plist=agent_dir / f"{self.launchd_label}.plist",
-        )
 
 
 @dataclass(frozen=True)
@@ -126,59 +64,13 @@ class Settings:
 
 
 def layout_keys() -> frozenset[str]:
-    """The keys a layout file must hold: `Layout`'s field names, exactly."""
-    return frozenset(field.name for field in dataclasses.fields(Layout))
+    """Every key the Monitor's layout file holds: the kit's base keys and its own."""
+    return mk_layout.BASE_KEYS | APP_PATH_KEYS
 
 
-def _read_object(path: Path) -> dict[str, object]:
-    """The JSON object in *path*, or a LayoutError saying why there is none."""
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError) as error:
-        raise LayoutError(f"cannot read the layout file: {error}") from error
-    except json.JSONDecodeError as error:
-        raise LayoutError(f"the layout file is not JSON: {error}") from error
-    if not isinstance(document, dict):
-        raise LayoutError("the layout file must hold one JSON object")
-    return document
-
-
-def _check_keys(document: dict[str, object]) -> None:
-    """Refuse a missing or an unknown key, naming every one."""
-    expected = layout_keys()
-    missing = sorted(expected - document.keys())
-    if missing:
-        raise LayoutError(f"the layout file is missing key(s): {', '.join(missing)}")
-    unknown = sorted(document.keys() - expected)
-    if unknown:
-        raise LayoutError(f"the layout file has unknown key(s): {', '.join(unknown)}")
-
-
-def _check_value(key: str, value: object) -> str:
-    """*value*, once it is a nonempty string that stays where it is joined.
-
-    A path key must be home-relative with no ".." part; a name key must be one path part.
-    """
-    if not isinstance(value, str):
-        raise LayoutError(f"layout key {key} must be a string")
-    if not value:
-        raise LayoutError(f"layout key {key} is empty")
-    # "~" would be expanded by nothing here and read as a folder literally named "~".
-    if key in _PATH_KEYS and (Path(value).is_absolute() or value.startswith("~")):
-        raise LayoutError(f"layout key {key} must be relative to the home folder")
-    if key in _PATH_KEYS and ".." in Path(value).parts:
-        raise LayoutError(f"layout key {key} must not hold a .. part")
-    if key in _NAME_KEYS and ("/" in value or value in _DOT_PARTS):
-        raise LayoutError(f"layout key {key} must be one path part, not . or ..")
-    return value
-
-
-def load_layout(path: Path = LAYOUT_FILE) -> Layout:
-    """Read and check the layout file at *path*; raise LayoutError when it is untrusted."""
-    document = _read_object(path)
-    _check_keys(document)
-    values = {key: _check_value(key, document[key]) for key in sorted(document)}
-    return Layout(**values)
+def load_layout(path: Path = LAYOUT_FILE) -> mk_layout.Layout:
+    """The Monitor's layout, read and checked by the kit; `token_file` is an extra."""
+    return mk_layout.load_layout(path, path_keys=APP_PATH_KEYS)
 
 
 def relay_url(port: int) -> str:

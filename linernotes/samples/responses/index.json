@@ -1,13 +1,26 @@
 {
   "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=1200&titles=File%3AGlass_Orchards_on_stage.jpg": "glass-orchards-credit.json",
+  "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=extracts%7Cpageimages%7Cinfo%7Cpageprops&exintro=1&explaintext=1&piprop=name&pilicense=any&inprop=url&ppprop=disambiguation&titles=Harbor+Lights+%28The+Glass+Orchards+album%29": "harbor-lights-page.json",
+  "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=extracts%7Cpageimages%7Cinfo%7Cpageprops&exintro=1&explaintext=1&piprop=name&pilicense=any&inprop=url&ppprop=disambiguation&titles=Lantern+Tide+%28song%29": "lantern-tide-page.json",
   "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=extracts%7Cpageimages%7Cinfo%7Cpageprops&exintro=1&explaintext=1&piprop=name&pilicense=any&inprop=url&ppprop=disambiguation&titles=The+Glass+Orchards": "glass-orchards-page.json",
   "https://musicbrainz.org/ws/2/artist/00000000-0000-4000-8000-000000000001?inc=url-rels&fmt=json": "glass-orchards-relations.json",
   "https://musicbrainz.org/ws/2/artist/00000000-0000-4000-8000-000000000002?inc=url-rels&fmt=json": "marigold-static-relations.json",
   "https://musicbrainz.org/ws/2/artist?query=artist%3A%22Marigold%20Static%22&fmt=json&limit=10": "marigold-static-search.json",
   "https://musicbrainz.org/ws/2/artist?query=artist%3A%22Velvet%20Orchard%22&fmt=json&limit=10": "velvet-orchard-search.json",
+  "https://musicbrainz.org/ws/2/recording/00000000-0000-4000-8000-000000000031?inc=artist-credits+artist-rels+work-rels+url-rels&fmt=json": "lantern-tide-recording.json",
+  "https://musicbrainz.org/ws/2/recording/00000000-0000-4000-8000-000000000032?inc=artist-credits+artist-rels+work-rels+url-rels&fmt=json": "copper-morning-recording.json",
+  "https://musicbrainz.org/ws/2/recording/00000000-0000-4000-8000-000000000033?inc=artist-credits+artist-rels+work-rels+url-rels&fmt=json": "quiet-engines-recording.json",
+  "https://musicbrainz.org/ws/2/release-group/00000000-0000-4000-8000-000000000011?inc=url-rels+releases&fmt=json": "harbor-lights-group.json",
+  "https://musicbrainz.org/ws/2/release-group/00000000-0000-4000-8000-000000000012?inc=url-rels+releases&fmt=json": "night-transit-group.json",
+  "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000001&fmt=json&limit=100&offset=0": "glass-orchards-groups.json",
   "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000002&fmt=json&limit=100&offset=0": "marigold-static-groups.json",
   "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000003&fmt=json&limit=100&offset=0": "velvet-orchard-groups-3.json",
   "https://musicbrainz.org/ws/2/release-group?artist=00000000-0000-4000-8000-000000000004&fmt=json&limit=100&offset=0": "velvet-orchard-groups-4.json",
+  "https://musicbrainz.org/ws/2/release/00000000-0000-4000-8000-000000000021?inc=recordings&fmt=json": "harbor-lights-release.json",
+  "https://musicbrainz.org/ws/2/release/00000000-0000-4000-8000-000000000022?inc=recordings&fmt=json": "night-transit-release.json",
+  "https://musicbrainz.org/ws/2/work/00000000-0000-4000-8000-000000000041?inc=artist-rels+url-rels&fmt=json": "lantern-tide-work.json",
   "https://upload.wikimedia.org/wikipedia/commons/thumb/0/00/Glass_Orchards_on_stage.jpg/1200px-Glass_Orchards_on_stage.jpg": "IMAGE",
-  "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q90000001&props=sitelinks&sitefilter=enwiki&format=json": "glass-orchards-wikidata.json"
+  "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q90000001&props=sitelinks&sitefilter=enwiki&format=json": "glass-orchards-wikidata.json",
+  "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q90000011&props=sitelinks&sitefilter=enwiki&format=json": "harbor-lights-wikidata.json",
+  "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q90000041&props=sitelinks&sitefilter=enwiki&format=json": "lantern-tide-wikidata.json"
 }

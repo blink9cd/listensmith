@@ -12,7 +12,7 @@ reads them all from this module.
 
 Entry point assumptions: imported only, by the suites in this folder; importing it puts
 the Monitor's modules and its shared libraries on `sys.path` through `monitor.py`, and
-signed_app's fixtures through the folder `mon_libs` finds signed_app in.
+signed_app's fixtures through the folder the kit found signed_app in.
 """
 
 from __future__ import annotations
@@ -23,22 +23,20 @@ import subprocess
 import sys
 import unittest
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _TOOL_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_TOOL_ROOT))
 
 import monitor  # noqa: E402, F401 - puts src/ and the shared libraries on sys.path
-import mon_libs  # noqa: E402 - on sys.path once monitor is imported
+import signed_app  # noqa: E402 - on sys.path once monitor is imported
 
-# signed_app's fixtures, in the tests/ folder of the signed_app mon_libs found.
-sys.path.insert(0, str(mon_libs.signed_app_folder(Path(mon_libs.__file__)) / "tests"))
+# signed_app's fixtures, in the tests/ folder beside the signed_app the kit found.
+sys.path.insert(0, str(Path(signed_app.__file__).resolve().parent / "tests"))
 
 from _app_fixtures import (  # noqa: E402 - import follows the sys.path bootstrap above
-    ABSENT_RC,
     BUILT_BYTES,
-    DEAD_PID,
     FAKE_IDENTITY,
     FAKE_NAME,
     FAKE_TEAM,
@@ -48,17 +46,16 @@ from _app_fixtures import (  # noqa: E402 - import follows the sys.path bootstra
     FakeLaunchd,
     FakeTools,
     HostKit,
+    IconTools,
     done,
     make_host_kit,
 )
-import mon_host  # noqa: E402 - on sys.path once monitor is imported
+import mk_layout  # noqa: E402 - on sys.path once monitor is imported
 import mon_layout  # noqa: E402 - on sys.path once monitor is imported
 import atomic_write  # noqa: E402 - on sys.path once monitor is imported
 
 __all__ = [
-    "ABSENT_RC",
     "BUILT_BYTES",
-    "DEAD_PID",
     "FAKE_IDENTITY",
     "FAKE_NAME",
     "FAKE_TEAM",
@@ -67,10 +64,10 @@ __all__ = [
     "FakeClock",
     "FakeLaunchd",
     "FakeTools",
+    "IconTools",
     "Kit",
     "done",
     "make_kit",
-    "mon_host",
 ]
 
 #: The entry script's place in the invented checkout, as it sits in this tree.
@@ -87,27 +84,33 @@ PRINT_RUNNING = (
     "gui/4242/local.listensmith.monitor = {\n\tstate = running\n\tpid = 4243\n"
     "\tlast exit code = (never exited)\n}\n"
 )
-#: The app quit from its menu: not running, last exit 0.
-PRINT_QUIT = "\tstate = not running\n\tlast exit code = 0\n"
 #: The app exited with a failure, waiting out launchd's throttle before a restart.
 PRINT_FAILED = "\tstate = not running\n\tlast exit code = 1\n"
-#: The app crashed: ended by a signal, which launchd reports in place of an exit code.
-PRINT_CRASHED = "\tstate = not running\n\tlast terminating signal = Trace/BPT trap: 5\n"
-#: Loaded, not yet started: no exit to report.
-PRINT_NOT_STARTED = "\tstate = not running\n\tlast exit code = (never exited)\n"
+#: The launchctl verbs the Monitor's double answers for the agent's switch.
+SWITCH_VERBS = ("print-disabled", "enable", "disable")
 
 
 @dataclass
 class Kit(HostKit):
     """A fake host and the fakes behind it, with the Monitor's layout and paths."""
 
-    layout: mon_layout.Layout
-    paths: mon_layout.MonPaths
+    layout: mk_layout.Layout
+    paths: mk_layout.Paths
     python: Path
     listensmith: Path
     scrobbler: Path
     #: What `launchctl print` writes for the agent while it is loaded.
     print_text: str = PRINT_RUNNING
+    #: The labels launchd's override record holds disabled.
+    disabled: set[str] = field(default_factory=set)
+    #: The switch verbs (`SWITCH_VERBS`) that fail when run.
+    failing: set[str] = field(default_factory=set)
+    #: Each switch call's argv, in order.
+    switch_calls: list[list[str]] = field(default_factory=list)
+    #: Each `launchctl kickstart` argv, in order.
+    kickstarts: list[list[str]] = field(default_factory=list)
+    #: The icon tools' fake, which sits in front of the kit's other tools.
+    icon_tools: IconTools = field(init=False)
 
     def write_identity(self, identity: str = FAKE_IDENTITY) -> None:
         """Write the signing setting under the fake home."""
@@ -180,20 +183,48 @@ def make_kit(test: unittest.TestCase) -> Kit:
         scrobbler=_touch(base.checkout / SCROBBLER),
     )
     _answer_print_with_text(kit)
+    # inkscape, sips and iconutil are answered here, so no test renders anything real.
+    kit.icon_tools = IconTools(kit.host.run)
+    kit.host = dataclasses.replace(kit.host, run=kit.icon_tools.run)
     return kit
 
 
+def _answer_switch(kit: Kit, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Answer one switch verb as launchd would, from and into `kit.disabled`."""
+    kit.switch_calls.append(args)
+    verb = args[1]
+    if verb in kit.failing:
+        return done(args, 1, err="invented failure\n")
+    if verb == "print-disabled":
+        lines = "".join(f'\t"{label}" => disabled\n' for label in sorted(kit.disabled))
+        return done(args, 0, out=f"disabled services = {{\n{lines}}}\n")
+    label = args[2].rsplit("/", 1)[1]
+    if verb == "disable":
+        kit.disabled.add(label)
+    else:
+        kit.disabled.discard(label)
+    return done(args, 0)
+
+
 def _answer_print_with_text(kit: Kit) -> None:
-    """Make the kit's launchctl print `kit.print_text` for a loaded agent.
+    """Make the kit's launchctl print `kit.print_text`, and answer the switch verbs.
 
     signed_app's fake launchd answers a loaded print with no text; the Monitor reads the
-    print's fields, so its kit puts the text it is set to in that answer.
+    print's fields, so its kit puts the text it is set to in that answer, and answers
+    `print-disabled`, `enable`, `disable`, and `kickstart` for the switch checks.
     """
     answer = kit.launchd.run
 
     def run(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        args = list(argv)
+        if args[1] in SWITCH_VERBS:
+            return _answer_switch(kit, args)
+        if args[1] == "kickstart":
+            kit.kickstarts.append(args)
+            kit.print_text = PRINT_RUNNING
+            return done(args, 0)
         done_ = answer(argv, timeout)
-        if list(argv)[1] == "print" and done_.returncode == 0:
+        if args[1] == "print" and done_.returncode == 0:
             return done(argv, 0, out=kit.print_text)
         return done_
 

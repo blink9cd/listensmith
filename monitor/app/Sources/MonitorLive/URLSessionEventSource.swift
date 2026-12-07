@@ -6,6 +6,8 @@
 import Foundation
 import MonitorCore
 
+import protocol MenubarKitCore.Cancellable
+
 /// `EventSource` over `URLSession.bytes`: each line of the body is handed on as it ends,
 /// and one past `SSEParser.maxLineBytes` is dropped (`SSELineBuffer`).
 @MainActor

@@ -1,0 +1,32 @@
+import Carbon.HIToolbox
+import MonitorCore
+import Testing
+
+@testable import MonitorLive
+
+// Smoke tests for the Carbon global hotkey key-code and modifier mapping.
+
+@MainActor
+@Test func everyGlobalHotkeyActionMapsToItsCarbonKeyCodeAndModifiers() {
+  let expectedModifiers = UInt32(controlKey | optionKey | cmdKey)
+  #expect(
+    CarbonHotkeyRegistrar.keySpec(for: .lyricsEarlier)
+      == CarbonHotkeyRegistrar.KeySpec(
+        keyCode: UInt32(kVK_ANSI_LeftBracket), modifiers: expectedModifiers))
+  #expect(
+    CarbonHotkeyRegistrar.keySpec(for: .lyricsLater)
+      == CarbonHotkeyRegistrar.KeySpec(
+        keyCode: UInt32(kVK_ANSI_RightBracket), modifiers: expectedModifiers))
+  #expect(
+    CarbonHotkeyRegistrar.keySpec(for: .lyricsReset)
+      == CarbonHotkeyRegistrar.KeySpec(
+        keyCode: UInt32(kVK_ANSI_Backslash), modifiers: expectedModifiers))
+  #expect(
+    CarbonHotkeyRegistrar.keySpec(for: .toggleBarLine)
+      == CarbonHotkeyRegistrar.KeySpec(
+        keyCode: UInt32(kVK_ANSI_L), modifiers: expectedModifiers))
+  #expect(
+    CarbonHotkeyRegistrar.keySpec(for: .openLivePage)
+      == CarbonHotkeyRegistrar.KeySpec(
+        keyCode: UInt32(kVK_ANSI_O), modifiers: expectedModifiers))
+}

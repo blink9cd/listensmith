@@ -105,6 +105,7 @@ class ServerCase(unittest.TestCase):
             hub=self.hub,
             worker=None,
             clock=self.clock,
+            end_tolerance_s=1.0,
             recent=self.recent,
         )
         self.token = secrets.token_hex(16)

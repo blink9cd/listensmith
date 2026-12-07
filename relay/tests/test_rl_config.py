@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import stat
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +14,7 @@ import _rl_host_fixtures
 import atomic_write
 import contract
 import rl_config
+import rl_credits
 import store_config
 
 
@@ -77,8 +80,9 @@ class RoundTripTest(ConfigTestCase):
     def test_written_owner_only_in_an_owner_only_folder(self) -> None:
         rl_config.write_config(self.home, config_of(self.home), self.git_run)
         path = rl_config.config_path(self.home)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
     def test_the_defaults_fill_what_is_unset(self) -> None:
         self.write_config_text(
@@ -337,6 +341,38 @@ class BindTest(ConfigTestCase):
             )
 
 
+class RetiredLayoutsTest(ConfigTestCase):
+    """The retired `layouts` key: refused by its own message, not as an unknown key."""
+
+    RETIRED = (
+        "relay.toml: layouts: retired; set the live page up on each device "
+        "(open it, tap, Layout)"
+    )
+
+    def base_text(self) -> str:
+        return self.roots_line() + 'local_name = "invented-mac.local"\n'
+
+    def test_a_layouts_table_is_refused_as_retired(self) -> None:
+        self.write_config_text(
+            self.base_text() + '[layouts.Porch]\nshape = "one"\ntiles = ["artist"]\n'
+        )
+        with self.assertRaises(rl_config.RelayConfigError) as caught:
+            rl_config.load_config(self.home, self.git_run)
+        self.assertEqual(str(caught.exception), self.RETIRED)
+
+    def test_any_layouts_value_is_refused_as_retired(self) -> None:
+        for value in ('layouts = ["Kitchen"]\n', "layouts = {}\n"):
+            with self.subTest(value=value):
+                with self.assertRaises(rl_config.RelayConfigError) as caught:
+                    rl_config.parse_document(tomllib.loads(self.base_text() + value))
+                self.assertEqual(str(caught.exception), self.RETIRED)
+
+    def test_the_retired_key_is_not_a_key_the_writer_emits(self) -> None:
+        self.assertNotIn("layouts", rl_config.CONFIG_KEYS)
+        text = rl_config.config_text(config_of(self.home))
+        self.assertNotIn("layouts", text)
+
+
 class StoreSharedNamesTest(ConfigTestCase):
     """The config folder, the store's reader and the file mode are the store's one copy."""
 
@@ -354,7 +390,109 @@ class StoreSharedNamesTest(ConfigTestCase):
         with mock.patch.object(store_config, "FILE_MODE", 0o640):
             rl_config.write_config(self.home, config_of(self.home), self.git_run)
         path = rl_config.config_path(self.home)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+
+
+class HideLyricLinesTest(ConfigTestCase):
+    """`hide_lyric_lines`: the credit-line patterns, the defaults when unset (item 48)."""
+
+    def load_with(self, line: str) -> rl_config.RelayConfig:
+        self.write_config_text(self.roots_line() + 'local_name = "a.local"\n' + line)
+        config = rl_config.load_config(self.home, self.git_run)
+        assert config is not None
+        return config
+
+    def test_unset_is_the_defaults_and_writes_no_line(self) -> None:
+        self.assertEqual(
+            self.load_with("").hide_lyric_lines, rl_credits.DEFAULT_PATTERNS
+        )
+        self.assertNotIn(
+            "hide_lyric_lines", rl_config.config_text(config_of(self.home))
+        )
+
+    def test_a_list_replaces_the_defaults_and_an_empty_one_hides_nothing(self) -> None:
+        own = self.load_with("hide_lyric_lines = ['^Chorus:']\n")
+        self.assertEqual(own.hide_lyric_lines, ("^Chorus:",))
+        self.assertEqual(self.load_with("hide_lyric_lines = []\n").hide_lyric_lines, ())
+
+    def test_own_patterns_read_back_after_a_write(self) -> None:
+        for patterns in ((), ("^Chorus:", '"quoted" \\d+')):
+            with self.subTest(patterns=patterns):
+                config = config_of(self.home, hide_lyric_lines=patterns)
+                rl_config.write_config(self.home, config, self.git_run)
+                self.assertEqual(rl_config.load_config(self.home, self.git_run), config)
+
+    def test_not_a_list_of_strings_is_refused(self) -> None:
+        line = 'local_name = "a.local"\n'
+        for value in ('"^x"', "[1]", "['^x', 2]"):
+            with self.subTest(value=value):
+                self.assert_refused(
+                    self.roots_line() + line + f"hide_lyric_lines = {value}\n",
+                    "hide_lyric_lines",
+                )
+
+    def test_a_pattern_that_will_not_compile_is_refused_by_its_place(self) -> None:
+        line = 'local_name = "a.local"\nhide_lyric_lines = ["^ok", "(x"]\n'
+        self.assert_refused(self.roots_line() + line, "hide_lyric_lines: pattern 2")
+        with self.assertRaises(rl_config.RelayConfigError):
+            rl_config.write_config(
+                self.home, config_of(self.home, hide_lyric_lines=("(x",)), self.git_run
+            )
+
+
+class ScrobblerTest(ConfigTestCase):
+    """`scrobbler`: the scrobbler's entry script for `/status`, None when unset."""
+
+    def load_with(self, line: str) -> rl_config.RelayConfig:
+        self.write_config_text(self.roots_line() + 'local_name = "a.local"\n' + line)
+        config = rl_config.load_config(self.home, self.git_run)
+        assert config is not None
+        return config
+
+    def test_unset_is_none_and_writes_no_line(self) -> None:
+        self.assertIsNone(self.load_with("").scrobbler)
+        self.assertNotIn("scrobbler", rl_config.config_text(config_of(self.home)))
+
+    def test_an_absolute_path_reads_back_after_a_write(self) -> None:
+        script = self.home / "toolbox" / "scrobbler.py"
+        config = config_of(self.home, scrobbler=script)
+        rl_config.write_config(self.home, config, self.git_run)
+        self.assertEqual(rl_config.load_config(self.home, self.git_run), config)
+        self.assertIn(
+            f"scrobbler = {store_config.toml_string(str(script))}\n",
+            rl_config.config_text(config),
+        )
+
+    def test_not_a_string_is_refused(self) -> None:
+        line = 'local_name = "a.local"\n'
+        for value in ("1", "true", '["/x"]'):
+            with self.subTest(value=value):
+                self.assert_refused(
+                    self.roots_line() + line + f"scrobbler = {value}\n", "scrobbler"
+                )
+
+    def test_a_relative_or_empty_path_is_refused(self) -> None:
+        line = 'local_name = "a.local"\n'
+        for value in ('"scrobbler.py"', '""'):
+            with self.subTest(value=value):
+                self.assert_refused(
+                    self.roots_line() + line + f"scrobbler = {value}\n", "absolute"
+                )
+
+    def test_bad_scrobbler_paths_are_refused_on_write(self) -> None:
+        for bad, fragment in (
+            (Path("relative/scrobbler.py"), "absolute"),
+            (Path("/invented/\udcff"), "UTF-8"),
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(rl_config.RelayConfigError, fragment),
+            ):
+                rl_config.write_config(
+                    self.home, config_of(self.home, scrobbler=bad), self.git_run
+                )
+            self.assertFalse(rl_config.config_path(self.home).exists())
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

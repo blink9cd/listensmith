@@ -18,6 +18,7 @@ and a refusal's text names a file or a step, never a listen's values.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
@@ -67,6 +68,8 @@ def read_regular(path: Path, *, follow: bool = True) -> bytes:
     which closes the window between a caller's `lstat` and this open, where a file could
     be swapped for a link. A platform without `O_NOFOLLOW` leaves the flag out.
     """
+    if not follow and path.is_symlink():
+        raise OSError(errno.ELOOP, "symbolic link not followed", str(path))
     flags = _OPEN_FLAGS if follow else _OPEN_FLAGS | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(path, flags)
     with os.fdopen(descriptor, "rb") as stream:

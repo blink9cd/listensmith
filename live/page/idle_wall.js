@@ -8,10 +8,15 @@
 // new answer brings keys it serves.
 // The browser's fetch, clock, timers, and screen size are passed in, so the
 // suite drives it with fakes; main.js hands it the real ones.
+//
+// "Idle" here means the answer is wanted: main.js syncs it true while idle
+// and while a Recent wall tile is shown (answer_keepers.js `wantedAnswers`),
+// so a wall tile keeps the answer, its swap clock, and its refetches too.
 import { WALL_DRIFT_PX, gridFor, recentKeys, wallTickMs } from "./wall.js";
 
 /** @typedef {import("./wall.js").RecentAnswer} RecentAnswer */
 /** @typedef {import("./render.js").WallData} WallData */
+/** @typedef {import("./render.js").RecentHeld} RecentHeld */
 
 /**
  * The least time between two fetches a lost cover may ask for, so a cover
@@ -43,6 +48,8 @@ function noTimer() {}
  * @returns {{
  *   sync: (nowIdle: boolean) => void,
  *   reconnected: () => void,
+ *   refresh: () => void,
+ *   answer: (nowMs: number) => RecentHeld,
  *   data: (nowMs: number) => WallData,
  * }}
  */
@@ -117,6 +124,19 @@ export function idleWall(redraw, seams) {
     }
   };
 
+  /**
+   * The answer held and its age, without the grid: what a Recent wall tile
+   * reads every frame, so it never measures the screen.
+   * @param {number} nowMs
+   * @returns {RecentHeld}
+   */
+  const answer = (nowMs) => ({
+    recent,
+    nowMs,
+    sinceMs: nowMs - arrivedMs,
+    lost: coverLost,
+  });
+
   return {
     sync(nowIdle) {
       if (nowIdle === idle) {
@@ -138,6 +158,14 @@ export function idleWall(redraw, seams) {
         fetchAnswer();
       }
     },
+    // A new track while a Recent wall tile is shown: the last one may now
+    // be among the recent albums.
+    refresh() {
+      if (idle) {
+        fetchAnswer();
+      }
+    },
+    answer,
     data(nowMs) {
       const { width, height } = seams.screen();
       // The tiles keep the drift's reach from each edge, so the drift never
@@ -145,13 +173,7 @@ export function idleWall(redraw, seams) {
       const room = 2 * WALL_DRIFT_PX;
       const albums = recent ? recentKeys(recent).length : 0;
       const grid = gridFor(albums, width - room, height - room);
-      return {
-        recent,
-        grid,
-        nowMs,
-        sinceMs: nowMs - arrivedMs,
-        lost: coverLost,
-      };
+      return { ...answer(nowMs), grid };
     },
   };
 }

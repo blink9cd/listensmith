@@ -40,7 +40,7 @@ _MIN_TESTS_BY_FILE: dict[str, int] = {
     "test_bounds.py": 15,
     "test_cli.py": 14,
     "test_contract_files.py": 2,
-    "test_defaults.py": 11,
+    "test_defaults.py": 16,
     "test_findings.py": 10,
     "test_fuzz.py": 2,
     "test_listens.py": 10,

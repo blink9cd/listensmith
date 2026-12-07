@@ -11,6 +11,7 @@ from email.message import Message
 from unittest import mock
 
 import _ln_fixtures
+import ln_album_cache
 import ln_cache
 import ln_musicbrainz
 import ln_names
@@ -360,6 +361,57 @@ class OneOpenerTest(ReadCase):
             ln_read.cover_for(self.paths, catalog_id=CATALOG_ID)
         call = mock.call(self.paths.cache_db, timeout=ln_read.READ_TIMEOUT_S)
         self.assertEqual(one.call_args_list, [call, call])
+
+
+class AlbumInfoContractCase(ReadCase):
+    def test_album_info_answers_none_when_no_album_notes_are_held(self) -> None:
+        self.assertIsNone(ln_read.album_info(self.paths, ARTIST, "An Invented Album"))
+
+
+class AlbumInfoTest(ReadCase):
+    """`album_info` reads the albums table read-only; only a sure row carries facts."""
+
+    ALBUM = "Harbor Lights"
+
+    def put_album(self, state: str, **fields: object) -> None:
+        key = ln_names.album_cover_key(ARTIST, self.ALBUM)
+        ln_album_cache.put_album(
+            self.cache(), key=key, artist=ARTIST, album=self.ALBUM, state=state,
+            now=NOW, **fields,
+        )  # fmt: skip
+
+    def test_a_sure_album_carries_its_facts(self) -> None:
+        self.put_album(
+            "sure", mbid=MBID_2, year=2018, summary="An invented album.",
+            page_url="https://en.wikipedia.org/wiki/Invented",
+            tracks=ln_album_cache.tracks_text(("Low Water", "Lamplight")),
+        )  # fmt: skip
+        info = ln_read.album_info(self.paths, ARTIST.upper(), self.ALBUM)
+        self.assertEqual(
+            info,
+            ln_read.AlbumInfo(
+                artist=ARTIST, album=self.ALBUM, state="sure", mbid=MBID_2, year=2018,
+                summary="An invented album.",
+                page_url="https://en.wikipedia.org/wiki/Invented",
+                tracks=("Low Water", "Lamplight"),
+            ),
+        )  # fmt: skip
+
+    def test_an_unsure_album_carries_its_state_alone(self) -> None:
+        self.put_album("review", reason="2 release groups match", year=2018)
+        info = ln_read.album_info(self.paths, ARTIST, self.ALBUM)
+        self.assertEqual(
+            info,
+            ln_read.AlbumInfo(ARTIST, self.ALBUM, "review", None, None, None, None, ()),
+        )
+
+    def test_a_cache_from_before_album_notes_answers_none(self) -> None:
+        self.cache().execute("DROP TABLE albums")
+        self.assertIsNone(ln_read.album_info(self.paths, ARTIST, self.ALBUM))
+
+    def test_it_never_creates_the_cache(self) -> None:
+        self.assertIsNone(ln_read.album_info(self.paths, ARTIST, self.ALBUM))
+        self.assertFalse(self.paths.cache_db.exists())
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

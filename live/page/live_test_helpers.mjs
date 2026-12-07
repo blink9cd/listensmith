@@ -2,8 +2,11 @@
 //
 // The `now` views come from the fixtures under fixtures/views/, which the
 // relay's suites read too, so both sides test the one shape; the `/recent`
-// answers come from fixtures/recent/, invented to the relay's `/recent` shape. The lyrics and
-// the artist record below are invented, reusing the contract samples' names.
+// answers come from fixtures/recent/, invented to the relay's `/recent` shape.
+// The album and song notes, track facts, and status answers
+// come from fixtures/album/, fixtures/song/, fixtures/track-facts/, and fixtures/status/,
+// invented to round two's contract. The lyrics and the artist record below are
+// invented, reusing the contract samples' names.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +38,49 @@ export function loadViews() {
 /** Every fixture `/recent` answer, by its file stem (`many`, `few`, ...). */
 export function loadRecent() {
   return loadFixtures("recent");
+}
+
+/** A storage seam over a plain map, as localStorage behaves. */
+export function memoryStorage(initial = {}) {
+  const items = new Map(Object.entries(initial));
+  return {
+    items,
+    getItem: (key) => (items.has(key) ? items.get(key) : null),
+    setItem: (key, value) => {
+      items.set(key, String(value));
+    },
+    removeItem: (key) => {
+      items.delete(key);
+    },
+  };
+}
+
+/** A storage that refuses every call, as a locked-down browser does. */
+export function refusingStorage() {
+  const refuse = () => {
+    throw new Error("storage refused");
+  };
+  return { getItem: refuse, setItem: refuse, removeItem: refuse };
+}
+
+/** Every fixture `/album/<key>` answer, by its file stem (`full`, `bare`). */
+export function loadAlbums() {
+  return loadFixtures("album");
+}
+
+/** Every fixture `/song/<key>` answer, by its file stem (`full`, `bare`). */
+export function loadSongs() {
+  return loadFixtures("song");
+}
+
+/** Every fixture `/track-facts/<key>` answer, by its file stem. */
+export function loadFacts() {
+  return loadFixtures("track-facts");
+}
+
+/** Every fixture `/status` answer, by its file stem (`four`, `empty`). */
+export function loadStatus() {
+  return loadFixtures("status");
 }
 
 /** A fresh jsdom document holding an empty `<main>`, as index.html does. */
@@ -105,10 +151,25 @@ export function artistInfo(overrides) {
 export const PANE_PX = 600;
 export const LINE_PX = 40;
 export const BLOCK_PX = 900;
+/** How much taller untimed text is with the end mark in its mark row. */
+export const END_ROW_GROWTH_PX = 100;
+
+/**
+ * The fake height of untimed text `body`: BLOCK_PX, and END_ROW_GROWTH_PX
+ * more while its mark row is the end mark, so a climb measured before
+ * `ended` flipped reads differently from one measured after.
+ * @param {Element} body
+ * @returns {number}
+ */
+function untimedHeight(body) {
+  const ended = body.querySelector(".untimed-mark.end-mark") !== null;
+  return ended ? BLOCK_PX + END_ROW_GROWTH_PX : BLOCK_PX;
+}
 
 /**
  * Give `dom` a layout, since jsdom has none: the lyrics pane PANE_PX tall,
- * each timed line LINE_PX tall at its index, untimed text BLOCK_PX tall.
+ * each timed line LINE_PX tall at its index, untimed text BLOCK_PX tall
+ * (END_ROW_GROWTH_PX more once its mark row is the end mark).
  * Every read is counted, so a suite can prove a frame read nothing.
  * @returns {{count: number}}
  */
@@ -131,7 +192,7 @@ export function fakeLayout(dom) {
       if (has(node, "lyrics-timed")) {
         return node.children.length * LINE_PX;
       }
-      return has(node, "lyrics-untimed") ? BLOCK_PX : 0;
+      return has(node, "lyrics-untimed") ? untimedHeight(node) : 0;
     },
   };
   for (const [name, size] of Object.entries(sizes)) {

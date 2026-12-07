@@ -13,9 +13,9 @@ contract and the live page are the pieces the roles share and serve:
 | `contract` | `contract/` | The schemas, the shared defaults, and a checker for one record file | [contract/contract.md](contract/contract.md) |
 | `store` | `store/` | The listen log: a SQLite store with a ListenBrainz-style endpoint on `127.0.0.1`, imports, corrections, and a daily export | [store/store.md](store/store.md) |
 | `relay` | `relay/` | Takes now-playing records, reads the playing file's lyrics and art, and pushes what to show to every live page over server-sent events | [relay/relay.md](relay/relay.md) |
-| `live` | `live/` | The page the relay serves to a tablet or a browser: the album art beside the lyrics, the current line lit | [live/live.md](live/live.md) |
-| `linernotes` | `linernotes/` | Finds and keeps an artist's summary and photo, and a streamed song's cover, from open sources | [linernotes/linernotes.md](linernotes/linernotes.md) |
-| `monitor` | `monitor/` | A menu-bar app, Listensmith Monitor: what is playing and its lyrics, each role's health, and the live page's address for a tablet | [monitor/monitor.md](monitor/monitor.md) |
+| `live` | `live/` | The page the relay serves to a tablet or a browser: 1 to 4 tiles choosing from Cover, Lyrics, Artist, Album, Song, Track facts, Lyrics over cover, Recent wall, and Status | [live/live.md](live/live.md) |
+| `linernotes` | `linernotes/` | Finds and keeps artist summaries and photos, album and song notes, and covers for streamed songs, from open sources | [linernotes/linernotes.md](linernotes/linernotes.md) |
+| `monitor` | `monitor/` | A menu-bar app, Listensmith Monitor: what is playing and its lyrics (with timing nudge and global hotkeys), each role's health, and the live page's address for a tablet | [monitor/monitor.md](monitor/monitor.md) |
 
 The store keeps two sibling pages for its deeper sections:
 [store/store-data.md](store/store-data.md) (the data model, corrections, and counting) and
@@ -57,6 +57,11 @@ second account*).
   Line Tools, which builds the app and runs its Swift tests. Its `install`, and
   `build --sign`, also need `codesign` and the same codesign identity as the relay's
   `install`.
+- Inkscape (`brew install --cask inkscape`), for rendering the `.icns` app icons during
+  `relay install`, `monitor build`, and `monitor install` (together with macOS's `sips`
+  and `iconutil`), and for regenerating the live page's PNG touch icon with
+  `icons/icons.py --mode write`. Not needed for the samples, tests, or `store` and
+  `linernotes` commands.
 - git. The store refuses a data folder or an export destination, and the relay its config
   file, unless git says the folder is outside every git work tree, and each role's
   `install` asks git whether its own folder is a linked git worktree. A copy that is not a
@@ -156,10 +161,16 @@ for `bounded_run`'s tests and samples.
 
 Two apps are built with `signed_app`: the relay's `install` builds Listensmith Relay.app,
 and the Monitor's `install` builds Listensmith Monitor.app. `signed_app` holds the steps
-both share, to bundle, sign, and install an app. It imports the signing-setting reader and
+both share, to bundle, sign, and install an app, and uses `inkscape_locate` to find
+Inkscape when rendering each app's `.icns` icon from the drawings under `icons/`. It
+imports the signing-setting reader and
 redaction from `swift_gate`. `swift_gate` ships whole, with the libraries its modules
 import (`pyproject_config`, `venv_prune`, `nested_checkout`) and `tool_subdirs`, which
-`pyproject_config`'s test aggregator imports. Each library has its reference beside it, for example
+`pyproject_config`'s test aggregator imports. The Monitor reaches `signed_app` through
+`menubar_kit`, the menu-bar kit: its Python half holds the Monitor's build, install, and
+status steps over `signed_app`, and its Swift package, `menubar_kit/swift/`, the seams,
+process runner, clock, and menu window the Monitor's app is written against. Each
+library has its reference beside it, for example
 [bounded_run/bounded_run.md](bounded_run/bounded_run.md) and
 [launchd_agent/launchd_agent.md](launchd_agent/launchd_agent.md).
 
@@ -217,7 +228,9 @@ whether "Listensmith Relay" may accept incoming connections; the tablet reaches 
 only if you allow it. The port is 47832 by default, the contract's `relay_port` in
 `contract/defaults.json`. `install` writes it as `port` in
 `~/.config/listensmith/relay.toml` and keeps a port already there on a reinstall, so to
-change it, edit that line and run `install` again with the same options.
+change it, edit that line and run `install` again with the same options. If you run the
+scrobbler, pass `install --scrobbler "<path to scrobbler.py>"` so the `/status` endpoint
+includes its row; without it, `/status` omits the Scrobbler row.
 [relay/relay.md](relay/relay.md) covers the config, every endpoint, and the known limits.
 
 ### live
@@ -265,7 +278,8 @@ signs it with the identity above, puts it in
 loads a login agent that starts it at once and at every login. Run it from a clone you
 keep, with the venv active: the app runs every role's `status --json` under the
 interpreter `install` ran under. It refuses a linked git worktree. The app's menu shows
-what the relay says is playing, with its lyrics, a health row for the relay, the store,
+what the relay says is playing, with its lyrics (including optional timing-nudge buttons
+and global hotkeys), a health row for the relay, the store,
 and linernotes, and actions to open the live page or copy its address for a tablet. No
 scrobbler ships here, and `install` never searches for one, so if you run the
 scrobbler, pass it as `install --scrobbler "<path to scrobbler.py>"` to get its
@@ -293,7 +307,7 @@ hypothesis for the property tests and mypy for the type check:
 pip install '.[test]'
 ```
 
-Each folder has one test file at its top that runs its whole suite, and two sample folders
+Each folder has one test file at its top that runs its whole suite, and three sample folders
 carry their own. Where a folder keeps its suites in a `tests/` folder, its
 `test_<folder>.py` runs them, and every one of those but `cover_art`'s also holds a
 per-file floor of tests, so a suite that stops being found fails the run. This loop runs
@@ -312,7 +326,7 @@ echo "failed:${failed:- none}"
 
 The roles' suites run against fakes and temporary folders, and never touch your real home
 folder, launchd, or a host beyond loopback. Three switches govern the tests that do reach
-something real:
+something real, and a fourth the tests that run for minutes:
 
 - `cover_art`'s live class asks Apple's real lookup. Set `COVER_ART_OFFLINE=1` to skip it
   on a host with no network.
@@ -323,19 +337,27 @@ something real:
   more.
 - `launchd_agent`'s live test installs a throwaway agent in the real launchd, reads it
   back, and removes it. It runs only with `LAUNCHD_AGENT_LIVE=1`, on macOS.
+- The store's and the relay's soaks each hold their server at its connection cap for
+  minutes, then check that its threads, descriptors, and memory stay bounded. They run only
+  with `LISTENSMITH_SOAK=1`, for `LISTENSMITH_SOAK_SECONDS` seconds each when it is set.
+  [store/store.md](store/store.md), *The soak*, says more.
 
-The Monitor's app has its own tests, in Swift, run from its package on macOS:
+The Monitor's app and the menu-bar kit it is built on have their own tests, in Swift,
+each run from its package on macOS:
 
 ```bash
+(cd menubar_kit/swift && swift test)
 (cd monitor/app && swift test)
 ```
 
-`swift_gate` runs them with the bar the repository holds them to, 100% region coverage of
-the app's tested core, apart from its live layer and executable, which
-`MonitorLiveTests` smoke-tests against throwaway scripts and a stub server on
-`127.0.0.1`:
+`swift_gate` runs them with the bar the repository holds them to, 100% region coverage
+of each package's tested core, apart from the Monitor's live layer and executable and
+the kit's views. Those are smoke-tested instead: `MonitorLiveTests` against a stub
+server on `127.0.0.1`, and the kit's `MenubarKitViewsSmokeTests` against throwaway
+scripts and folders of its own:
 
 ```bash
+python swift_gate/swift_gate.py --path menubar_kit/swift
 python swift_gate/swift_gate.py --path monitor/app
 ```
 
@@ -344,13 +366,6 @@ The live page's tests run under Node.js, from its own folder:
 ```bash
 (cd live && npm ci --ignore-scripts && npm test)
 ```
-
-`npm ci` reports high-severity vulnerabilities in the locked packages. They are one
-advisory, GHSA-fc5q-39xc-vjpf, a slowdown in `picomatch` when it is handed a crafted
-glob pattern, reached through stylelint's file search. Every `picomatch` release is
-affected, so no newer pin removes it. It does not reach you: the packages are the page's
-linters and test tools, which run only on your own machine on the patterns in
-`package.json`, and the page loads none of them.
 
 `npm test` runs every `live/page/test_*.mjs` under `node --test`, in jsdom, with 100%
 branch, line, and function coverage over the page's modules, apart from the two that only
@@ -396,14 +411,15 @@ python -m ruff check .
 python -m ruff format --check .
 ```
 
-The Monitor's Swift sources are linted by swift-format, which comes with Xcode, and
-SwiftLint, a separate install (`brew install swiftlint`). SwiftLint reads its rules
-from `.swiftlint.yml` at the repository root, which turns off or adjusts only the
-default rules that would reject swift-format's layout:
+The Swift sources, the Monitor's and the kit's, are linted by swift-format, which comes
+with Xcode, and SwiftLint, a separate install (`brew install swiftlint`). SwiftLint
+reads its rules from `.swiftlint.yml` at the repository root, which turns off or adjusts
+only the default rules that would reject swift-format's layout:
 
 ```bash
-xcrun swift-format lint --strict --recursive monitor/app
-swiftlint lint --strict monitor/app
+xcrun swift-format lint --strict --recursive monitor/app menubar_kit/swift
+swiftlint lint --strict monitor/app/Sources monitor/app/Tests monitor/app/Package.swift \
+  menubar_kit/swift/Sources menubar_kit/swift/Tests menubar_kit/swift/Package.swift
 ```
 
 ## Personal data

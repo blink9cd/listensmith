@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import socket
 import tempfile
 import tomllib
@@ -55,6 +56,7 @@ class TripwireTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 sock.connect(("127.0.0.1", 1))
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "AF_UNIX is absent on Windows")
     def test_a_unix_socket_is_not_checked(self) -> None:
         home = _ln_fixtures.temp_home(self)
         family = getattr(
@@ -112,17 +114,139 @@ class PacedTest(unittest.TestCase):
         self.assertEqual(slept, [])
 
 
-class RefusalTest(unittest.TestCase):
-    def test_musicbrainz_503_is_a_refusal_naming_l4(self) -> None:
-        def fetch(url: str, timeout: float) -> bytes:
-            raise urllib.error.HTTPError(url, 503, "busy", Message(), None)
+def busy(status: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+    """An HTTP error as MusicBrainz sends when it is busy, with its Retry-After if any.
 
+    It carries an empty body, as a real answer does, so closing it is meaningful.
+    """
+    headers = Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("u", status, "busy", headers, io.BytesIO())
+
+
+def closed(answer: urllib.error.HTTPError) -> bool:
+    """Whether the body `busy` gave `answer` has been closed."""
+    body = answer.fp
+    assert isinstance(body, io.BytesIO)
+    return body.closed
+
+
+class BusyRetryCase(unittest.TestCase):
+    """`paced` over a fetch that answers each queued error in turn, then a body."""
+
+    def setUp(self) -> None:
+        self.clock = [1000.0]
+        self.slept: list[float] = []
+        self.answers: list[BaseException] = []
+        self.calls: list[str] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.clock[0] += seconds
+
+    def fetch(self, url: str, timeout: float) -> bytes:
+        self.calls.append(url)
+        if self.answers:
+            raise self.answers.pop(0)
+        return b"{}"
+
+    def paced(self) -> ln_http.Fetcher:
+        return ln_http.paced(
+            self.fetch,
+            clock=lambda: self.clock[0],
+            sleep=self.sleep,
+            last_sent=_ln_fixtures.MemoryRecord(),
+        )
+
+
+class BusyRetryTest(BusyRetryCase):
+    def test_a_musicbrainz_503_is_tried_again_after_a_wait(self) -> None:
+        answer = busy(503)
+        self.answers = [answer]
+        self.assertEqual(self.paced()("https://musicbrainz.org/ws/2/a", 1.0), b"{}")
+        self.assertTrue(closed(answer))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.slept, [ln_http.BUSY_RETRY_WAITS_S[0]])
+
+    def test_a_429_is_tried_again_too(self) -> None:
+        self.answers = [busy(429)]
+        self.assertEqual(self.paced()("https://musicbrainz.org/ws/2/a", 1.0), b"{}")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_the_waits_grow_and_the_last_busy_answer_is_raised(self) -> None:
+        self.answers = [busy(503) for _ in range(len(ln_http.BUSY_RETRY_WAITS_S) + 1)]
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.paced()("https://musicbrainz.org/ws/2/a", 1.0)
+        caught.exception.close()
+        self.assertEqual(caught.exception.code, 503)
+        self.assertEqual(self.slept, list(ln_http.BUSY_RETRY_WAITS_S))
+        self.assertEqual(len(self.calls), len(ln_http.BUSY_RETRY_WAITS_S) + 1)
+
+    def test_retry_after_in_seconds_sets_the_wait(self) -> None:
+        self.answers = [busy(503, "5")]
+        self.paced()("https://musicbrainz.org/ws/2/a", 1.0)
+        self.assertEqual(self.slept, [5.0])
+
+    def test_a_long_retry_after_is_capped(self) -> None:
+        self.answers = [busy(503, "86400")]
+        self.paced()("https://musicbrainz.org/ws/2/a", 1.0)
+        self.assertEqual(self.slept, [ln_http.RETRY_AFTER_MAX_S])
+
+    def test_a_retry_after_that_is_not_seconds_uses_the_schedule(self) -> None:
+        for header in ("Wed, 21 Oct 2026 07:28:00 GMT", "-3", "nan", "inf", ""):
+            with self.subTest(header=header):
+                self.setUp()
+                self.answers = [busy(503, header)]
+                self.paced()("https://musicbrainz.org/ws/2/a", 1.0)
+                self.assertEqual(self.slept, [ln_http.BUSY_RETRY_WAITS_S[0]])
+
+    def test_a_retry_still_keeps_the_pace(self) -> None:
+        self.answers = [busy(503, "0")]
+        self.paced()("https://musicbrainz.org/ws/2/a", 1.0)
+        # A Retry-After of 0 waits nothing itself, so the pace's whole interval is kept.
+        self.assertEqual(self.slept, [ln_http.MUSICBRAINZ_INTERVAL_S])
+
+    def test_other_statuses_and_other_hosts_are_not_tried_again(self) -> None:
+        for url, error in (
+            ("https://musicbrainz.org/ws/2/a", busy(404)),
+            ("https://musicbrainz.org/ws/2/a", busy(403)),
+            ("https://en.wikipedia.org/w/api.php", busy(503)),
+        ):
+            with self.subTest(url=url, status=error.code):
+                self.setUp()
+                self.answers = [error]
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    self.paced()(url, 1.0)
+                caught.exception.close()
+                self.assertEqual((len(self.calls), self.slept), (1, []))
+
+
+class RefusalTest(unittest.TestCase):
+    def test_a_busy_musicbrainz_is_reported_as_busy_not_as_l4(self) -> None:
+        for status in (429, 503):
+            with self.subTest(status=status):
+                with self.assertRaises(ln_http.FetchFailed) as caught:
+                    ln_http.get_json(
+                        raising(busy(status)),
+                        "https://musicbrainz.org/ws/2/artist?query=x",
+                    )
+                self.assertFalse(caught.exception.refused)
+                self.assertEqual(caught.exception.status, status)
+                self.assertIn(ln_http.BUSY_HINT, str(caught.exception))
+                self.assertNotIn("contact in the User-Agent", str(caught.exception))
+                self.assertNotIn("query=", str(caught.exception))
+
+    def test_a_musicbrainz_403_is_a_refusal_naming_l4(self) -> None:
+        answer = busy(403)
         with self.assertRaises(ln_http.FetchFailed) as caught:
-            ln_http.get_json(fetch, "https://musicbrainz.org/ws/2/artist?query=x")
+            ln_http.get_json(
+                raising(answer), "https://musicbrainz.org/ws/2/artist?query=x"
+            )
+        self.assertTrue(closed(answer))
         self.assertTrue(caught.exception.refused)
-        self.assertEqual(caught.exception.status, 503)
+        self.assertEqual(caught.exception.status, 403)
         self.assertIn("contact in the User-Agent", str(caught.exception))
-        self.assertNotIn("query=", str(caught.exception))
 
     def test_a_404_is_not_a_refusal(self) -> None:
         error = urllib.error.HTTPError("u", 404, "no", Message(), None)

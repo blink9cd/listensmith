@@ -1,26 +1,47 @@
 // Draws one step of the live page into its root. DOM work only: no timers
 // and no fetches of its own. main.js calls draw() on every event and, while
 // playing, on every animation frame, so a frame must cost next to nothing:
-// each pane is rebuilt only when its own inputs change (the art for a new key
-// or art flag, the caption for new text, the right-hand pane for its step,
-// record, or duration), a root class is touched only when it differs, and
-// the lyrics pane does the least work a frame allows (lyrics_pane.js).
+// each view is rebuilt only when its own inputs change (the Cover view's art,
+// timer, and caption each for their own, cover_view.js; the Lyrics view for
+// its key, step, lyrics document, or footer; the Artist view for its key or
+// record), a root class is touched only when it differs, and the lyrics pane
+// does the least work a frame allows (lyrics_pane.js).
 //
-// Idle draws the cover wall (wall_pane.js) once idle_wall.js has fetched its
-// answer, and nothing before; the wall is rebuilt only for a new answer,
-// grid, or mode, and otherwise only the tile a swap changed is touched.
+// The page is tiles (tiles.js): one per cell of the setup in `data.cells`,
+// the default when absent, each view drawn into its tile. A cell whose view
+// has nothing to show for the track (layouts.js) keeps its tile and draws its
+// note instead; one whose record the frame flags and is still
+// on its way (steps.js `recordStates`) keeps its tile empty, with no note
+// until the fetch settles with none. The layout never changes on its own. A view
+// whose tile moves, as when the picker reorders the cells, is moved into its
+// new tile, never rebuilt, so the art never blinks and the lyrics keep a hand
+// scroll. The end mark is the view's `ended` alone: a lyrics pane shows it;
+// with none drawn, the caption shows it beside the artist.
 //
-// The root keeps its layout class (`layout-split`); draw() owns only the
-// `step-*` and `state-*` classes beside it, so a second layout later is a
-// stylesheet and a class toggle, not a rewrite.
-import { createLyricsPane, updateLyricsPane } from "./lyrics_pane.js";
+// Idle takes the tiles down and draws the cover wall (wall_pane.js) over the
+// whole root once idle_wall.js has fetched its answer, and nothing before;
+// the wall is rebuilt only for a new answer, grid, or mode, and otherwise
+// only the tile a swap changed is touched.
+//
+// Round two's views (Track facts, Album, Song, Artist and album, Status,
+// Lyrics over cover, and Recent wall) are placed by tile_views.js, from the
+// same resolved tiles; Lyrics over cover with no lyrics, or whose flagged
+// lyrics a fetch brought none of, draws its cover alone, with no note.
+//
+// The root keeps its layout class (`layout-split`); draw() owns the
+// `step-*` and `state-*` classes beside it, and tiles.js the `shape-*` one.
+import { coverView, disposeCover, updateCover } from "./cover_view.js";
+import { DEFAULT_CELLS, resolveTiles } from "./layouts.js";
 import {
-  artFrame,
-  artistPanel,
-  caption,
-  captionSignature,
-  element,
-} from "./panes.js";
+  dropLyricsPane,
+  lyricsSlot,
+  placeLyricsPane,
+  seat,
+} from "./lyrics_slot.js";
+import { artistPanel, rebuilt } from "./panes.js";
+import { recordStates } from "./steps.js";
+import { dropExtraViews, extraViews, placeExtraViews } from "./tile_views.js";
+import { clearTiles, placeNotes, placeTiles } from "./tiles.js";
 import { updateWall, wallPane } from "./wall_pane.js";
 
 /** @typedef {import("./steps.js").View} View */
@@ -28,41 +49,60 @@ import { updateWall, wallPane } from "./wall_pane.js";
 /** @typedef {import("./steps.js").Step} Step */
 /** @typedef {import("./lyrics.js").LyricsDoc} LyricsDoc */
 /** @typedef {import("./panes.js").ArtistInfo} ArtistInfo */
+/** @typedef {import("./panes.js").Built} Built */
+/** @typedef {import("./cover_view.js").CoverView} CoverView */
 /** @typedef {import("./lyrics_pane.js").PageHost} PageHost */
-/** @typedef {import("./lyrics_pane.js").LyricsPane} LyricsPane */
 /** @typedef {import("./wall.js").RecentAnswer} RecentAnswer */
 /** @typedef {import("./wall.js").WallGrid} WallGrid */
+/** @typedef {import("./album.js").AlbumInfo} AlbumInfo */
+/** @typedef {import("./song.js").SongInfo} SongInfo */
+/** @typedef {import("./facts.js").Facts} Facts */
+/** @typedef {import("./status.js").StatusInfo} StatusInfo */
+/** @typedef {import("./lyrics_slot.js").LyricsSlot} LyricsSlot */
+/** @typedef {import("./tile_views.js").ExtraViews} ExtraViews */
 
 /**
- * What the idle wall needs: the relay's `/recent` answer once fetched (none
- * before, which draws nothing), the grid for the screen, and its look.
- * @typedef {object} WallData
+ * The relay's `/recent` answer once fetched (none before, which draws no
+ * covers), and its age, as idle and a Recent wall tile read it.
+ * @typedef {object} RecentHeld
  * @property {RecentAnswer | undefined} recent
- * @property {WallGrid} grid
  * @property {number} nowMs  the page's monotonic clock
  * @property {number} sinceMs  how long ago the answer arrived
  * @property {() => void} [lost]  told when a cover fails its retry too
  */
 
 /**
+ * What the idle wall needs: the answer held and the grid for the screen.
+ * @typedef {RecentHeld & {grid: WallGrid}} WallData
+ */
+
+/**
  * What one draw needs: the event's view, the live position, the records
- * fetched for its key so far, and the page's clock and timers (without
- * them the lyrics pane takes no drag or wheel input).
+ * fetched for its key so far, the setup it is drawn in, and the page's
+ * clock and timers (without them the lyrics pane takes no
+ * drag or wheel input).
  * @typedef {object} DrawData
  * @property {View} view
  * @property {number} positionSeconds
  * @property {LyricsDoc} [lyrics]
  * @property {ArtistInfo} [artist]
+ * @property {AlbumInfo} [album]  the album notes, checked (steps.js)
+ * @property {SongInfo} [song]  the song notes, checked (steps.js)
+ * @property {Facts} [facts]  the shown key's Track facts (answer_keepers.js)
+ * @property {boolean} [factsFailed]  whether asking for the shown key's
+ *   Track facts brought no good answer (a 404, a 503, a network error, a
+ *   malformed answer); absent or false while still asking
+ * @property {StatusInfo} [status]  the newest Status answer
+ * @property {RecentHeld} [recent]  the recent albums, for a Recent wall tile
+ * @property {number} [epochMs]  the device's clock, for "First play today";
+ *   absent reads Date.now()
+ * @property {string[]} [cells]  the setup, a view per cell; the default
+ *   (Cover and Lyrics) when absent
+ * @property {import("./steps.js").Settled} [settled]  the records a fetch
+ *   for this key has settled; absent, none has, so a flagged record not
+ *   held is on its way
  * @property {PageHost} [host]
  * @property {WallData} [wall]  read only while idle
- */
-
-/**
- * One pane in the root and the signature of the inputs it was built from,
- * compared field by field.
- * @typedef {object} Built
- * @property {HTMLElement} node
- * @property {unknown[]} signature
  */
 
 /**
@@ -70,36 +110,15 @@ import { updateWall, wallPane } from "./wall_pane.js";
  * an earlier one already did.
  * @typedef {object} RootState
  * @property {Map<string, string>} modifiers  each class prefix's value
- * @property {HTMLElement | null} left  the art pane: the art and the caption
- * @property {Built | null} art
- * @property {Built | null} caption
- * @property {Built | null} right
- * @property {LyricsPane | null} lyrics  the right pane's state, when it is lyrics
+ * @property {CoverView | null} cover
+ * @property {LyricsSlot} lyrics  the Lyrics view's pane
+ * @property {Built | null} artist
+ * @property {ExtraViews} extras  round two's views
  * @property {Built | null} wall  the cover wall, while idle
  */
 
 /** @type {WeakMap<HTMLElement, RootState>} */
 const roots = new WeakMap();
-
-// The relay's key table holds this many tracks, so remembering more failed
-// keys than that would only keep ones the relay has already forgotten.
-const MISSING_ART_CAP = 64;
-
-// Keys whose art failed to load, oldest first, so a rebuild for the same key
-// draws the placeholder rather than asking for the missing art again.
-/** @type {Set<string>} */
-const missingArt = new Set();
-
-/**
- * Remember that `key`'s art failed, dropping the oldest key past the cap.
- * @param {string} key
- */
-function rememberMissingArt(key) {
-  missingArt.add(key);
-  if (missingArt.size > MISSING_ART_CAP) {
-    missingArt.delete(/** @type {string} */ (missingArt.values().next().value));
-  }
-}
 
 /**
  * `root`'s state, made on its first draw.
@@ -111,11 +130,10 @@ function stateOf(root) {
   if (!state) {
     state = {
       modifiers: new Map(),
-      left: null,
-      art: null,
-      caption: null,
-      right: null,
-      lyrics: null,
+      cover: null,
+      lyrics: lyricsSlot(),
+      artist: null,
+      extras: extraViews(),
       wall: null,
     };
     roots.set(root, state);
@@ -129,6 +147,8 @@ function stateOf(root) {
  * @param {Step} step
  * @param {string} state
  * @param {DrawData} data
+ * @returns {string[]}  the views drawn, in tile order, leaving out a cell
+ *   that shows its note or waits for its record; none while idle
  */
 export function draw(root, step, state, data) {
   // An artist step whose record has not arrived (or was refused) is large art.
@@ -137,17 +157,60 @@ export function draw(root, step, state, data) {
   setModifier(root, held, "step-", shown);
   setModifier(root, held, "state-", state);
   if (shown === "idle") {
-    clearTrack(held);
+    clearTrack(root, held);
     placeWall(root, held, data.wall, data.host?.after);
-    return;
+    return [];
   }
   dropWall(held);
-  placeLeft(root, held, data.view);
-  placeRight(root, held, shown, data);
-  if (held.lyrics) {
-    const duration = data.view.track?.duration_seconds;
-    updateLyricsPane(held.lyrics, data.positionSeconds, duration);
-  }
+  const settled = data.settled ?? {};
+  const states = recordStates(data.view, data, settled);
+  const available = {
+    // The step says the frame flags lyrics; on their way they draw their
+    // pane, which fills when they land, and a fetch that brought none
+    // leaves the Lyrics cell its note.
+    lyrics: lyricsStep(shown) && (!!data.lyrics || !settled.lyrics),
+    artist: states.artist === "held",
+    album: states.album === "held",
+    song: states.song === "held",
+    facts: !!data.view.key,
+  };
+  const loading = {
+    artist: states.artist === "loading",
+    album: states.album === "loading",
+    song: states.song === "loading",
+  };
+  const cells = data.cells ?? [...DEFAULT_CELLS];
+  const resolved = resolveTiles(cells, available, loading);
+  const tiles = placeTiles(root, resolved, root.ownerDocument);
+  // A waiting cell keeps its tile, empty: no view and no note yet.
+  const drawn = resolved.tiles.filter(
+    (v) => !resolved.blank.includes(v) && !resolved.waiting.includes(v),
+  );
+  const has = (/** @type {string} */ view) => drawn.includes(view);
+  /** @param {string} view  its tile; none when not drawn, which takes it down */
+  const tileOf = (view) =>
+    has(view) ? tiles[resolved.tiles.indexOf(view)] : undefined;
+  // A missing `ended` (an older relay) reads as false.
+  const ended = data.view.ended === true;
+  // A lyrics pane holds the end mark (a bare Lyrics over cover has none);
+  // with neither, the caption does.
+  const hasLyrics = available.lyrics && (has("lyrics") || has("lyrics-over"));
+  placeCover(held, tileOf("cover"), data, ended && !hasLyrics);
+  const footer = !has("cover");
+  placeLyrics(held, tileOf("lyrics"), shown, data, footer);
+  placeArtist(held, tileOf("artist"), data);
+  placeExtraViews(held.extras, tileOf, shown, data, footer);
+  placeNotes(tiles, resolved.tiles, resolved.blank);
+  return drawn;
+}
+
+/**
+ * Whether `step` draws lyrics.
+ * @param {Step} step
+ * @returns {boolean}
+ */
+function lyricsStep(step) {
+  return step === "timed" || step === "untimed";
 }
 
 /**
@@ -171,20 +234,79 @@ function setModifier(root, held, prefix, value) {
 }
 
 /**
- * Take down the track's panes, for idle.
+ * Take down every view and the tiles, for idle.
+ * @param {HTMLElement} root
  * @param {RootState} held
  */
-function clearTrack(held) {
-  held.lyrics?.dispose();
-  held.left?.remove();
-  held.right?.node.remove();
-  Object.assign(held, {
-    left: null,
-    art: null,
-    caption: null,
-    right: null,
-    lyrics: null,
-  });
+function clearTrack(root, held) {
+  placeCover(held, undefined);
+  dropLyricsPane(held.lyrics);
+  placeArtist(held, undefined);
+  dropExtraViews(held.extras);
+  clearTiles(root);
+}
+
+/**
+ * The Cover view in `tile`, brought to the position; taken down when the
+ * setup draws no Cover.
+ * @param {RootState} held
+ * @param {HTMLElement | undefined} tile
+ * @param {DrawData} [data]  read only with a tile
+ * @param {boolean} [endMark]  whether the caption draws the end mark
+ */
+function placeCover(held, tile, data, endMark = false) {
+  if (!tile) {
+    if (held.cover) {
+      disposeCover(held.cover);
+      held.cover.node.remove();
+    }
+    held.cover = null;
+    return;
+  }
+  const { view, positionSeconds, host } = /** @type {DrawData} */ (data);
+  held.cover ??= coverView(tile.ownerDocument);
+  seat(tile, held.cover.node);
+  updateCover(held.cover, view, positionSeconds, endMark, host?.after);
+}
+
+/**
+ * The Lyrics view in `tile` (lyrics_slot.js); taken down when the
+ * setup draws no Lyrics.
+ * @param {RootState} held
+ * @param {HTMLElement | undefined} tile
+ * @param {Step} shown  timed or untimed whenever there is a tile
+ * @param {DrawData} data
+ * @param {boolean} footer  whether it shows the title and timer (no Cover)
+ */
+function placeLyrics(held, tile, shown, data, footer) {
+  if (!tile) {
+    dropLyricsPane(held.lyrics);
+    return;
+  }
+  const step = /** @type {"timed" | "untimed"} */ (shown);
+  placeLyricsPane(held.lyrics, tile, step, data, footer);
+}
+
+/**
+ * The Artist view in `tile`, rebuilt for a new key or record; taken down
+ * when the setup draws no Artist.
+ * @param {RootState} held
+ * @param {HTMLElement | undefined} tile
+ * @param {DrawData} [data]  read only with a tile, which needs its record
+ */
+function placeArtist(held, tile, data) {
+  if (!tile) {
+    held.artist?.node.remove();
+    held.artist = null;
+    return;
+  }
+  const { view, artist } = /** @type {DrawData} */ (data);
+  const key = /** @type {string} */ (view.key);
+  const info = /** @type {ArtistInfo} */ (artist);
+  held.artist = rebuilt(tile, held.artist, [key, info], () =>
+    artistPanel(tile.ownerDocument, key, info),
+  );
+  seat(tile, held.artist.node);
 }
 
 /**
@@ -220,120 +342,4 @@ function placeWall(root, held, wall, after) {
   if (held.wall === before) {
     updateWall(held.wall.node, recent, wall, after);
   }
-}
-
-/**
- * Whether two signatures hold the same fields, in order.
- * @param {unknown[]} a
- * @param {unknown[]} b
- * @returns {boolean}
- */
-function sameSignature(a, b) {
-  return a.length === b.length && a.every((field, i) => field === b[i]);
-}
-
-/**
- * `built` when its signature matches `signature`, else a new pane from
- * `make` put in its place (or appended to `parent` when there was none).
- * @param {HTMLElement} parent
- * @param {Built | null} built
- * @param {unknown[]} signature
- * @param {() => HTMLElement} make
- * @returns {Built}
- */
-function rebuilt(parent, built, signature, make) {
-  if (built && sameSignature(built.signature, signature)) {
-    return built;
-  }
-  const node = make();
-  if (built) {
-    built.node.replaceWith(node);
-  } else {
-    parent.append(node);
-  }
-  return { node, signature };
-}
-
-/**
- * The left pane: the art, rebuilt for a new key or art flag, and the
- * caption under it, rebuilt when its text changes.
- * @param {HTMLElement} root
- * @param {RootState} held
- * @param {View} view
- */
-function placeLeft(root, held, view) {
-  const doc = root.ownerDocument;
-  if (!held.left) {
-    held.left = element(doc, "section", "art-pane");
-    root.prepend(held.left);
-  }
-  const left = held.left;
-  // A view with a track always carries its key (steps.js makes no-track idle).
-  const key = /** @type {string} */ (view.key);
-  const track = /** @type {Track} */ (view.track);
-  const showArt = !!view.art && !missingArt.has(key);
-  held.art = rebuilt(left, held.art, [key, !!view.art], () =>
-    artFrame(doc, view, key, showArt, () => rememberMissingArt(key)),
-  );
-  held.caption = rebuilt(left, held.caption, captionSignature(track), () =>
-    caption(doc, track),
-  );
-}
-
-/**
- * The right pane: lyrics, the artist panel, or none for large art, rebuilt
- * only when its own inputs change.
- * @param {HTMLElement} root
- * @param {RootState} held
- * @param {Step} shown
- * @param {DrawData} data
- */
-function placeRight(root, held, shown, data) {
-  if (shown === "art") {
-    held.lyrics?.dispose();
-    held.right?.node.remove();
-    held.right = null;
-    held.lyrics = null;
-    return;
-  }
-  const durationKnown = !!data.view.track?.duration_seconds;
-  // The artist flag only where the step draws the record: a late artist
-  // record must not rebuild a lyrics pane (and lose its manual scroll).
-  const signature = [
-    data.view.key,
-    shown,
-    data.lyrics?.kind,
-    shown === "artist" && !!data.artist,
-    durationKnown,
-  ];
-  held.right = rebuilt(root, held.right, signature, () => {
-    held.lyrics?.dispose();
-    held.lyrics = null;
-    return rightPane(root.ownerDocument, held, shown, data, durationKnown);
-  });
-}
-
-/**
- * Build the right pane for `shown`, keeping the lyrics pane's state.
- * @param {Document} doc
- * @param {RootState} held
- * @param {Step} shown
- * @param {DrawData} data
- * @param {boolean} durationKnown
- * @returns {HTMLElement}
- */
-function rightPane(doc, held, shown, data, durationKnown) {
-  if (shown === "artist") {
-    const key = /** @type {string} */ (data.view.key);
-    return artistPanel(doc, key, /** @type {ArtistInfo} */ (data.artist));
-  }
-  const step = /** @type {"timed" | "untimed"} */ (shown);
-  held.lyrics = createLyricsPane(
-    doc,
-    step,
-    data.lyrics,
-    durationKnown,
-    data.host,
-  );
-  return held.lyrics.pane;
 }

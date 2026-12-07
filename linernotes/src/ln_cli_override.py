@@ -4,7 +4,8 @@ An artist ruling is one of an MBID, a no-match, a summary file or a photo (with 
 credit); a cover ruling is an image for one cover key. The listener's files are copied into
 `overrides/` first (`ln_overrides.copy_in` checks suffix, size and magic bytes), then the
 overrides file is saved whole; a file another entry names, in any case, is never written
-(`NAME_HELD`). An MBID or a no-match clears the artist's cache row, and a
+(`NAME_HELD`). An MBID or a no-match clears the artist's cache row and every album and
+song noted under the artist (they were looked up under the identity it replaces), and a
 cover image clears the cover's, so the review list drops it and the artist is fetched with
 the answer by `fetch --artist NAME`, the next bulk, or a watch pass that meets a new listen
 of it; a summary or photo is applied at read time and clears nothing. A refusal names
@@ -20,13 +21,15 @@ import argparse
 import hashlib
 from typing import Final
 
+import ln_album_cache
 import ln_cache
 import ln_cli
 import ln_names
 import ln_overrides
+import ln_song_cache
 from ln_host import Host
 from ln_names import artist_key
-from ln_types import ArtistOverride, Overrides, Paths
+from ln_types import AlbumOverride, ArtistOverride, Overrides, Paths, SongOverride
 
 #: How many hex digits of the artist key's SHA-256 name the listener's photo file.
 PHOTO_HASH_DIGITS: Final = 16
@@ -49,6 +52,8 @@ BAD_COVER_KEY: Final = (
     "--cover-key is not a cover key (catalog-<digits> or album-<16 hex digits>); "
     "copy it from `review`"
 )
+NO_ALBUM_KEY: Final = "--album is blank"
+NO_TITLE_KEY: Final = "--title is blank"
 
 
 def photo_stem(name: str) -> str:
@@ -140,6 +145,22 @@ def _ruling(
     return _photo_ruling(paths, current, args), "photo"
 
 
+def _clear_artist(paths: Paths, key: str) -> None:
+    """Forget the artist's row and every album and song noted under it, in one unit.
+
+    Notes were looked up under the identity the ruling replaces, so they go with it, and
+    are fetched again under the new ruling (or, for a no-match, not at all).
+    """
+    conn = ln_cache.open_cache(paths.cache_db)
+    try:
+        with ln_cache.transaction(conn):
+            ln_cache.clear_artist(conn, key)
+            for table in ("albums", "songs"):
+                ln_album_cache.clear_artist_rows(conn, table, key)
+    finally:
+        conn.close()
+
+
 def _override_artist(host: Host, args: argparse.Namespace) -> int:
     """Save one artist ruling; an identity ruling clears the cached row."""
     paths = ln_cli.paths_of(host)
@@ -155,11 +176,7 @@ def _override_artist(host: Host, args: argparse.Namespace) -> int:
     ln_overrides.save(paths, updated)
     _drop_replaced_photo(paths, current, updated, args.artist)
     if override.mbid is not None or override.no_match:
-        conn = ln_cache.open_cache(paths.cache_db)
-        try:
-            ln_cache.clear_artist(conn, artist_key(override.name))
-        finally:
-            conn.close()
+        _clear_artist(paths, artist_key(override.name))
         ln_cli.say(host, f"override saved: {args.artist}: {what}; {REFETCH_HINT}")
     else:
         ln_cli.say(host, f"override saved: {args.artist}: {what}")
@@ -188,8 +205,90 @@ def _override_cover(host: Host, args: argparse.Namespace) -> int:
     return ln_cli.EXIT_OK
 
 
+def _note_answer(args: argparse.Namespace) -> tuple[str | None, bool, str | None, str]:
+    """The (mbid, no_match, summary, label) carried by an album or song override."""
+    if args.mbid is not None:
+        return ln_cli.checked_mbid(args.mbid), False, None, "mbid"
+    if args.no_match:
+        return None, True, None, "no match"
+    return None, False, ln_overrides.read_summary(args.summary_file), "summary"
+
+
+def _clear_note(paths: Paths, *, kind: str, key: str) -> None:
+    """Forget one cached album or song row so the next lookup uses the new ruling."""
+    conn = ln_cache.open_cache(paths.cache_db)
+    try:
+        if kind == "album":
+            ln_album_cache.clear_album(conn, key)
+        else:
+            ln_song_cache.clear_song(conn, key)
+    finally:
+        conn.close()
+
+
+def _override_album(host: Host, args: argparse.Namespace) -> int:
+    """Save one album ruling; an identity ruling clears the cached album row."""
+    if not artist_key(args.artist):
+        ln_cli.complain(host, ln_cli.NO_KEY)
+        return ln_cli.EXIT_REFUSED
+    if not ln_names.name_key(args.album):
+        ln_cli.complain(host, NO_ALBUM_KEY)
+        return ln_cli.EXIT_REFUSED
+    paths = ln_cli.paths_of(host)
+    current = ln_overrides.load(paths)
+    try:
+        mbid, no_match, summary, what = _note_answer(args)
+    except ValueError as error:
+        ln_cli.complain(host, str(error))
+        return ln_cli.EXIT_REFUSED
+    key = ln_names.album_cover_key(args.artist, args.album)
+    override = AlbumOverride(
+        key=key, artist=args.artist, album=args.album,
+        mbid=mbid, no_match=no_match, summary=summary,
+    )  # fmt: skip
+    ln_overrides.save(paths, ln_overrides.with_album(current, override))
+    if mbid is not None or no_match:
+        _clear_note(paths, kind="album", key=key)
+    ln_cli.say(host, f"override saved: album {args.artist} / {args.album}: {what}")
+    return ln_cli.EXIT_OK
+
+
+def _override_song(host: Host, args: argparse.Namespace) -> int:
+    """Save one song ruling; an identity ruling clears the cached song row."""
+    if not artist_key(args.artist):
+        ln_cli.complain(host, ln_cli.NO_KEY)
+        return ln_cli.EXIT_REFUSED
+    if not ln_names.name_key(args.title):
+        ln_cli.complain(host, NO_TITLE_KEY)
+        return ln_cli.EXIT_REFUSED
+    if args.album is not None and not ln_names.name_key(args.album):
+        ln_cli.complain(host, NO_ALBUM_KEY)
+        return ln_cli.EXIT_REFUSED
+    paths = ln_cli.paths_of(host)
+    current = ln_overrides.load(paths)
+    try:
+        mbid, no_match, summary, what = _note_answer(args)
+    except ValueError as error:
+        ln_cli.complain(host, str(error))
+        return ln_cli.EXIT_REFUSED
+    key = ln_names.song_key(args.artist, args.title, args.album)
+    override = SongOverride(
+        key=key, artist=args.artist, title=args.title, album=args.album,
+        mbid=mbid, no_match=no_match, summary=summary,
+    )  # fmt: skip
+    ln_overrides.save(paths, ln_overrides.with_song(current, override))
+    if mbid is not None or no_match:
+        _clear_note(paths, kind="song", key=key)
+    ln_cli.say(host, f"override saved: song {args.artist} / {args.title}: {what}")
+    return ln_cli.EXIT_OK
+
+
 def run_override(host: Host, args: argparse.Namespace) -> int:
-    """Record one artist or cover ruling; 1 when it is refused."""
+    """Record one artist, album, song, or cover ruling; 1 when it is refused."""
     if args.cover_key is not None:
         return _override_cover(host, args)
+    if args.title is not None:
+        return _override_song(host, args)
+    if args.album is not None:
+        return _override_album(host, args)
     return _override_artist(host, args)

@@ -47,7 +47,8 @@ public struct RelayTrack: Equatable, Sendable, Decodable {
 }
 
 /// One `now` event's view: `{"state": "idle"}` when idle, else the state, position, rate,
-/// track, key, and whether there is art. The lyrics and artist panel are not read.
+/// track, key, whether there is art, and whether the track has ended. The lyrics and artist
+/// panel are not read.
 public struct RelayView: Equatable, Sendable, Decodable {
   /// The play state.
   public let state: PlayState
@@ -61,16 +62,25 @@ public struct RelayView: Equatable, Sendable, Decodable {
   public let key: String?
   /// Whether the relay has art for the key.
   public let art: Bool?
+  /// Whether the relay says the track has ended: the one end signal both views show, decided
+  /// by the relay from the player alone and never from the lyrics.
+  /// An older relay sends none, which reads as false.
+  public let ended: Bool
+  /// The track's saved lyrics nudge in milliseconds (item 46); an older relay sends none,
+  /// which reads as 0. Shown only: the relay's lyrics already carry it.
+  public let lyricsOffsetMs: Int
 
   enum CodingKeys: String, CodingKey {
-    case state, rate, track, key, art
+    case state, rate, track, key, art, ended
     case positionSeconds = "position_seconds"
+    case lyricsOffsetMs = "lyrics_offset_ms"
   }
 
-  /// A view from its parts, each but the state absent by default.
+  /// A view from its parts, each but the state absent by default, not ended, no nudge.
   public init(
     state: PlayState, positionSeconds: Double? = nil, rate: Double? = nil,
-    track: RelayTrack? = nil, key: String? = nil, art: Bool? = nil
+    track: RelayTrack? = nil, key: String? = nil, art: Bool? = nil, ended: Bool = false,
+    lyricsOffsetMs: Int = 0
   ) {
     self.state = state
     self.positionSeconds = positionSeconds
@@ -78,6 +88,23 @@ public struct RelayView: Equatable, Sendable, Decodable {
     self.track = track
     self.key = key
     self.art = art
+    self.ended = ended
+    self.lyricsOffsetMs = lyricsOffsetMs
+  }
+
+  /// The view as the relay sent it, `ended` false and the nudge 0 when absent; a key of the
+  /// wrong type makes it no view.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      state: try container.decode(PlayState.self, forKey: .state),
+      positionSeconds: try container.decodeIfPresent(Double.self, forKey: .positionSeconds),
+      rate: try container.decodeIfPresent(Double.self, forKey: .rate),
+      track: try container.decodeIfPresent(RelayTrack.self, forKey: .track),
+      key: try container.decodeIfPresent(String.self, forKey: .key),
+      art: try container.decodeIfPresent(Bool.self, forKey: .art),
+      ended: try container.decodeIfPresent(Bool.self, forKey: .ended) ?? false,
+      lyricsOffsetMs: try container.decodeIfPresent(Int.self, forKey: .lyricsOffsetMs) ?? 0)
   }
 
   /// The view in an event's `data`, or nil when it is not one.

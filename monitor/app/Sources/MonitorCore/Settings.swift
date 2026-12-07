@@ -99,6 +99,17 @@ public struct MonitorSettings: Equatable, Sendable {
     keyedURL(route: "lyrics", key: key)
   }
 
+  /// Where a lyrics nudge is saved: the relay's loopback origin, `http://127.0.0.1:<port>`,
+  /// whatever host `relay_url` names, since the relay takes a write only from loopback with
+  /// that `Host`. The port is `relay_url`'s own. A `relay_url` naming no port gives none
+  /// (nil), and the Lyrics timing row's steps then do nothing: a scheme's default port is
+  /// left out of `Host`, which the relay refuses, and `install` always writes a port.
+  public var lyricsOffsetURL: URL? {
+    guard let port = relayURL.port else { return nil }
+    // Holds for every port: a loopback address and a fixed path always parse.
+    return URL(string: "http://127.0.0.1:\(port)/1/lyrics-offset")!
+  }
+
   /// `<relay>/<route>/<key>`, the key escaped into one path segment.
   private func keyedURL(route: String, key: String) -> URL {
     // Both unwraps hold for every String: percent-encoding fails only on an unpaired

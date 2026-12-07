@@ -32,10 +32,6 @@ import relay_replay  # noqa: E402 - the sample runner, beside this file
 import rl_config  # noqa: E402 - on sys.path once _rl_fixtures is imported
 import store_token  # noqa: E402 - same
 
-if sys.platform == "win32":
-    # relay_replay is POSIX only; this arm also lets a win32 type-check pass skip its names.
-    raise unittest.SkipTest("the relay sample runs on POSIX only")
-
 #: The invented port every case names, inside the sample's documented range.
 PORT = 47950
 #: The seam's bound against the held, unanswering port: loopback answers far sooner.
@@ -87,8 +83,12 @@ class ReplayTestCase(unittest.TestCase):
         self.home_seen["config"] = rl_config.load_config(
             home, _rl_host_fixtures.FakeGit().run
         )
+        if sys.platform == "win32":
+            uid = 0
+        else:
+            uid = os.getuid()
         self.home_seen["token"] = store_token.read_token(
-            store_token.token_path(home), uid=os.getuid()
+            store_token.token_path(home), uid=uid
         )
         return self.process
 

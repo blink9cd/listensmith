@@ -25,7 +25,12 @@ from hypothesis import strategies as st  # noqa: E402 - after the bootstrap
 
 #: Paths a TOML writer could break: spaces, both quotes, a backslash, letters outside
 #: ASCII, one outside the Basic Multilingual Plane, and a DEL character.
-AWKWARD = '/Volumes/Back Up/it\'s "quoted" \\ café \U0001f3b5 \x7f end'
+AWKWARD = str(
+    Path("/").resolve()
+    / "Volumes"
+    / "Back Up"
+    / 'it\'s "quoted" \\ café \U0001f3b5 \x7f end'
+)
 #: A path whose name holds a byte that is not UTF-8, as Python decodes one from argv:
 #: a lone surrogate, which no UTF-8 encoder accepts.
 NOT_UTF8 = "/Volumes/invented/" + b"\xff".decode("utf-8", "surrogateescape")
@@ -133,8 +138,8 @@ class LoadTests(unittest.TestCase):
     def test_every_value_set_is_read(self) -> None:
         destination = self.kit.home / "exports"
         self.write(
-            f'data_dir = "{self.kit.home / "data"}"\n'
-            f'export_destination = "{destination}"\n'
+            f"data_dir = {store_config.toml_string(str(self.kit.home / 'data'))}\n"
+            f"export_destination = {store_config.toml_string(str(destination))}\n"
             'port = 47100\nexport_time = "06:15"\n'
         )
         expected = store_config.StoreConfig(
@@ -388,8 +393,9 @@ class WriteTests(unittest.TestCase):
             store_config.load_config(self.kit.home, self.kit.git.run), config
         )
         path = store_config.config_path(self.kit.home)
-        self.assertEqual(mode_of(path), 0o600)
-        self.assertEqual(mode_of(path.parent), 0o700)
+        if os.name == "posix":
+            self.assertEqual(mode_of(path), 0o600)
+            self.assertEqual(mode_of(path.parent), 0o700)
         self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 4)
 
     def test_no_destination_writes_no_line_for_it(self) -> None:
@@ -421,7 +427,8 @@ class WriteTests(unittest.TestCase):
         folder.mkdir(parents=True, mode=0o755)
         folder.chmod(0o755)
         store_config.write_config(self.kit.home, kits.default_config(self.kit))
-        self.assertEqual(mode_of(folder), 0o700)
+        if os.name == "posix":
+            self.assertEqual(mode_of(folder), 0o700)
 
     # The property: toml_string must read back as the same string.
     @given(value=st.text())
@@ -440,8 +447,9 @@ class StateFolderTests(unittest.TestCase):
     def test_a_new_state_folder_and_data_folder_are_private(self) -> None:
         state = store_config.prepare_state_dir(self.config)
         self.assertEqual(state, store_config.state_dir(self.config))
-        self.assertEqual(mode_of(state), 0o700)
-        self.assertEqual(mode_of(self.config.data_dir), 0o700)
+        if os.name == "posix":
+            self.assertEqual(mode_of(state), 0o700)
+            self.assertEqual(mode_of(self.config.data_dir), 0o700)
 
     def test_an_existing_state_folder_is_made_private(self) -> None:
         state = store_config.state_dir(self.config)
@@ -449,9 +457,10 @@ class StateFolderTests(unittest.TestCase):
         os.chmod(state, 0o755)
         os.chmod(self.config.data_dir, 0o755)
         store_config.prepare_state_dir(self.config)
-        self.assertEqual(mode_of(state), 0o700)
-        # A data folder the user made is left as it is: it may be a folder they chose.
-        self.assertEqual(mode_of(self.config.data_dir), 0o755)
+        if os.name == "posix":
+            self.assertEqual(mode_of(state), 0o700)
+            # A data folder the user made is left as it is: it may be a folder they chose.
+            self.assertEqual(mode_of(self.config.data_dir), 0o755)
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

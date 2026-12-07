@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 import threading
 import unittest
 from collections.abc import Sequence
@@ -22,9 +21,6 @@ import store_db
 from ln_store_read import RecentAlbum
 from rl_types import Art
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is.
-    raise unittest.SkipTest("the relay runs on POSIX only")  # pragma: only-on win32
 
 ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")

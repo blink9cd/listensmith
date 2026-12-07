@@ -8,7 +8,6 @@ and one track's encode never holds up another's. Every lyric is invented.
 
 from __future__ import annotations
 
-import sys
 import threading
 import unittest
 from typing import Any
@@ -21,9 +20,6 @@ import ln_paths
 import rl_tracks
 from rl_types import Lyrics, NowRecord, UntimedLyrics
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is.
-    raise unittest.SkipTest("the relay runs on POSIX only")  # pragma: only-on win32
 
 ARTIST, TITLE = _rl_fixtures.ARTIST, _rl_fixtures.TITLE
 #: The characters of each crafted lyric: its body is a little longer once encoded.

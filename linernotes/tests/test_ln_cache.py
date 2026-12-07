@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import stat
 import unittest
@@ -33,8 +34,9 @@ class OpenCacheTest(unittest.TestCase):
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         self.assertTrue({"meta", "artists", "candidates", "covers", "cursor"} <= tables)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
         self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
         self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
@@ -45,8 +47,9 @@ class OpenCacheTest(unittest.TestCase):
             mock.patch.object(store_config, "FILE_MODE", 0o640),
         ):
             ln_cache.open_cache(path).close()
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
-        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o750)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o750)
 
     def test_reopening_keeps_the_rows(self) -> None:
         home = _ln_fixtures.temp_home(self)
@@ -307,9 +310,11 @@ class CursorAndReviewTest(unittest.TestCase):
         ln_cache.put_artist(conn, key="s", name="S", state="sure", now=NOW)
         ln_cache.put_cover(conn, key="c1", state="review", now=NOW)
         ln_cache.put_cover(conn, key="c2", state="held", now=NOW)
-        artists, covers = ln_cache.review_rows(conn)
+        artists, covers, albums, songs = ln_cache.review_rows(conn)
         self.assertEqual([a["key"] for a in artists], ["r"])
         self.assertEqual([c["key"] for c in covers], ["c1"])
+        self.assertEqual(albums, [])
+        self.assertEqual(songs, [])
 
 
 class AdditionsForTheCommandsTest(unittest.TestCase):

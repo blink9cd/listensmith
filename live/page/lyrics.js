@@ -1,9 +1,10 @@
 // The lyrics JSON /lyrics/<key> answers with, the current line and word of
-// timed lyrics for a position, and when the end mark after the last line
-// becomes current.
+// timed lyrics for a position, and when the outro gap mark after the last
+// sung line becomes current. The end of the track is never derived here: it
+// is the view's `ended`, which the relay decides from the player.
 
-/** The end mark's lead when a song has too few lines to measure a gap. */
-export const END_MARK_FALLBACK_MS = 4000;
+/** The outro gap's lead when a song has too few lines to measure a gap. */
+export const OUTRO_GAP_FALLBACK_MS = 4000;
 
 /**
  * @typedef {object} Word
@@ -71,17 +72,21 @@ function median(values) {
 }
 
 /**
- * When the end mark after the last line starts: the last line's start plus
- * the median gap between consecutive line starts in the song, or plus
- * END_MARK_FALLBACK_MS when there are fewer than two lines (0 when none).
+ * When the outro gap mark after the last line starts, roughly when the last
+ * line has been sung: its start plus the median gap between consecutive line
+ * starts in the song, or plus OUTRO_GAP_FALLBACK_MS when there are fewer than
+ * two lines (0 when none). A median of 0 or less (duplicate or out-of-order
+ * stamps) also takes the fallback, so the last line is current before the
+ * gap mark rather than never.
  * @param {Line[]} lines
  * @returns {number} milliseconds
  */
-export function endMarkMs(lines) {
+export function outroGapMs(lines) {
   const last = lines.at(-1)?.ms ?? 0;
   if (lines.length < 2) {
-    return last + END_MARK_FALLBACK_MS;
+    return last + OUTRO_GAP_FALLBACK_MS;
   }
   const gaps = lines.slice(1).map((line, index) => line.ms - lines[index].ms);
-  return last + median(gaps);
+  const gap = median(gaps);
+  return last + (gap > 0 ? gap : OUTRO_GAP_FALLBACK_MS);
 }

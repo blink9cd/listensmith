@@ -1,8 +1,12 @@
 import Foundation
 
+import enum MenubarKitCore.BarDot
+import enum MenubarKitCore.BarSpeech
+import enum MenubarKitCore.WhenEmpty
+
 /// The words the menu uses.
 public enum MenuText {
-  /// The now-playing line when the relay is idle or names no track.
+  /// The line under SONG, and under LYRICS, when the relay is idle or names no track.
   public static let nothingPlaying = "Nothing playing"
   /// The now-playing line before the first view arrives.
   public static let connecting = "Connecting to the relay"
@@ -20,15 +24,44 @@ public enum MenuText {
   public static let untimedNote = "Lyrics not synced · scroll to read"
   /// The note when the relay has no lyrics for the track.
   public static let noLyricsNote = "No lyrics found"
-  /// The item opening the Settings window.
-  public static let preferencesItem = "Settings…"
-  /// The mark drawn before an item's shortcut key.
-  public static let commandMark = "⌘"
+  /// The label of the row nudging timed lyrics sooner or later (item 46).
+  public static let lyricsTiming = "Lyrics timing"
+  /// The Lyrics timing row's button showing lyrics sooner.
+  public static let nudgeEarlier = "Earlier"
+  /// The Lyrics timing row's button showing lyrics later.
+  public static let nudgeLater = "Later"
+  /// The Lyrics timing row's button taking the nudge back to none.
+  public static let nudgeReset = "Reset"
+  /// What VoiceOver reads for the button showing lyrics sooner.
+  public static let nudgeEarlierSpoken = "Lyrics earlier"
+  /// What VoiceOver reads for the button showing lyrics later.
+  public static let nudgeLaterSpoken = "Lyrics later"
+  /// What VoiceOver reads for the button taking the nudge back to none.
+  public static let nudgeResetSpoken = "Reset lyrics timing"
+  /// The heading over the track, or the line standing in for one.
+  public static let songHeader = "SONG"
+  /// The heading over the lyrics box.
+  public static let lyricsHeader = "LYRICS"
+  /// The heading over the health rows.
+  public static let healthHeader = "HEALTH"
+  /// The Settings heading over Start at login.
+  public static let listensmithHeader = "LISTENSMITH"
+  /// The switch for the app's own login agent.
+  public static let startAtLogin = "Start at login"
+  /// The item opening the Settings switches in place: no ellipsis, since it opens no
+  /// window, as the other trays' Settings reads.
+  public static let preferencesItem = "Settings"
+  /// A switch command ran past its timeout.
+  public static let timedOut = "timed out"
 
-  /// How an item shows its Command-key shortcut: the mark, then `key` uppercased, as a
-  /// menu does; a key with no case, such as ",", shows as it is.
-  public static func shortcutLabel(_ key: Character) -> String {
-    commandMark + String(key).uppercased()
+  /// A switch command that never started, for `reason`.
+  public static func couldNotStart(_ reason: String) -> String {
+    "could not start: \(reason)"
+  }
+
+  /// A switch command that failed and said nothing, by its exit `code`.
+  public static func exitCode(_ code: Int32) -> String {
+    "exit \(code)"
   }
 }
 
@@ -49,13 +82,34 @@ public struct BarLine: Equatable, Sendable {
 /// The lyrics section under the track in the menu.
 public enum LyricsSection: Equatable, Sendable {
   /// Timed lyrics in a box following the current line: a row per stamp, a mark for a
-  /// wordless line and for the end; the current one's index, nil before the first line; and
-  /// whether the box follows it or holds where the user scrolled.
+  /// wordless line (the outro's included), then the end mark, current only once the relay
+  /// says ended; the current one's index, nil before the first line; and whether the box
+  /// follows it or holds where the user scrolled.
   case timed(lines: [LyricContent], current: Int?, following: Bool)
-  /// Lyrics without timing: a one-line note over the full text.
-  case untimed(note: String, text: String)
-  /// The relay has no lyrics: a one-line note.
-  case none(note: String)
+  /// Lyrics without timing: a one-line note over the full text, then one mark row, the gap
+  /// mark until the relay says ended and the end mark after.
+  case untimed(note: String, text: String, mark: LyricMark)
+  /// The relay has no lyrics: a one-line note, then one mark row, as for untimed lyrics.
+  case none(note: String, mark: LyricMark)
+  /// No track is shown: a one-line note, so the header stays.
+  case noTrack(note: String)
+  /// The track's lyrics are still loading: the header alone.
+  case loading
+
+  /// Whether the section is empty: no track is shown. Loading is not empty: it keeps the
+  /// header alone for the moment a new track's lyrics take to arrive, so it does not blink.
+  public var isEmpty: Bool {
+    if case .noTrack = self { return true }
+    return false
+  }
+
+  /// What the section shows when empty (the owner's E3, 2026-12-01): its note, `Nothing
+  /// playing`, which the kit draws as a `MessageLine` under the heading. With content it is
+  /// never read, and names `MenuText.nothingPlaying`, the line it shows without a track.
+  public var whenEmpty: WhenEmpty {
+    guard case .noTrack(let note) = self else { return .message(MenuText.nothingPlaying) }
+    return .message(note)
+  }
 }
 
 /// Clock text for a position or a length.
@@ -99,25 +153,44 @@ public enum NowPlayingLine: Equatable, Sendable {
   case message(String)
   /// A track.
   case track(TrackLine)
+
+  /// Whether the SONG section is empty: a line stands in place of a track.
+  public var isEmpty: Bool {
+    if case .message = self { return true }
+    return false
+  }
+
+  /// What SONG shows when empty (the owner's E3, 2026-12-01): its line, which the kit draws
+  /// as a `MessageLine` under the heading. With a track it is never read, and names
+  /// `MenuText.nothingPlaying`, the line it shows when the relay is idle.
+  public var whenEmpty: WhenEmpty {
+    guard case .message(let text) = self else { return .message(MenuText.nothingPlaying) }
+    return .message(text)
+  }
 }
 
 /// The menu of a configured Monitor: the track, the health rows, and the page's address.
 public struct ReadyMenu: Equatable, Sendable {
+  /// HEALTH with no rows is left out (the owner's E3, 2026-12-01): an empty HEALTH heading
+  /// would say nothing a row would not.
+  public static let healthWhenEmpty = WhenEmpty.hide
+
   /// The top section.
   public let nowPlaying: NowPlayingLine
   /// The health rows, one per tool the settings can ask, in order.
   public let health: [HealthRow]
   /// The live page, for Open Live Page.
   public let pageURL: URL
-  /// The address Copy Page Address for a Tablet puts on the pasteboard: the relay's own
+  /// The address Copy Live Page Link puts on the pasteboard: the relay's own
   /// first `page` row off loopback from its status answer, which it derives from its
   /// config; before that answer, or without a `page` row, `relay_url` with a loopback host
   /// swapped for the Mac's name (`TabletAddress`). Nil when the relay lists loopback pages
   /// only, bound to this Mac, so no tablet can reach it and the item is disabled.
   public let tabletAddress: String?
-  /// The lyrics under the track, or nil when switched off, with no track, or while the
-  /// lyrics are unknown.
+  /// The lyrics section under the track, or nil when switched off.
   public let lyrics: LyricsSection?
+  /// The Lyrics timing row, or nil unless the track shown has timed lyrics.
+  public let lyricsTiming: LyricsTimingRow?
 }
 
 /// Everything the menu draws, worked out from the settings, the board, and the stream.
@@ -137,8 +210,33 @@ public struct MenuModel: Equatable, Sendable {
   /// The lyric line beside the glyph, or nil when the glyph shows alone.
   public let barLine: BarLine?
 
-  /// Whether a track is playing now, not paused, stale or idle: the glyph's center is
-  /// filled while it is and hollow otherwise (a placeholder for an icon of its own).
+  /// The kit's dot over the glyph: attention's orange dot while something needs a look,
+  /// else none. The Monitor has no count and no red or gray dot of its own.
+  public var barDot: BarDot? { Self.barDot(attention: attention) }
+
+  /// What VoiceOver reads for this model's bar label (`spokenLabel(barLine:attention:)`).
+  public var spokenLabel: String {
+    Self.spokenLabel(barLine: barLine, attention: attention)
+  }
+
+  /// The dot for `attention`: the kit's orange attention dot, or none.
+  public static func barDot(attention: Bool) -> BarDot? {
+    attention ? .attention : nil
+  }
+
+  /// What VoiceOver reads for a bar label showing `barLine`, lit by `attention`: the app's
+  /// name, then the song line when there is one, then the kit's words for the dot when it
+  /// shows (`BarSpeech.words(for:)`), as every tray speaks it; the name alone when the
+  /// glyph shows bare and unlit.
+  public static func spokenLabel(barLine: BarLine?, attention: Bool) -> String {
+    let dotWords = barDot(attention: attention).map { BarSpeech.words(for: $0) }
+    let parts = [barLine?.spokenText, dotWords].compactMap(\.self)
+    guard !parts.isEmpty else { return Layout.displayName }
+    return "\(Layout.displayName): \(parts.joined(separator: ", "))"
+  }
+
+  /// Whether a track is playing now, not paused, stale or idle: the glyph's guitar is
+  /// opaque while it is and dimmed otherwise.
   public var playing: Bool {
     guard case .ready(let ready) = content, case .track(let line) = ready.nowPlaying else {
       return false
@@ -169,11 +267,11 @@ public struct MenuModel: Equatable, Sendable {
         settings: settings, status: feed.status, latest: feed.latest, now: now),
       health: board.rows, pageURL: settings.pageURL,
       tabletAddress: tabletAddress(board: board, settings: settings, hostName: hostName),
-      lyrics: nil)
+      lyrics: nil, lyricsTiming: nil)
     return MenuModel(attention: board.needsAttention, content: .ready(ready), barLine: nil)
   }
 
-  /// What Copy Page Address for a Tablet copies (`ReadyMenu.tabletAddress`).
+  /// What Copy Live Page Link copies (`ReadyMenu.tabletAddress`).
   private static func tabletAddress(
     board: HealthBoard, settings: MonitorSettings, hostName: String
   ) -> String? {

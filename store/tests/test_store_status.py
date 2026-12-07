@@ -67,7 +67,9 @@ class StatusCase(unittest.TestCase):
             port = kits.free_user_port()
         self.config = dataclasses.replace(self.config, port=port)
         store_config.write_config(home, self.config)
-        store_agents.install(self.kit.host, self.config)
+        store_agents.install(
+            self.kit.host, self.config, store_agents.agent_program(self.kit.host)
+        )
         self.state = store_config.state_dir(self.config)
         self.exported(hours_ago=1)
 
@@ -118,7 +120,7 @@ class HealthyTests(StatusCase):
         rows = dict(self.report().rows)
         self.assertEqual(
             rows["server plist"],
-            "$HOME/Library/LaunchAgents/local.listensmith.store.plist",
+            str(Path("$HOME/Library/LaunchAgents/local.listensmith.store.plist")),
         )
         self.assertEqual(rows["server agent"], "loaded")
         self.assertEqual(rows["export agent"], "loaded")
@@ -190,11 +192,14 @@ class ReasonTests(StatusCase):
         self.assert_reasons()
 
     def test_a_refused_token_file_names_the_rule(self) -> None:
-        os.chmod(self.token_file, 0o644)
+        if sys.platform == "win32":
+            self.token_file.write_text("bad\n", encoding="ascii", newline="\n")
+        else:
+            os.chmod(self.token_file, 0o644)
         reasons = self.report().reasons
-        self.assertEqual(len(reasons), 1)
-        self.assertEqual(reasons[0].kind, ATTENTION)
-        self.assertIn("owner only", reasons[0].text)
+        self.assertEqual([reason.kind for reason in reasons], [ATTENTION])
+        expected = "64 lowercase hex" if sys.platform == "win32" else "owner only"
+        self.assertIn(expected, reasons[0].text)
         self.assertEqual(dict(self.report().rows)["server"], "not asked: no token")
 
     def test_no_destination_needs_attention_and_says_how_to_set_one(self) -> None:
@@ -212,8 +217,9 @@ class ReasonTests(StatusCase):
     def test_an_export_record_that_cannot_be_read_needs_attention(self) -> None:
         (self.state / store_export.LAST_NAME).unlink()
         (self.state / store_export.LAST_NAME).mkdir()
+        kind = "PermissionError" if sys.platform == "win32" else "IsADirectoryError"
         self.assert_reasons(
-            Reason(ATTENTION, "the export record cannot be read (IsADirectoryError)")
+            Reason(ATTENTION, f"the export record cannot be read ({kind})")
         )
 
     def test_an_export_time_no_calendar_holds_needs_attention(self) -> None:
@@ -301,6 +307,7 @@ class DatabaseTests(StatusCase):
 class SessionTests(StatusCase):
     """One line per reason, the home folder as $HOME, and a check that never raises."""
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX token mode check")
     def test_one_line_per_reason_with_home_redacted(self) -> None:
         os.chmod(self.token_file, 0o644)
         self.rewrite(dataclasses.replace(self.config, export_destination=None))
@@ -469,7 +476,9 @@ class FrameTests(StatusCase):
     def test_the_home_is_written_as_the_shared_token(self) -> None:
         with mock.patch.object(store_report, "HOME_TOKEN", "~"):
             plist = dict(self.report().rows)["server plist"]
-        self.assertEqual(plist, "~/Library/LaunchAgents/local.listensmith.store.plist")
+        self.assertEqual(
+            plist, str(Path("~/Library/LaunchAgents/local.listensmith.store.plist"))
+        )
 
     def test_the_budget_is_the_shared_one(self) -> None:
         real = store_report.budgeted

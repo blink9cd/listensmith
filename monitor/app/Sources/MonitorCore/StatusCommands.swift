@@ -1,4 +1,5 @@
 import Foundation
+import struct MenubarKitCore.Command
 
 /// The four pieces whose health the menu can show, in the menu's order. The scrobbler's row
 /// shows only when the settings name a scrobbler.

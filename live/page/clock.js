@@ -1,5 +1,6 @@
-// The time header above the lyrics: elapsed / total, and the share played
-// that the hairline bar under it shows.
+// The timer's text (timer.js draws it under the cover): elapsed and total,
+// each on its own and together as the timer's accessible text, and the share
+// played that its hairline bar shows.
 import { untimedFraction } from "./scroll.js";
 
 const SECONDS_PER_MINUTE = 60;
@@ -28,22 +29,28 @@ export function formatClock(seconds) {
 }
 
 /**
- * What the time header shows at `positionSeconds`: its whole second (the
- * page writes the header only when that changes), its text, and the bar's
- * share played, null when the duration is unknown (then no bar is drawn).
+ * What the timer shows at `positionSeconds`: its whole second (the
+ * page writes the timer only when that changes), its accessible text
+ * (`elapsed / total`), the elapsed and total it draws either side of the bar
+ * (total "" when unknown), and the bar's share played, null when the
+ * duration is unknown (then neither the bar nor the total is drawn).
  * @param {number} positionSeconds
  * @param {number | undefined} durationSeconds
- * @returns {{second: number, text: string, progress: number | null}}
+ * @returns {{second: number, text: string, elapsed: string, total: string,
+ *   progress: number | null}}
  */
 export function timeHeader(positionSeconds, durationSeconds) {
   const second = Math.floor(positionSeconds);
   const elapsed = formatClock(positionSeconds);
   if (!durationSeconds || durationSeconds <= 0) {
-    return { second, text: elapsed, progress: null };
+    return { second, text: elapsed, elapsed, total: "", progress: null };
   }
+  const total = formatClock(durationSeconds);
   return {
     second,
-    text: `${elapsed} / ${formatClock(durationSeconds)}`,
+    text: `${elapsed} / ${total}`,
+    elapsed,
+    total,
     progress: untimedFraction(positionSeconds, durationSeconds),
   };
 }

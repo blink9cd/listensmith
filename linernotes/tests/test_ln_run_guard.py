@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
+import os
 import sqlite3
 import stat
 import unittest
@@ -74,8 +76,8 @@ class ItemGuardTest(RunCase):
             ),
         ):
             outcomes = ln_run.watch_pass(self.ctx(), out=self.out)
-        self.assertEqual(outcomes[-1].state, "failed")
-        self.assertEqual(outcomes[-1].detail, "KeyError")
+        (cover,) = [o for o in outcomes if o.key == "catalog-1700000001"]
+        self.assertEqual((cover.state, cover.detail), ("failed", "KeyError"))
         row = ln_cache.cover_row(self.cache, "catalog-1700000001")
         assert row is not None
         self.assertEqual(
@@ -116,6 +118,8 @@ class ItemGuardTest(RunCase):
                 "failed  Marigold Static  RuntimeError",
                 "sure  Velvet Orchard  found",
                 "1 sure, 0 review, 0 no match, 0 held, 1 failed, 0 skipped",
+                "albums: 0 sure, 0 review, 0 no match, 0 failed, 2 skipped",
+                "songs: 0 sure, 0 review, 0 no match, 0 failed, 0 skipped",
             ],
         )
 
@@ -124,10 +128,16 @@ class ItemGuardTest(RunCase):
     ) -> None:
         albums = self.home / "Albums"
         (albums / "Artist").mkdir(parents=True)
-        albums.chmod(0)
-        self.addCleanup(albums.chmod, 0o700)
+        if os.name == "posix":
+            albums.chmod(0)
+            self.addCleanup(albums.chmod, 0o700)
+            block: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+        else:
+            block = mock.patch.object(
+                ln_run, "_walk", side_effect=PermissionError("denied")
+            )
         err = io.StringIO()
-        with mock.patch.object(ln_artist, "fetch_artist") as fetch:
+        with block, mock.patch.object(ln_artist, "fetch_artist") as fetch:
             code = ln_run.bulk(
                 self.ctx(), albums, retry_failed=False, out=self.out, err=err
             )
@@ -238,7 +248,8 @@ class RunLockModeTest(unittest.TestCase):
             lock = ln_run._take_lock(path, lambda _seconds: None)
         assert lock is not None
         with lock:
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

@@ -3,7 +3,8 @@
 `artist_info` and `cover_for` read the cache through `ln_store_read`'s read-only opener,
 waiting up to `READ_TIMEOUT_S` for a lock, with the listener's overrides applied, so a
 summary or photo override shows without a fetch and removing it restores what was
-fetched. Neither creates the cache: with nothing held they answer None. `recent_albums`
+fetched. Neither creates the cache: with nothing held they answer None. `album_info`
+reads an album's notes the same way. `recent_albums`
 reads the store's newest albums the same way, for the live page's cover wall, and answers
 `()` with no store. `fetch_now` is the entry point for `playing_now`: it takes the run
 lock as a watch pass does and, finding it held, answers "skipped" at once rather than
@@ -23,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import ln_album_cache
 import ln_artist
 import ln_cache
 import ln_libs  # noqa: F401 - puts run_lock on sys.path
@@ -34,7 +36,15 @@ import ln_store_read
 from ln_http import Fetcher
 from ln_names import artist_key
 from ln_store_read import RecentAlbum
-from ln_types import ArtistOverride, ArtistSeed, Context, Credit, Outcome, Paths
+from ln_types import (
+    AlbumOverride,
+    ArtistOverride,
+    ArtistSeed,
+    Context,
+    Credit,
+    Outcome,
+    Paths,
+)
 
 import run_lock
 import store_config
@@ -160,6 +170,86 @@ def artist_info(paths: Paths, name: str) -> ArtistInfo | None:
     if row is None and override is None:
         return None
     return _merge(paths, row, override)
+
+
+@dataclass(frozen=True)
+class AlbumInfo:
+    """What is held for one album: its release group's year, tracks and Wikipedia summary.
+
+    `page_url` is the summary's Wikipedia page, its credit. `tracks` is the release's
+    titles in order, `()` when unknown. The contract of item 28's round two.
+    """
+
+    artist: str
+    album: str
+    state: str
+    mbid: str | None
+    year: int | None
+    summary: str | None
+    page_url: str | None
+    tracks: tuple[str, ...]
+
+
+def _album_state(row: sqlite3.Row | None, override: AlbumOverride | None) -> str:
+    """The album's state: a no-match ruling wins, then the row's, else pending."""
+    if override is not None and override.no_match:
+        return "no_match"
+    return PENDING if row is None else str(row["state"])
+
+
+def _merge_album(
+    row: sqlite3.Row | None,
+    override: AlbumOverride | None,
+    artist: str,
+    album: str,
+) -> AlbumInfo:
+    """A cached album row with any override laid over it; at least one is given."""
+    state = _album_state(row, override)
+    held = row if state == "sure" else None
+    mbid = held["mbid"] if held is not None else None
+    year = held["year"] if held is not None else None
+    summary = held["summary"] if held is not None else None
+    page = held["page_url"] if held is not None else None
+    tracks = ln_album_cache.tracks_of(held["tracks"]) if held is not None else ()
+    shown_artist = str(row["artist"]) if row is not None else ""
+    shown_album = str(row["album"]) if row is not None else ""
+    if override is not None:
+        shown_artist = shown_artist or override.artist or artist
+        shown_album = shown_album or override.album or album
+        if state != "no_match" and override.mbid is not None:
+            mbid = override.mbid
+        if override.summary is not None:
+            summary, page = override.summary, None
+    return AlbumInfo(
+        artist=shown_artist,
+        album=shown_album,
+        state=state,
+        mbid=mbid,
+        year=year,
+        summary=summary,
+        page_url=page,
+        tracks=tracks,
+    )
+
+
+def album_info(paths: Paths, artist: str, album: str) -> AlbumInfo | None:
+    """What is held for `album` by `artist`, overrides applied; None when nothing is.
+
+    It reads the cache read-only, waiting up to `READ_TIMEOUT_S`, and never creates it; a
+    cache from before album notes (no albums table) holds nothing.
+    """
+    key = ln_names.album_cover_key(artist, album)
+    override = ln_overrides.load(paths).albums.get(key)
+    conn = ln_store_read.open_readonly(paths.cache_db, timeout=READ_TIMEOUT_S)
+    row = None
+    if conn is not None:
+        try:
+            row = ln_album_cache.album_row(conn, key)
+        finally:
+            conn.close()
+    if row is None and override is None:
+        return None
+    return _merge_album(row, override, artist, album)
 
 
 def _cover_keys(

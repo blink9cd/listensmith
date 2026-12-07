@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import sys
 import unittest
 from pathlib import Path
@@ -72,30 +73,50 @@ class ImportFolderTest(unittest.TestCase):
         (folder / ".DS_Store").write_bytes(b"\0invented")
         (folder / "f").mkdir()
         (folder / "g.json").symlink_to(folder / "a.json")
-        gen.make_fifo(self, folder / "h.json")  # read, it would block the import
+        special = ("unknown", True, store_import.SKIPPED_SPECIAL)
+        expected = {
+            "a.json": ("listens", True, "1 accepted, 0 repeats, 0 conflicts"),
+            "b.json": ("unknown", False, store_import.UNKNOWN_SHAPE),
+            "c.json": ("unknown", False, store_ingest.NOT_JSON_MESSAGE),
+            "d.json": ("baseline", True, store_import.LOADED),
+            "e.txt": ("unknown", True, store_import.SKIPPED_FILE),
+            ".DS_Store": ("unknown", True, store_import.SKIPPED_FILE),
+            "f": ("unknown", True, store_import.SKIPPED_FOLDER),
+            "g.json": special,
+        }
+        if sys.platform != "win32":
+            gen.make_fifo(self, folder / "h.json")  # read, it would block the import
+            expected["h.json"] = special
         results = gen.import_bounded(self, folder)
         found = {r.path.name: (r.kind, r.ok, r.detail) for r in results}
-        special = ("unknown", True, store_import.SKIPPED_SPECIAL)
-        self.assertEqual(
-            found,
-            {
-                "a.json": ("listens", True, "1 accepted, 0 repeats, 0 conflicts"),
-                "b.json": ("unknown", False, store_import.UNKNOWN_SHAPE),
-                "c.json": ("unknown", False, store_ingest.NOT_JSON_MESSAGE),
-                "d.json": ("baseline", True, store_import.LOADED),
-                "e.txt": ("unknown", True, store_import.SKIPPED_FILE),
-                ".DS_Store": ("unknown", True, store_import.SKIPPED_FILE),
-                "f": ("unknown", True, store_import.SKIPPED_FOLDER),
-                "g.json": special,
-                "h.json": special,
-            },
-        )
+        self.assertEqual(found, expected)
         self.assertEqual([r.path.name for r in results], sorted(found))
 
     def test_a_named_fifo_or_an_oversized_file_is_refused_unread(self) -> None:
         folder = gen.temp_folder(self)
-        gen.make_fifo(self, folder / "queue.json")
         (folder / "big.json").write_bytes(b"[" + b" " * 9 + b"]")
+        if sys.platform == "win32":
+            (folder / "queue.json").write_bytes(b"{}")
+            fake_stat = mock.Mock(st_mode=stat.S_IFIFO | 0o600)
+            with (
+                mock.patch.object(store_generation, "MAX_READ_BYTES", 10),
+                mock.patch.object(store_generation.os, "fstat", return_value=fake_stat),
+            ):
+                [result] = gen.import_bounded(self, folder / "queue.json")
+                self.assertEqual((result.kind, result.ok), ("unknown", False))
+                self.assertEqual(
+                    result.detail,
+                    store_import.UNREADABLE + store_generation.NOT_REGULAR,
+                )
+            with mock.patch.object(store_generation, "MAX_READ_BYTES", 10):
+                [result] = gen.import_bounded(self, folder / "big.json")
+                self.assertEqual((result.kind, result.ok), ("unknown", False))
+                self.assertEqual(
+                    result.detail,
+                    store_import.UNREADABLE + store_generation.TOO_LARGE,
+                )
+            return
+        gen.make_fifo(self, folder / "queue.json")
         with mock.patch.object(store_generation, "MAX_READ_BYTES", 10):
             for name, reason in (
                 ("queue.json", store_generation.NOT_REGULAR),
@@ -116,6 +137,23 @@ class ImportFolderTest(unittest.TestCase):
         self.assertTrue(result.detail.startswith(store_import.UNREADABLE))
 
     def test_a_folder_that_cannot_be_listed_or_searched_is_unreadable(self) -> None:
+        if sys.platform == "win32":
+            folder = gen.temp_folder(self) / "closed"
+            folder.mkdir()
+            (folder / "a.json").write_bytes(b"{}")
+            with mock.patch.object(
+                Path, "iterdir", side_effect=PermissionError("denied")
+            ):
+                [result] = gen.import_all(fixtures.temp_store(self), folder)
+                self.assertEqual((result.kind, result.ok), ("unknown", False))
+                self.assertTrue(result.detail.startswith(store_import.UNREADABLE))
+            with mock.patch.object(
+                Path, "lstat", side_effect=PermissionError("denied")
+            ):
+                [result] = gen.import_all(fixtures.temp_store(self), folder)
+                self.assertEqual((result.kind, result.ok), ("unknown", False))
+                self.assertTrue(result.detail.startswith(store_import.UNREADABLE))
+            return
         for mode in (0, 0o400):  # neither listed nor searched, then listed only
             with self.subTest(mode=oct(mode)):
                 folder = gen.temp_folder(self) / "closed"

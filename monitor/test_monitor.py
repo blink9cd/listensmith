@@ -37,12 +37,14 @@ import atomic_write  # noqa: E402 - on sys.path once monitor is imported
 #: The number of test methods each grouped file under tests/ must yield. Restated rather
 #: than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_mon_agent.py": 43,
-    "test_mon_bundle.py": 9,
-    "test_mon_layout.py": 27,
+    "test_mon_agent.py": 15,
+    "test_mon_agent_env.py": 2,
+    "test_mon_bundle.py": 12,
+    "test_mon_icon_install.py": 2,
+    "test_mon_layout.py": 20,
     "test_mon_libs.py": 8,
     "test_mon_scrobbler.py": 5,
-    "test_mon_status.py": 30,
+    "test_mon_status.py": 28,
     "test_mon_swiftlint_copy.py": 4,
 }
 
@@ -119,18 +121,23 @@ class EntryPointTest(MainCase):
 class BuildAndInstallTest(MainCase):
     """build, install, and uninstall through main, and their exits."""
 
+    @unittest.skipIf(sys.platform == "win32", "monitor build needs POSIX make_private")
     def test_build_assembles_the_bundle(self) -> None:
         out = self.kit.home.parent / "out"
         out.mkdir()
         self.assertEqual(self.run_main("build", "--out", str(out)), 0)
         self.assertTrue((out / self.kit.layout.app_name).is_dir())
 
+    @unittest.skipIf(sys.platform == "win32", "monitor build needs POSIX make_private")
     def test_a_failed_build_is_exit_1_and_one_error_line(self) -> None:
         self.kit.tools.build_rc = 1
         out = self.kit.home.parent / "out"
         self.assertEqual(self.run_main("build", "--out", str(out)), 1)
         self.assertTrue(self.kit.err.getvalue().startswith("ERROR: swift build failed"))
 
+    @unittest.skipIf(
+        sys.platform == "win32", "monitor install needs POSIX make_private"
+    )
     def test_install_writes_settings_under_this_interpreter(self) -> None:
         self.kit.write_identity()
         with mock.patch.object(monitor, "INTERPRETER", str(self.kit.python)):
@@ -138,6 +145,9 @@ class BuildAndInstallTest(MainCase):
         settings = json.loads(self.kit.paths.settings_file.read_text(encoding="utf-8"))
         self.assertEqual(settings["python"], str(self.kit.python))
 
+    @unittest.skipIf(
+        sys.platform == "win32", "monitor install needs POSIX make_private"
+    )
     def test_install_writes_the_scrobbler_it_names(self) -> None:
         self.kit.write_identity()
         named = self.kit.home / "scrobbler.py"
@@ -165,6 +175,39 @@ class BuildAndInstallTest(MainCase):
         self.kit.install_app()
         self.assertEqual(self.run_main("uninstall"), 0)
         self.assertFalse(self.kit.paths.launch_agent_plist.exists())
+
+    def test_disable_switches_the_own_agent_off_and_keeps_it_loaded(self) -> None:
+        self.kit.install_app()
+        self.assertEqual(self.run_main("disable"), 0)
+        self.assertEqual(
+            self.kit.out.getvalue().strip(), "listensmith monitor: switched off"
+        )
+        self.assertIn(self.kit.layout.launchd_label, self.kit.disabled)
+        self.assertIn(self.kit.layout.launchd_label, self.kit.launchd.loaded)
+
+    def test_enable_switches_the_own_agent_on(self) -> None:
+        self.kit.install_app()
+        self.kit.disabled.add(self.kit.layout.launchd_label)
+        self.assertEqual(self.run_main("enable"), 0)
+        self.assertEqual(
+            self.kit.out.getvalue().strip(), "listensmith monitor: switched on"
+        )
+        self.assertNotIn(self.kit.layout.launchd_label, self.kit.disabled)
+
+    def test_enable_or_disable_with_untrusted_layout_is_exit_2_on_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            broken = Path(folder) / "layout.json"
+            atomic_write.replace_text(broken, "{")
+            with (
+                mock.patch.object(monitor, "LAYOUT_FILE", broken),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(self.run_main("disable"), 2)
+        self.assertTrue(
+            out.getvalue().startswith("listensmith monitor: could not switch off:")
+        )
+        self.assertTrue(err.getvalue().startswith("ERROR: "))
 
     def test_the_interpreter_is_this_processs_own(self) -> None:
         self.assertEqual(monitor.INTERPRETER, sys.executable)

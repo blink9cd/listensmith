@@ -91,7 +91,10 @@ class WatchPassTest(RunCase):
                 "catalog-1700000001", "Marigold Static", "Night Transit", "1700000001"
             ),
         )
-        self.assertEqual([o.state for o in outcomes], ["sure", "held"])
+        # The album waits: the stand-in artist has no MBID to look it up under.
+        self.assertEqual(
+            [o.state for o in outcomes], ["sure", "held", "skipped", "skipped"]
+        )
         self.assertGreater(ln_cache.get_cursor(self.cache), 0)
         self.assertIn("sure  Marigold Static  found", self.out.getvalue())
 
@@ -105,7 +108,9 @@ class WatchPassTest(RunCase):
             outcomes = ln_run.watch_pass(self.ctx(), out=self.out)
             first = ln_cache.get_cursor(self.cache)
             ln_run.watch_pass(self.ctx(), out=self.out)
-        self.assertEqual([o.state for o in outcomes], ["failed", "failed"])
+        self.assertEqual(
+            [o.state for o in outcomes], ["failed", "failed", "skipped", "skipped"]
+        )
         self.assertGreater(first, 0)
         artist.assert_called_once()  # the second pass found nothing new
 
@@ -321,6 +326,8 @@ class BulkTest(RunCase):
                 "sure  Marigold Static  found",
                 "sure  Velvet Orchard  found",
                 "2 sure, 0 review, 0 no match, 0 held, 0 failed, 0 skipped",
+                "albums: 0 sure, 0 review, 0 no match, 0 failed, 2 skipped",
+                "songs: 0 sure, 0 review, 0 no match, 0 failed, 0 skipped",
             ],
         )
 
@@ -342,7 +349,11 @@ class BulkTest(RunCase):
         self.assertEqual((code, calls), (0, []))
         self.assertEqual(
             self.out.getvalue().splitlines(),
-            ["0 sure, 0 review, 0 no match, 0 held, 0 failed, 1 skipped"],
+            [
+                "0 sure, 0 review, 0 no match, 0 held, 0 failed, 1 skipped",
+                "albums: 0 sure, 0 review, 0 no match, 0 failed, 1 skipped",
+                "songs: 0 sure, 0 review, 0 no match, 0 failed, 0 skipped",
+            ],
         )
 
     def test_retry_failed_reaches_fetch_artist(self) -> None:
@@ -370,7 +381,7 @@ class BulkTest(RunCase):
         self.assertEqual(self.out.getvalue(), "")
 
     def test_unreadable_files_are_named_as_the_walk_meets_them(self) -> None:
-        def walk(root: Path, *, on_skip: object) -> list[ArtistSeed]:
+        def walk(root: Path, *, on_skip: object, on_song: object) -> list[ArtistSeed]:
             assert callable(on_skip)
             on_skip("broken.mp3")
             return []

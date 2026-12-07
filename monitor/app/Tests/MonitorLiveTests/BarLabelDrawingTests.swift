@@ -12,16 +12,17 @@ private let inkFloor: CGFloat = 0.05
 /// How far either side of the slot's middle a centered mark's ink must reach, in points.
 private let middleBand: CGFloat = 3
 
-/// The label for `content` in `state`, drawn into a bitmap of its own size at one pixel per
-/// point.
+/// The label for `content` in `state`, drawn into a bitmap of its own size at `scale` pixels
+/// per point, one by default.
 @MainActor
 private func render(
-  _ content: LyricContent, _ state: BarPlayState = .playing, attention: Bool = false
+  _ content: LyricContent, _ state: BarPlayState = .playing, attention: Bool = false,
+  scale: CGFloat = 1
 ) -> NSBitmapImageRep {
   let image = Glyph.labeled(
-    Glyph.playingSymbol, line: BarLine(state: state, content: content), attention: attention)
-  let width = Int(image.size.width.rounded(.up))
-  let height = Int(image.size.height.rounded(.up))
+    playing: true, line: BarLine(state: state, content: content), attention: attention)
+  let width = Int((image.size.width * scale).rounded(.up))
+  let height = Int((image.size.height * scale).rounded(.up))
   guard
     let rep = NSBitmapImageRep(
       bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
@@ -38,7 +39,7 @@ private func render(
 /// The slot's left edge in the label: after the app's glyph and the gap.
 @MainActor
 private func slotStart() -> CGFloat {
-  Glyph.template(Glyph.playingSymbol).size.width + Glyph.lineGap
+  Glyph.template(playing: true).size.width + Glyph.lineGap
 }
 
 /// The strongest opacity in the columns `start..<end` of `rep`.
@@ -78,6 +79,69 @@ func everyContentDrawsInkInTheSlot(content: LyricContent) {
   }
   let short = render(.line("so"))
   #expect(peakInk(short, from: middle - middleBand, until: middle + middleBand) <= inkFloor)
+}
+
+/// The opacity at which a pixel counts as inked, for telling bars from the gap between them.
+private let barInk: CGFloat = 0.5
+
+/// How many pixels per point the barline test renders at, so a one-point bar spans whole
+/// pixels wherever it lands.
+private let fineScale: CGFloat = 4
+
+/// The runs of inked columns along the slot's middle row of `rep`, as widths, left to right.
+private func inkRuns(_ rep: NSBitmapImageRep, from start: CGFloat) -> [Int] {
+  let row = rep.pixelsHigh / 2
+  var runs: [Int] = []
+  var current = 0
+  for column in Int(start)..<rep.pixelsWide {
+    if (rep.colorAt(x: column, y: row)?.alphaComponent ?? 0) >= barInk {
+      current += 1
+    } else if current > 0 {
+      runs.append(current)
+      current = 0
+    }
+  }
+  return current > 0 ? runs + [current] : runs
+}
+
+/// The end mark draws as a final barline: across its middle, two inked runs with a blank gap
+/// between, the thin bar first and the thick one wider, never one solid square.
+@MainActor
+@Test func theEndMarkDrawsAThinBarThenAThickBar() {
+  let runs = inkRuns(render(.mark(.end), scale: fineScale), from: slotStart() * fineScale)
+  #expect(runs.count == 2)
+  if runs.count == 2 { #expect(runs[0] < runs[1]) }
+}
+
+/// The first and last rows of `rep` holding a pixel inked at `barInk` or more, in the
+/// columns from `start` on, top first; nil when none does.
+func inkedRows(_ rep: NSBitmapImageRep, from start: CGFloat = 0) -> ClosedRange<Int>? {
+  var rows: [Int] = []
+  for row in 0..<rep.pixelsHigh {
+    let columns = max(0, Int(start))..<rep.pixelsWide
+    if columns.contains(where: { (rep.colorAt(x: $0, y: row)?.alphaComponent ?? 0) >= barInk }) {
+      rows.append(row)
+    }
+  }
+  guard let first = rows.first, let last = rows.last else { return nil }
+  return first...last
+}
+
+/// Whether two inked spans start and end within one pixel of each other.
+func spansAgree(_ one: ClosedRange<Int>?, _ other: ClosedRange<Int>?) -> Bool {
+  guard let one, let other else { return false }
+  return abs(one.lowerBound - other.lowerBound) <= 1 && abs(one.upperBound - other.upperBound) <= 1
+}
+
+/// The barline stands as tall as the notes' ink, not their symbol's padded frame: drawn by the
+/// same path at the same size, its top and bottom rows match the gap's notes' within a pixel.
+@MainActor
+@Test func theBarlineMatchesTheNotesInk() {
+  let notes = inkedRows(render(.mark(.gap), scale: fineScale), from: slotStart() * fineScale)
+  let barline = inkedRows(render(.mark(.end), scale: fineScale), from: slotStart() * fineScale)
+  #expect(
+    spansAgree(notes, barline),
+    "notes \(String(describing: notes)), barline \(String(describing: barline))")
 }
 
 /// Paused, the pause symbol leads the slot; playing, nothing does, so a centered

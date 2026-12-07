@@ -30,10 +30,6 @@ import launchd_agent
 import rl_app
 import rl_host
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("the relay runs on POSIX only")  # pragma: only-on win32
-
 #: The ad hoc identity: codesign signs without a certificate, so no setting is read.
 AD_HOC: Final = "-"
 #: The tools the build runs.
@@ -67,20 +63,27 @@ def live_host(test: unittest.TestCase) -> rl_host.Host:
     """A host with the real tools and interpreter, a temporary home and no launchd."""
     home = _rl_fixtures.temp_home(test) / "home"
     home.mkdir()
+    if sys.platform == "win32":
+        uid = 0
+    else:
+        uid = os.getuid()
     return rl_host.Host(
         home=home,
-        uid=os.getuid(),
+        uid=uid,
         pid=os.getpid(),
         script=Path(rl_app.__file__).resolve(),
         clock=_rl_fixtures.FakeClock(),
         launchctl=launchd_agent.Launchctl(
-            run=refuse, uid=os.getuid(), clock=lambda: 0.0, sleep=lambda _: None
+            run=refuse, uid=uid, clock=lambda: 0.0, sleep=lambda _: None
         ),
         run=refuse,
         run_tool=rl_host.run_tool,
         interpreter=INTERPRETER,
         out=io.StringIO(),
         err=io.StringIO(),
+        # The live build installs no agent, so this is never read; it names a file
+        # beside the temporary home rather than the real /etc/fstab all the same.
+        fstab=home.parent / "fstab",
     )
 
 

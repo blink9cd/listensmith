@@ -4,8 +4,9 @@
 `launchctl` is a scripted `FakeLaunchd`, whose `run` is a scripted `FakeGit` and whose
 `fetch` is a `FakeFetch`, so no test reaches the real HOME, `~/Library/LaunchAgents`,
 launchd, a real repository or the network. The interpreter and script paths it names are
-invented and never run. The shapes follow the store's own host fixtures, copied rather than
-imported because those build the store's `Host`.
+invented and never run, and the store's `store_launcher` seam is moved off the enclosing checkout
+layout, so no kit install asks the real Listensmith Launcher. The shapes follow the store's
+own host fixtures, copied rather than imported because those build the store's `Host`.
 
 Entry point assumptions: imported only, after `_ln_fixtures`.
 """
@@ -21,18 +22,19 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import _ln_fixtures
 import ln_host
 
 import launchd_agent
+import store_launcher
 
+#: This process's uid, or an invented one on Windows where launchd never runs.
 if sys.platform == "win32":
-    # POSIX only, as ln_host is; also lets a win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("linernotes runs on POSIX only")
-
-#: This process's uid.
-UID: int = os.getuid()
+    UID: int = 1000
+else:
+    UID = os.getuid()
 #: A fixed, invented local time with its UTC offset.
 NOW: datetime = datetime(2026, 11, 9, 9, 30, tzinfo=timezone(timedelta(hours=-5)))
 #: NOW in epoch seconds, as the cache stores it.
@@ -135,6 +137,10 @@ def make_kit(
     launchd, git = FakeLaunchd(), FakeGit()
     fetch = _ln_fixtures.FakeFetch(dict(responses or {}))
     out, err = io.StringIO(), io.StringIO()
+    # The store's launcher seam is moved off the enclosing checkout layout, so the kit's installs
+    # build the direct form wherever the suite runs and never ask the real launcher CLI.
+    off_layout = home.parent / "checkout" / "store" / "src" / "store_launcher.py"
+    test.enterContext(mock.patch.object(store_launcher, "_LOCATION", off_layout))
     host = ln_host.Host(
         home=home,
         uid=UID,
@@ -146,5 +152,8 @@ def make_kit(
         fetch=_ln_fixtures.as_fetcher(fetch),
         out=out,
         err=err,
+        # Beside the home and absent unless a test writes it: an absent fstab reads as
+        # "no scratch volume", and the real /etc/fstab is never read.
+        fstab=home.parent / "fstab",
     )
     return Kit(host, home, launchd, git, fetch, out, err)

@@ -1,4 +1,4 @@
-"""mon_libs: the store's src and signed_app, each at its fixed place.
+"""mon_libs: the store's src and the menu-bar kit (`menubar_kit/`), each at its fixed place.
 
 The real tree is searched only read-only; every other tree is an invented one in a
 temporary folder.
@@ -39,27 +39,27 @@ class TreeCase(unittest.TestCase):
         return path
 
 
-class SignedAppFolderTest(TreeCase):
-    """signed_app is found at the repository root, and only there."""
+class KitFolderTest(TreeCase):
+    """The menu-bar kit is found at the repository root, and only there."""
 
     def test_finds_the_real_folder_from_this_file(self) -> None:
-        folder = mon_libs.signed_app_folder(_SRC)
-        self.assertTrue((folder / "signed_app.py").is_file())
+        folder = mon_libs.kit_folder(_SRC)
+        self.assertTrue((folder / "menubar_kit.py").is_file())
 
     def test_a_folder_above_the_root_is_never_taken(self) -> None:
-        self.touch("signed_app/signed_app.py")
+        self.touch("menubar_kit/menubar_kit.py")
         with self.assertRaises(ImportError):
-            mon_libs.signed_app_folder(self.root / "project/monitor/src/mon_libs.py")
+            mon_libs.kit_folder(self.root / "project/monitor/src/mon_libs.py")
 
     def test_the_folder_at_the_root(self) -> None:
-        found = self.touch("signed_app/signed_app.py")
+        found = self.touch("menubar_kit/menubar_kit.py")
         start = self.root / "monitor/src/mon_libs.py"
-        self.assertEqual(mon_libs.signed_app_folder(start), found.parent)
+        self.assertEqual(mon_libs.kit_folder(start), found.parent)
 
     def test_a_tree_without_one_raises_import_error(self) -> None:
         with self.assertRaises(ImportError) as caught:
-            mon_libs.signed_app_folder(self.root / "a" / "b" / "c.py")
-        self.assertIn("signed_app", str(caught.exception))
+            mon_libs.kit_folder(self.root / "a" / "b" / "c.py")
+        self.assertIn("menubar_kit", str(caught.exception))
 
 
 class StoreSrcFolderTest(TreeCase):
@@ -81,6 +81,9 @@ class BootstrapTest(unittest.TestCase):
         import app_bundle  # noqa: F401 - the import is the assertion
         import atomic_write  # noqa: F401 - the import is the assertion
         import launchd_agent  # noqa: F401 - the import is the assertion
+        import mk_agent  # noqa: F401 - the import is the assertion
+        import mk_layout  # noqa: F401 - the import is the assertion
+        import mk_status  # noqa: F401 - the import is the assertion
         import store_report  # noqa: F401 - the import is the assertion
         import swgate_signing  # noqa: F401 - the import is the assertion
 

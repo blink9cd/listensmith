@@ -11,7 +11,7 @@ Entry point assumptions: imported only, with `src/` on `sys.path`; no side effec
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 #: What a page shows for the followed player (`rl_feed`).
 ShownState = Literal["playing", "paused", "stale", "idle"]
@@ -19,6 +19,14 @@ ShownState = Literal["playing", "paused", "stale", "idle"]
 ContentType = Literal["image/jpeg", "image/png"]
 #: How much lyrics a track has, as a `now` event names it.
 LyricsKind = Literal["timed", "untimed", "none"]
+#: The furthest either lyrics offset moves the stamps, in ms: an `.lrc`'s `[offset:]`
+#: tag and the saved nudge are each clamped to this many either way (item 46).
+OFFSET_LIMIT_MS: Final = 60_000
+
+
+def clamp_offset_ms(ms: int) -> int:
+    """`ms` clamped to `-OFFSET_LIMIT_MS`..`OFFSET_LIMIT_MS`."""
+    return max(-OFFSET_LIMIT_MS, min(OFFSET_LIMIT_MS, ms))
 
 
 @dataclass(frozen=True)
@@ -40,9 +48,15 @@ class Line:
 
 @dataclass(frozen=True)
 class TimedLyrics:
-    """Lyrics with a time per line: at least one line, in time order."""
+    """Lyrics with a time per line: at least one line, in time order.
+
+    `lines` hold the stamps as written. `tag_ms` is the `.lrc`'s `[offset:]` tag, already
+    clamped, 0 for SYLT or no tag; the stamps are shifted only when served
+    (`rl_offsets.shift_lyrics`), so the tag and the saved nudge clamp at 0 together.
+    """
 
     lines: tuple[Line, ...]
+    tag_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -105,12 +119,36 @@ class NowRecord:
 
 @dataclass(frozen=True)
 class TrackInfo:
-    """What the relay holds for a shown track: its opaque key and which routes answer."""
+    """What the relay holds for a shown track: its opaque key and which routes answer.
+
+    `artist_panel` is the page's fallback step (no lyrics, and an artist record worth a
+    panel); `artist` says only that such a record exists, lyrics or not, which is when
+    `/artist/<key>` answers (P13). `lyrics_offset_ms` is the track's saved nudge, 0 when
+    none (`rl_offsets`). `album` says linernotes holds album notes worth showing for the
+    track's artist and album, which is when `/album/<key>` answers; `song` likewise for
+    song notes and `/song/<key>`.
+    """
 
     key: str
     lyrics: LyricsKind
     art: bool
     artist_panel: bool
+    artist: bool
+    lyrics_offset_ms: int = 0
+    album: bool = False
+    song: bool = False
+
+
+@dataclass(frozen=True)
+class TrackNames:
+    """The names a shown track was played under: its record's artist, album, and title.
+
+    `album` is None when the record names none. Track facts counts plays by these.
+    """
+
+    artist: str
+    album: str | None
+    title: str
 
 
 @dataclass(frozen=True)
@@ -118,7 +156,8 @@ class View:
     """What every page shows.
 
     `position_s` is already advanced to the send time (`rl_relay`'s clock rebase);
-    `record` is None only when idle.
+    `record` is None only when idle. `ended` is the relay's one end signal, which every
+    page shows and none computes (`rl_feed.is_ended`); an idle view is never ended.
     """
 
     state: ShownState
@@ -126,6 +165,7 @@ class View:
     rate: float
     record: NowRecord | None
     track: TrackInfo | None
+    ended: bool
 
 
 def without_none(values: dict[str, object]) -> dict[str, object]:
@@ -154,11 +194,15 @@ def track_json(record: NowRecord) -> dict[str, object]:
 def view_json(view: View) -> dict[str, object]:
     """The JSON object a `now` event carries for `view`; an idle view is its state alone.
 
-    Keys whose value is None are omitted, so a view without track info carries no key,
-    and one without a record no track.
+    Every view, idle too, also carries `ended`. Keys whose value is None are omitted, so
+    a view without track info carries no key, and one without a record no track.
+    `lyrics_offset_ms` is carried only when the track's saved nudge is not 0: a client
+    reads a missing one as 0 (item 46), and every view sample stays as it was. `album`
+    and `song` are each carried only when true, as the page reads a missing one as false
+    (item 28).
     """
     if view.state == "idle":
-        return {"state": "idle"}
+        return {"state": "idle", "ended": view.ended}
     info, record = view.track, view.record
     return without_none(
         {
@@ -170,5 +214,12 @@ def view_json(view: View) -> dict[str, object]:
             "lyrics": None if info is None else info.lyrics,
             "art": None if info is None else info.art,
             "artist_panel": None if info is None else info.artist_panel,
+            "artist": None if info is None else info.artist,
+            "lyrics_offset_ms": None
+            if info is None or info.lyrics_offset_ms == 0
+            else info.lyrics_offset_ms,
+            "album": True if info is not None and info.album else None,
+            "song": True if info is not None and info.song else None,
+            "ended": view.ended,
         }
     )

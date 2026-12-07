@@ -1,4 +1,6 @@
 import Foundation
+import protocol MenubarKitCore.Cancellable
+import protocol MenubarKitCore.MenubarClock
 
 /// How the event stream stands.
 public enum FeedStatus: Equatable, Sendable {
@@ -44,7 +46,7 @@ public final class NowPlayingFeed {
 
   private let url: URL
   private let source: any EventSource
-  private let clock: any MonitorClock
+  private let clock: any MenubarClock
   /// The open stream or the scheduled retry, whichever is current.
   private var handle: (any Cancellable)?
   /// Bumped on every connect and stop, so a handler from an older stream does nothing.
@@ -55,7 +57,7 @@ public final class NowPlayingFeed {
   private var parser = SSEParser()
 
   /// A feed of `settings`' event stream through `source`, retrying on `clock`.
-  public init(settings: MonitorSettings, source: any EventSource, clock: any MonitorClock) {
+  public init(settings: MonitorSettings, source: any EventSource, clock: any MenubarClock) {
     url = settings.eventsURL
     self.source = source
     self.clock = clock

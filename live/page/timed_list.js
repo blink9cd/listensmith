@@ -1,22 +1,23 @@
 // The timed lyrics list: each line as a list item, its words in spans, and
 // the marks drawn in place of what has no words: the intro mark before the
-// first sung line, the gap mark for a wordless line after it, and the end
-// mark after the last line. The lyrics pane (lyrics_pane.js) moves it.
-import { endMarkMs } from "./lyrics.js";
-import { element } from "./panes.js";
+// first sung line, the gap mark for a wordless line after it and for the
+// outro once the last line is sung, and the end mark, a drawn final barline,
+// closing the list. The lyrics pane (lyrics_pane.js) moves it, and lights the
+// end mark only when the view says the track ended.
+import { outroGapMs } from "./lyrics.js";
+import { barline, element } from "./panes.js";
 
 /** @typedef {import("./lyrics.js").Line} Line */
 
-/** The end mark after the last line, the square the Monitor shows too. */
-const END_MARK = "■";
 /**
  * What a wordless line mid-song draws instead of a blank line: a row of three
- * notes, a pause that lasts a while.
+ * notes, a pause that lasts a while. Untimed text draws it under itself too,
+ * until the track ends (lyrics_pane.js).
  */
-const GAP_MARK = "♪ ♪ ♪";
+export const GAP_MARK = "♪ ♪ ♪";
 /**
  * What a wordless line before the first sung line draws: one note, drawn large
- * (live.css) so the intro fills the band above the first line.
+ * (views.css) so the intro fills the band above the first line.
  */
 const INTRO_MARK = "♪";
 
@@ -26,7 +27,7 @@ const INTRO_MARK = "♪";
  * @param {Line} line
  * @returns {boolean}
  */
-function isWordless(line) {
+export function isWordless(line) {
   // A record is data from the relay: anything but a list draws the line whole.
   const stamped = Array.isArray(line.words) ? line.words : [];
   const shown = stamped.length > 0 ? stamped.map((w) => w.text) : [line.text];
@@ -80,27 +81,59 @@ export function withIntro(lines) {
 }
 
 /**
- * The timed list: every line as shown (`withIntro`), then the end mark, a
- * square, timed from the lines as given so the intro never moves it. Lines
- * that are not a list draw the end mark alone.
+ * The wordless line that draws the outro gap mark once the last shown line
+ * has been sung, timed from the lines as given so the intro never moves it;
+ * at 0:00 when there are no lines at all. None when the last shown line is
+ * already wordless: its own gap mark covers the outro.
+ * @param {Line[]} lines  as given
+ * @param {Line[]} shown  as shown (`withIntro`)
+ * @returns {Line | null}
+ */
+function outroLine(lines, shown) {
+  const last = shown.at(-1);
+  if (last && isWordless(last)) {
+    return null;
+  }
+  return { ms: last ? outroGapMs(lines) : 0, text: "" };
+}
+
+/**
+ * The lines the timed list draws, in order: every line as shown
+ * (`withIntro`), then the outro gap mark (`outroLine`). The end mark has no
+ * stamp: no position makes it current, only the view's `ended`. Lines that
+ * are not a list give the outro gap mark alone. The lyrics header
+ * (lyrics_header.js) reads these too, so it follows the line the pane lights.
+ * @param {Line[] | undefined} given
+ * @returns {Line[]}
+ */
+export function shownStamps(given) {
+  const lines = Array.isArray(given) ? given : [];
+  const shown = withIntro(lines);
+  const outro = outroLine(lines, shown);
+  return outro ? [...shown, outro] : shown;
+}
+
+/**
+ * The timed list: the drawn lines (`shownStamps`), then the end mark.
  * @param {Document} doc
  * @param {Line[] | undefined} given
  */
 export function timedList(doc, given) {
-  const lines = Array.isArray(given) ? given : [];
-  const shown = withIntro(lines);
+  const stamps = shownStamps(given);
   const body = element(doc, "ol", "lyrics-timed");
   // The wordless line before the first sung one is the intro; none sung, none is.
-  const firstSung = shown.findIndex((line) => !isWordless(line));
-  const built = shown.map((line, index) =>
+  // The outro line comes after every sung one, so it never moves this index.
+  const firstSung = stamps.findIndex((line) => !isWordless(line));
+  const built = stamps.map((line, index) =>
     lineItem(doc, line, index < firstSung),
   );
-  const mark = element(doc, "li", "end-mark", END_MARK);
+  const mark = element(doc, "li", "end-mark");
   mark.setAttribute("aria-hidden", "true");
+  mark.append(barline(doc));
   body.append(...built.map((entry) => entry.item), mark);
   return {
     body,
-    stamps: [...shown, { ms: endMarkMs(lines), text: END_MARK }],
+    stamps,
     items: [...built.map((entry) => entry.item), mark],
     words: [...built.map((entry) => entry.words), []],
   };

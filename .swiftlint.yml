@@ -1,8 +1,9 @@
 ---
-# The SwiftLint rule set for the Monitor's Swift package: SwiftLint's own defaults, with
-# ONLY the default rules that contradict swift-format's default output aligned or
-# disabled. SwiftLint reads the nearest .swiftlint.yml above the files it lints, so this
-# file at the repository root is the one it finds for monitor/app.
+# The SwiftLint rule set for the Swift packages, the Monitor's and the menu-bar kit's:
+# SwiftLint's own defaults, with ONLY the default rules that contradict swift-format's
+# default output aligned or disabled. SwiftLint reads the nearest .swiftlint.yml above the
+# files it lints, so this file at the repository root is the one it finds for monitor/app
+# and menubar_kit/swift.
 #
 # swift-format writes the layout and SwiftLint then judges it, so a SwiftLint default
 # that rejects swift-format's output fails every formatted file and leaves a per-line

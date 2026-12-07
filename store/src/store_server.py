@@ -298,7 +298,10 @@ class StoreHandler(store_deadline.DeadlineHandler):
         `Token`. The shape gate in `read_body` and `token_is_valid` both read this, so
         a header is never valid on one path and refused on the other.
         """
-        return self.headers.get("Authorization", "").strip(_FIELD_WHITESPACE)
+        headers = self.headers.get_all("Authorization") or []
+        if len(headers) != 1:
+            return ""
+        return headers[0].strip(_FIELD_WHITESPACE)
 
     def token_is_valid(self) -> bool:
         """True when `Authorization` carries the store's token, compared in constant time."""

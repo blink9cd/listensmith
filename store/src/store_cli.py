@@ -34,6 +34,7 @@ import store_agents
 import store_config
 import store_correct
 import store_db
+import store_destination
 import store_export
 import store_import
 import store_report
@@ -287,12 +288,14 @@ def run_install(host: Host, args: argparse.Namespace) -> int:
     store_config.refuse_linked_worktree(
         host.script, host.run, store_agents.InstallError
     )
-    store_config.prepare_export_destination(config.export_destination, "install")
+    # Before anything is written: a launcher present but not healthy refuses here.
+    program = store_agents.agent_program(host)
+    store_destination.prepare_export_destination(config.export_destination, "install")
     store_config.write_config(host.home, config)
     if load(host) != config:
         raise ConfigError("the config read back differs from the one written")
     store_token.ensure_token(store_token.token_path(host.home), uid=host.uid)
-    store_agents.install(host, config)
+    store_agents.install(host, config, program)
     say(host, f"installed: {store_agents.SERVER_LABEL} and {store_agents.EXPORT_LABEL}")
     return EXIT_OK
 

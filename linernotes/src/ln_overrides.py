@@ -1,11 +1,12 @@
 """The listener's overrides file (`overrides.toml`) and the files it points at.
 
 The file holds the listener's rulings: an MBID or a no-match for an artist, a summary of their
-own, a photo and its credit, and a cover image for an album. It is TOML the listener may edit
+own, a photo and its credit, a cover image for an album, and album or song note overrides
+(`ln_overrides_notes`). It is TOML the listener may edit
 by hand (comments survive a read, though not a `save`, which rewrites the file whole). `load`
 refuses a bad entry with an `OverrideError` that names the entry and never quotes the value;
-the CLI prints it as one `ERROR:` line. `render` is deterministic (artists then covers,
-sorted by key), so `parse(render(x)) == x`.
+the CLI prints it as one `ERROR:` line. `render` is deterministic (artists, covers, albums,
+then songs, sorted by key), so `parse(render(x)) == x`.
 
 The listener's images are copied into `overrides/` by `copy_in`, which checks the suffix,
 the size and the magic bytes first; a summary file's text is read by `read_summary` and
@@ -27,10 +28,11 @@ import ln_libs  # noqa: F401 - puts the store and the shared libraries on sys.pa
 import atomic_write
 import ln_musicbrainz
 import ln_names
+import ln_overrides_notes
 import store_config
 from ln_http import is_image
 from ln_names import artist_key
-from ln_types import ArtistOverride, Overrides, Paths
+from ln_types import AlbumOverride, ArtistOverride, Overrides, Paths, SongOverride
 
 SUMMARY_MAX_BYTES: Final = 64 * 1024
 #: The largest overrides file `load` reads; a hand-edited file past it is refused unread.
@@ -160,6 +162,13 @@ def validate(overrides: Overrides) -> None:
     for key, image in overrides.covers.items():
         _check_cover(key, image)
         _check_encodes(_entry("cover", key), (key, image))
+    ln_overrides_notes.validate_notes(
+        overrides,
+        entry_of=_entry,
+        check_bare=_check_bare,
+        check_encodes=_check_encodes,
+        err=OverrideError,
+    )
 
 
 def _check_encodes(entry: str, values: tuple[str | None, ...]) -> None:
@@ -205,7 +214,7 @@ def parse(text: str) -> Overrides:
         # tomllib parses nested arrays and tables recursively, so a few thousand levels
         # exhaust the stack; that is a bad file, not a crash.
         raise OverrideError("overrides file is nested too deeply") from None
-    unknown = sorted(set(document) - {"artist", "cover"})
+    unknown = sorted(set(document) - {"artist", "cover", "album", "song"})
     if unknown:
         raise OverrideError(f"{_entry('section', unknown[0])}: not a known section")
     artists: dict[str, ArtistOverride] = {}
@@ -220,7 +229,29 @@ def parse(text: str) -> Overrides:
     covers = {
         k: _cover_from_table(k, t) for k, t in _section(document, "cover").items()
     }
-    return Overrides(artists=artists, covers=covers)
+    albums = {
+        k: ln_overrides_notes.album_from_table(
+            k,
+            t,
+            entry_of=_entry,
+            typed=_typed,
+            check_bare=_check_bare,
+            err=OverrideError,
+        )
+        for k, t in _section(document, "album").items()
+    }
+    songs = {
+        k: ln_overrides_notes.song_from_table(
+            k,
+            t,
+            entry_of=_entry,
+            typed=_typed,
+            check_bare=_check_bare,
+            err=OverrideError,
+        )
+        for k, t in _section(document, "song").items()
+    }
+    return Overrides(artists=artists, covers=covers, albums=albums, songs=songs)
 
 
 def load(paths: Paths) -> Overrides:
@@ -256,12 +287,20 @@ def _artist_lines(override: ArtistOverride) -> list[str]:
 
 
 def render(overrides: Overrides) -> str:
-    """The overrides as TOML: artists then covers, each sorted by key; validated first."""
+    """The overrides as TOML: artists, covers, albums, then songs, each sorted by key."""
     validate(overrides)
     blocks = [_artist_lines(overrides.artists[k]) for k in sorted(overrides.artists)]
     for key in sorted(overrides.covers):
         image = store_config.toml_string(overrides.covers[key])
         blocks.append([f"[cover.{store_config.toml_string(key)}]", f"image = {image}"])
+    blocks += [
+        ln_overrides_notes.album_lines(overrides.albums[k])
+        for k in sorted(overrides.albums)
+    ]
+    blocks += [
+        ln_overrides_notes.song_lines(overrides.songs[k])
+        for k in sorted(overrides.songs)
+    ]
     return "".join("\n".join(block) + "\n\n" for block in blocks).rstrip("\n") + (
         "\n" if blocks else ""
     )
@@ -295,7 +334,10 @@ def with_artist(overrides: Overrides, override: ArtistOverride) -> Overrides:
         photo_credit=_first(override.photo_credit, old.photo_credit if old else None),
     )
     return Overrides(
-        artists={**overrides.artists, key: merged}, covers=overrides.covers
+        artists={**overrides.artists, key: merged},
+        covers=overrides.covers,
+        albums=overrides.albums,
+        songs=overrides.songs,
     )
 
 
@@ -308,7 +350,24 @@ def with_cover(overrides: Overrides, key: str, file_name: str) -> Overrides:
     """`overrides` with the cover `key` set to the image `file_name`."""
     _check_cover(key, file_name)
     return Overrides(
-        artists=overrides.artists, covers={**overrides.covers, key: file_name}
+        artists=overrides.artists,
+        covers={**overrides.covers, key: file_name},
+        albums=overrides.albums,
+        songs=overrides.songs,
+    )
+
+
+def with_album(overrides: Overrides, override: AlbumOverride) -> Overrides:
+    """`overrides` with `override` merged into any entry for the same album."""
+    return ln_overrides_notes.merge_album(
+        overrides, override, entry_of=_entry, check_bare=_check_bare, err=OverrideError
+    )
+
+
+def with_song(overrides: Overrides, override: SongOverride) -> Overrides:
+    """`overrides` with `override` merged into any entry for the same song."""
+    return ln_overrides_notes.merge_song(
+        overrides, override, entry_of=_entry, check_bare=_check_bare, err=OverrideError
     )
 
 

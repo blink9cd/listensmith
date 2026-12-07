@@ -18,7 +18,7 @@ import os
 import subprocess
 import sys
 import unittest
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -28,11 +28,18 @@ import _rl_fixtures
 import rl_host
 
 import launchd_agent
+import rl_libs
 
+# signed_app's fixtures, in the tests/ folder of the signed_app rl_libs found.
+sys.path.insert(0, str(rl_libs.signed_app_folder(Path(rl_libs.__file__)) / "tests"))
+
+from _app_fixtures import IconTools  # noqa: E402 - import follows the sys.path bootstrap above
+
+#: This process's uid, or an invented one on Windows where launchd never runs.
 if sys.platform == "win32":
-    # POSIX only, as rl_host is; also lets a win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("the relay runs on POSIX only")
-
+    UID: Final[int] = 1000
+else:
+    UID = os.getuid()
 #: launchctl print's answer for a label it does not hold.
 ABSENT_RC: Final[int] = launchd_agent.PRINT_ABSENT_RC
 #: An invented pid, naming the app build's staging folder.
@@ -99,7 +106,7 @@ class FakeLaunchd:
     def launchctl(self) -> launchd_agent.Launchctl:
         """The Launchctl a host hands launchd_agent."""
         return launchd_agent.Launchctl(
-            run=self.run, uid=os.getuid(), clock=self.clock, sleep=self.sleep
+            run=self.run, uid=UID, clock=self.clock, sleep=self.sleep
         )
 
 
@@ -147,6 +154,26 @@ class Kit:
     #: The app build's tools and the invented interpreter it copies.
     tools: _rl_app_fixtures.FakeTools
     interpreter: rl_host.Interpreter
+    #: The icon tools' fake, which sits in front of `tools` in the host's run_tool.
+    icons: EnvIconTools
+
+
+@dataclass
+class EnvIconTools(IconTools):
+    """`IconTools`, for a tool seam that also takes ``env``: only the other tools get it."""
+
+    def run(  # type: ignore[override]  # adds an optional env, which the base never passes
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """An icon tool's answer; any other call goes on to `base` with its `env`."""
+        if Path(argv[0]).name in ("inkscape", "sips", "iconutil"):
+            return super().run(argv, cwd=cwd, timeout=timeout)
+        return self.base(argv, cwd=cwd, timeout=timeout, env=env)
 
 
 def make_kit(test: unittest.TestCase) -> Kit:
@@ -159,19 +186,23 @@ def make_kit(test: unittest.TestCase) -> Kit:
     launchd, git, clock = FakeLaunchd(), FakeGit(), _rl_fixtures.FakeClock()
     out, err = io.StringIO(), io.StringIO()
     tools = _rl_app_fixtures.FakeTools()
+    icons = EnvIconTools(tools.run)
     interpreter = _rl_app_fixtures.make_interpreter(home.parent / "interpreter")
     _rl_app_fixtures.write_signing_config(home)
     host = rl_host.Host(
         home=home,
-        uid=os.getuid(),
+        uid=UID,
         pid=PID,
         script=home.parent / "checkout" / "relay" / "relay.py",
         clock=clock,
         launchctl=launchd.launchctl(),
         run=git.run,
-        run_tool=tools.run,
+        run_tool=icons.run,
         interpreter=interpreter,
         out=out,
         err=err,
+        # Beside the home and absent unless a test writes it: an absent fstab reads as
+        # "no scratch volume", and the real /etc/fstab is never read.
+        fstab=home.parent / "fstab",
     )
-    return Kit(host, home, launchd, git, clock, out, err, tools, interpreter)
+    return Kit(host, home, launchd, git, clock, out, err, tools, interpreter, icons)

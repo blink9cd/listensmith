@@ -24,13 +24,12 @@ import store_token  # noqa: E402 - on sys.path once fixtures is imported
 from hypothesis import given  # noqa: E402 - after the bootstrap
 from hypothesis import strategies as st  # noqa: E402 - after the bootstrap
 
-if sys.platform == "win32":
-    # POSIX only, as the store is; also lets the win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("the listen store runs on POSIX only")
-
 #: An invented token of the right shape, written by the tests that plant a file.
 FAKE_TOKEN = "0123456789abcdef" * 4
-UID = os.getuid()
+if sys.platform == "win32":
+    UID = 1000
+else:
+    UID = os.getuid()
 #: Rounds of the two-caller race: one round can pass by luck, a run of them cannot.
 RACE_ROUNDS = 20
 #: How long a racing caller waits for its partner: bounds a hang, never a healthy round.
@@ -89,8 +88,9 @@ class EnsureTokenTest(unittest.TestCase):
     def test_the_file_and_folder_are_owner_only(self) -> None:
         path = store_token.token_path(temp_home(self))
         store_token.ensure_token(path, uid=UID)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
     def test_a_second_call_returns_the_same_token(self) -> None:
         path = store_token.token_path(temp_home(self))
@@ -108,7 +108,8 @@ class EnsureTokenTest(unittest.TestCase):
         home = temp_home(self)
         (home / "own").mkdir(mode=0o700)
         store_token.ensure_token(home / "own" / "token", uid=UID)
-        self.assertEqual(stat.S_IMODE((home / "own").stat().st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE((home / "own").stat().st_mode), 0o700)
 
     def test_a_file_made_while_writing_wins(self) -> None:
         # Another process creating the file between the check and the link: its token
@@ -158,10 +159,12 @@ class ReadTokenRefusalTest(unittest.TestCase):
         self.assertNotIn(FAKE_TOKEN, message)
         self.assertNotIn("not-a-token", message)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
     def test_a_group_readable_file(self) -> None:
         path = plant(temp_home(self) / "token", FAKE_TOKEN.encode(), mode=0o640)
         self.assert_refused(path, "mode")
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW")
     def test_a_symlink(self) -> None:
         home = temp_home(self)
         target = plant(home / "real", FAKE_TOKEN.encode())
@@ -173,8 +176,21 @@ class ReadTokenRefusalTest(unittest.TestCase):
         path.mkdir(mode=0o700)
         self.assert_refused(path, "regular file")
 
+    def test_a_directory_open_error_reports_regular_file(self) -> None:
+        # Windows refuses os.open on a folder with PermissionError.
+        path = temp_home(self) / "token"
+        path.mkdir(mode=0o700)
+        error = PermissionError(13, "denied", str(path))
+        self.assertEqual(store_token.open_refusal(error), "must be a regular file")
+
     def test_a_fifo_is_refused_without_blocking(self) -> None:
         path = temp_home(self) / "token"
+        if sys.platform == "win32":
+            plant(path, FAKE_TOKEN.encode())
+            fake_stat = mock.Mock(st_mode=stat.S_IFIFO | 0o600)
+            with mock.patch.object(store_token.os, "fstat", return_value=fake_stat):
+                self.assert_refused(path, "regular file")
+            return
         os.mkfifo(path, 0o600)
         self.assert_refused(path, "regular file")
 
@@ -186,6 +202,7 @@ class ReadTokenRefusalTest(unittest.TestCase):
         path = plant(temp_home(self) / "token", b"not-a-token\n")
         self.assert_refused(path, "64 lowercase hex")
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX file ownership")
     def test_another_owner(self) -> None:
         path = plant(temp_home(self) / "token", FAKE_TOKEN.encode())
         self.assert_refused(path, "owned", uid=UID + 1)
@@ -200,6 +217,25 @@ class ReadTokenRefusalTest(unittest.TestCase):
     def test_one_trailing_newline_is_allowed(self) -> None:
         path = plant(temp_home(self) / "token", FAKE_TOKEN.encode() + b"\n")
         self.assertEqual(store_token.read_token(path, uid=UID), FAKE_TOKEN)
+
+
+class ModeRefusalTest(unittest.TestCase):
+    """`mode_refusal` checks type, ownership, and mode bits directly on every platform."""
+
+    def test_mode_refusal_rules(self) -> None:
+        self.assertIsNone(store_token.mode_refusal(stat.S_IFREG | 0o600, 1000, 1000))
+        self.assertEqual(
+            store_token.mode_refusal(stat.S_IFDIR | 0o700, 1000, 1000),
+            "must be a regular file",
+        )
+        self.assertEqual(
+            store_token.mode_refusal(stat.S_IFREG | 0o600, 1001, 1000),
+            "must be owned by the current user",
+        )
+        self.assertIn(
+            "mode is 640",
+            store_token.mode_refusal(stat.S_IFREG | 0o640, 1000, 1000) or "",
+        )
 
 
 class TokenTextTest(unittest.TestCase):

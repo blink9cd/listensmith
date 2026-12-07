@@ -2,6 +2,8 @@ import Foundation
 import MonitorCore
 import Testing
 
+import protocol MenubarKitCore.Cancellable
+
 @testable import MonitorLive
 
 /// What one live fetch delivered: every outcome `done` was called with.

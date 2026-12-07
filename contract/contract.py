@@ -63,6 +63,8 @@ BASE_URI = "https://listensmith.invalid/contract/1/"
 # itself lives only in that file, so the scrobbler's copy carries it too; MAX_LISTEN_SIZE
 # below is read from it.
 LISTEN_LIMIT_KEY: Final = "max_listen_size"
+# The defaults.json key holding the relay's end allowance; the value lives only there.
+END_TOLERANCE_KEY: Final = "end_tolerance_seconds"
 # Which schema file governs each listen_type.
 SCHEMA_BY_LISTEN_TYPE = {
     "single": "listen.schema.json",
@@ -359,11 +361,17 @@ def check_defaults(defaults: Defaults, source: str = "defaults.json") -> Default
     return defaults
 
 
-def load_defaults(path: Path = DEFAULTS_FILE) -> Defaults:
-    """Read and check a defaults file, naming it in every error."""
+def read_defaults_object(path: Path) -> dict[str, object]:
+    """A defaults file's object, refusing any other JSON value and naming the file."""
     data = read_json(path)
     if not isinstance(data, dict):
         raise ContractError(f"{path.name}: must be an object")
+    return data
+
+
+def load_defaults(path: Path = DEFAULTS_FILE) -> Defaults:
+    """Read and check a defaults file, naming it in every error."""
+    data = read_defaults_object(path)
     values = (require_int(data, key, path.name) for key in DEFAULT_KEYS)
     return check_defaults(Defaults(*values), source=path.name)
 
@@ -374,15 +382,25 @@ def load_listen_limit(path: Path = DEFAULTS_FILE) -> int:
     Kept apart from Defaults because no tool's config may override it: it is the
     contract's own bound, not a setting.
     """
-    data = read_json(path)
-    if not isinstance(data, dict):
-        raise ContractError(f"{path.name}: must be an object")
-    limit = require_int(data, LISTEN_LIMIT_KEY, path.name)
+    limit = require_int(read_defaults_object(path), LISTEN_LIMIT_KEY, path.name)
     if limit < 1:
         raise ContractError(
             f"{path.name}: {LISTEN_LIMIT_KEY} {limit} must be at least 1"
         )
     return limit
+
+
+def load_end_tolerance(path: Path = DEFAULTS_FILE) -> float:
+    """The relay's end allowance in seconds; not a setting, so it stays apart from Defaults."""
+    data, where = read_defaults_object(path), f"{path.name}: {END_TOLERANCE_KEY}"
+    if END_TOLERANCE_KEY not in data:
+        raise ContractError(f"{where} is missing")
+    value = data[END_TOLERANCE_KEY]
+    # A bool is an int to isinstance; the chained bound refuses NaN and both infinities.
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if 0 <= value <= sys.float_info.max:
+            return float(value)
+    raise ContractError(f"{where} {value!r} must be finite, at least 0")
 
 
 @functools.cache

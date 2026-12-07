@@ -7,8 +7,10 @@ line, the home folder written as `$HOME`, and exits 2.
 
 `serve` reads the config (exit 2, saying so, when there is none), the token the
 scrobbler and the relay share, the live page's files (exit 2, its own `ERROR:` line,
-when one cannot be read), and the contract's `stale_after_seconds`; builds the feed, the
-track table, the hub and the relay, its fetch worker on the fetcher it is handed (none
+when one cannot be read), and the contract's `stale_after_seconds` and
+`end_tolerance_seconds`; builds the feed, the
+track table (with the saved lyrics nudges, `rl_offsets`, read once here), the hub and
+the relay, its fetch worker on the fetcher it is handed (none
 with `--no-fetch`, so nothing leaves the Mac); opens the server through
 `rl_serving.open_server`, dual-stack on every interface unless `--bind`, else the
 config's `bind`, names one address; and serves until SIGTERM or SIGINT, when `Relay.close` ends the streams and the
@@ -25,6 +27,7 @@ import argparse
 import errno
 import json
 import socket
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Protocol, TextIO
@@ -32,7 +35,10 @@ from typing import Final, Protocol, TextIO
 import rl_agents
 import rl_app
 import rl_config
+import rl_credits
+import rl_health
 import rl_libs  # noqa: F401 - puts the store, the contract and linernotes on sys.path
+import rl_offsets
 import rl_resources
 import rl_server
 import rl_serving
@@ -41,6 +47,7 @@ from ln_http import Fetcher
 from rl_events import Hub
 from rl_feed import Feed
 from rl_host import Host
+from rl_offsets import OffsetTable
 from rl_relay import Relay, start_relay
 from rl_tracks import Tracks
 
@@ -76,6 +83,7 @@ class BuildServer(Protocol):
         local_name: str,
         static: dict[str, tuple[bytes, str]],
         log: TextIO,
+        health: rl_health.StatusBoard,
     ) -> rl_server.RelayServer:
         """Bind `bind` on `port`, serving the page's `static` files."""
 
@@ -89,28 +97,28 @@ class ServeLoop(Protocol):
         """Serve until stopped; the exit code."""
 
 
-def say(host: Host, line: str) -> None:
+def say(host: Host, line: str) -> None:  # pragma: only-on posix
     """Print one line on the host's stdout."""
     print(line, file=host.out)
 
 
-def shown_path(host: Host, path: Path) -> str:
+def shown_path(host: Host, path: Path) -> str:  # pragma: only-on posix
     """`path` as printed: the home folder written as `$HOME`."""
     return store_report.redact_home(str(path), host.home)
 
 
-def complain(host: Host, line: str) -> None:
+def complain(host: Host, line: str) -> None:  # pragma: only-on posix
     """Print one `ERROR:` line on the host's stderr, the home folder written as `$HOME`."""
     print(f"ERROR: {store_report.redact_home(line, host.home)}", file=host.err)
 
 
-def error_kind(error: OSError) -> str:
+def error_kind(error: OSError) -> str:  # pragma: only-on posix
     """`error`'s class and errno name, never its message, which may carry a path."""
     code = errno.errorcode.get(error.errno or 0, "no errno")
     return f"{type(error).__name__}, {code}"
 
 
-def build_relay(
+def build_relay(  # pragma: only-on posix
     host: Host, config: rl_config.RelayConfig, fetch: Fetcher | None
 ) -> Relay:
     """The relay for `config`; with a fetcher, its fetch worker is started too."""
@@ -120,23 +128,36 @@ def build_relay(
         idle_after_s=config.idle_after_s,
     )
     tracks = Tracks(
-        roots=config.roots, ln_paths=ln_paths.paths_for(host.home), on_problem=problems
+        roots=config.roots,
+        ln_paths=ln_paths.paths_for(host.home),
+        on_problem=problems,
+        hide=rl_credits.compile_patterns(config.hide_lyric_lines),
+        offsets=OffsetTable(rl_offsets.table_path(host.home), on_problem=problems),
     )
     hub = Hub()
+    tolerance = contract.load_end_tolerance()
     if fetch is None:
-        return Relay(feed=feed, tracks=tracks, hub=hub, worker=None, clock=host.clock)
+        return Relay(
+            feed=feed,
+            tracks=tracks,
+            hub=hub,
+            worker=None,
+            clock=host.clock,
+            end_tolerance_s=tolerance,
+        )
     return start_relay(
         feed=feed,
         tracks=tracks,
         hub=hub,
         clock=host.clock,
+        end_tolerance_s=tolerance,
         home=host.home,
         fetch=fetch,
         on_problem=problems,
     )
 
 
-def serve(
+def serve(  # pragma: only-on posix
     host: Host,
     *,
     bind: str | None,
@@ -160,6 +181,10 @@ def serve(
         complain(host, f"the live page's files cannot be read: {error_kind(error)}")
         return EXIT_CANNOT
     relay = build_relay(host, config, fetch)
+    # Each piece asked through this interpreter: under the agent, Listensmith Relay.app,
+    # whose PYTHONPATH each command inherits.
+    commands = rl_health.status_commands(sys.executable, scrobbler=config.scrobbler)
+    health = rl_health.StatusBoard(commands=commands, clock=host.clock)
 
     def bound(address: str) -> rl_server.RelayServer:
         return build(
@@ -170,6 +195,7 @@ def serve(
             local_name=config.local_name,
             static=static,
             log=host.err,
+            health=health,
         )
 
     try:
@@ -185,16 +211,20 @@ def serve(
     return loop(server, relay, out=host.out)
 
 
-def run_serve(host: Host, args: argparse.Namespace) -> int:
+def run_serve(host: Host, args: argparse.Namespace) -> int:  # pragma: only-on posix
     """Serve in the foreground, as the agent runs it."""
     fetch = None if args.no_fetch else ln_host.real_fetch(host.home)
     return serve(host, bind=args.bind, fetch=fetch)
 
 
-def run_install(host: Host, args: argparse.Namespace) -> int:
+def run_install(host: Host, args: argparse.Namespace) -> int:  # pragma: only-on posix
     """Build the app, write the config and load the agent; print the app, bind, and page."""
     rl_agents.install(
-        host, roots=args.music_root or (), local_name=args.local_name, bind=args.bind
+        host,
+        roots=args.music_root or (),
+        local_name=args.local_name,
+        bind=args.bind,
+        scrobbler=args.scrobbler,
     )
     say(host, f"installed: {rl_agents.LABEL}")
     say(host, f"app: {shown_path(host, rl_app.app_path(host.home))}")
@@ -206,7 +236,9 @@ def run_install(host: Host, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def run_uninstall(host: Host, _args: argparse.Namespace) -> int:
+def run_uninstall(
+    host: Host, _args: argparse.Namespace
+) -> int:  # pragma: only-on posix
     """Unload the agent and remove the app; the config stays."""
     removed = rl_agents.uninstall(host)
     say(host, f"uninstalled: {rl_agents.LABEL}; config kept")
@@ -215,7 +247,7 @@ def run_uninstall(host: Host, _args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def run_status(host: Host, args: argparse.Namespace) -> int:
+def run_status(host: Host, args: argparse.Namespace) -> int:  # pragma: only-on posix
     """Print the rows and reasons, as text or one JSON object, and exit by them.
 
     With `--session-check`, print the session lines instead and exit 0.

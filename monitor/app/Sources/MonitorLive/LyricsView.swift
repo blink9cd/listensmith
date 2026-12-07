@@ -33,6 +33,27 @@ enum LyricsBox {
     CGFloat(visibleRows) * lineHeight + CGFloat(visibleRows - 1) * spacing
   }
 
+  /// A mark's note as the box draws it: the note symbol in the box's font, small and light,
+  /// or nil if the system lacks it.
+  @MainActor static var markNote: NSImage? {
+    let configuration = NSImage.SymbolConfiguration(
+      pointSize: NSFont.systemFontSize, weight: .light, scale: .small)
+    return NSImage(systemSymbolName: Glyph.noteSymbol, accessibilityDescription: nil)?
+      .withSymbolConfiguration(configuration)
+  }
+
+  /// How tall a mark's note's frame is in the box, padding and all: the end's barline takes
+  /// the same frame, so it centers in its row as the notes do.
+  @MainActor static var markHeight: CGFloat {
+    markNote?.size.height ?? NSFont.systemFontSize
+  }
+
+  /// The heights, in points from the bottom of the note's frame, that its ink spans: the
+  /// barline spans the same, so its top and bottom meet the notes'.
+  @MainActor static var markInk: ClosedRange<CGFloat> {
+    markNote.map(Glyph.inkSpan(of:)) ?? 0...markHeight
+  }
+
   /// The box's height in the menu's body font, the system font at its standard size.
   @MainActor static var menuHeight: CGFloat {
     let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
@@ -41,31 +62,47 @@ enum LyricsBox {
   }
 }
 
-/// The section under the track, with the menu's own sideways inset.
+/// The section under the track, with the menu's own sideways inset. With no track the
+/// section is empty, and the kit's `MenuSection` draws its note as a `MessageLine`, as it
+/// draws SONG's, so the two empty sections match; this then draws nothing.
 struct LyricsSectionView: View {
   let section: LyricsSection
   let state: AppState
 
   var body: some View {
+    if !section.isEmpty {
+      lyrics.padding(.horizontal, 10).padding(.vertical, 4)
+    }
+  }
+
+  /// The lyrics themselves, or the box, note, and mark that stand for them.
+  @ViewBuilder private var lyrics: some View {
     Group {
       switch section {
       case .timed(let lines, let current, let following):
         TimedLyricsBox(lines: lines, current: current, following: following) {
           state.controller.lyricsHandScrolled()
         }
-      case .untimed(let note, let text):
+      case .untimed(let note, let text, let mark):
         VStack(alignment: .leading, spacing: 4) {
           LyricsNote(text: note)
           ScrollView {
             Text(text).frame(maxWidth: .infinity, alignment: .leading)
           }
           .frame(height: LyricsBox.menuHeight)
+          LyricMarkRow(mark: mark)
         }
-      case .none(let note):
-        LyricsNote(text: note)
+      case .none(let note, let mark):
+        VStack(alignment: .leading, spacing: 4) {
+          LyricsNote(text: note)
+          LyricMarkRow(mark: mark)
+        }
+      case .noTrack, .loading:
+        // No track is drawn above; while loading, the header alone for the moment a new
+        // track's lyrics take to arrive.
+        EmptyView()
       }
     }
-    .padding(.horizontal, 10).padding(.vertical, 4)
   }
 }
 
@@ -75,6 +112,19 @@ private struct LyricsNote: View {
 
   var body: some View {
     Text(text).font(.caption).italic().foregroundStyle(.secondary)
+  }
+}
+
+/// The one mark row under untimed lyrics or the no-lyrics note: the gap mark until the relay
+/// says ended, the final barline after. It stands for what plays now, so it draws as the timed
+/// box's current row does, primary and centered.
+private struct LyricMarkRow: View {
+  let mark: LyricMark
+
+  var body: some View {
+    LyricMarkView(mark: mark)
+      .foregroundStyle(.primary)
+      .frame(maxWidth: .infinity, alignment: .center)
   }
 }
 
@@ -140,10 +190,10 @@ private struct TimedLyricsBox: View {
   }
 }
 
-/// A mark as an SF Symbol, small and light as in the menu bar: the gap's note
-/// `LyricMark.gapNotes` times a space apart, every other mark its symbol alone. Read aloud as
-/// the mark's name.
-private struct LyricMarkView: View {
+/// A mark, small and light as in the menu bar: the gap's note `LyricMark.gapNotes`
+/// times a space apart, the start's note alone, and the end's final barline, a drawn shape
+/// as tall as the box's notes. Read aloud as the mark's name.
+struct LyricMarkView: View {
   /// The space between the gap's notes, in points.
   static let noteSpacing: CGFloat = 4
 
@@ -153,12 +203,42 @@ private struct LyricMarkView: View {
     let count = mark == .gap ? LyricMark.gapNotes : 1
     // Spaced as a space between characters would be: the gap reads as the live page's ♪ ♪ ♪.
     HStack(spacing: Self.noteSpacing) {
-      ForEach(0..<count, id: \.self) { _ in Image(systemName: mark.symbolName) }
+      ForEach(0..<count, id: \.self) { _ in piece }
     }
     .accessibilityElement(children: .ignore)
     .imageScale(.small)
     .fontWeight(.light)
     .accessibilityLabel(mark.spokenName)
+  }
+
+  /// One piece of the mark: its SF Symbol, or the barline filled in the row's color.
+  @ViewBuilder private var piece: some View {
+    switch mark.drawing {
+    case .symbol(let name):
+      Image(systemName: name)
+    case .finalBarline:
+      let ink = LyricsBox.markInk
+      FinalBarlineShape(ink: ink)
+        .frame(
+          width: FinalBarline.width(height: ink.upperBound - ink.lowerBound),
+          height: LyricsBox.markHeight)
+    }
+  }
+}
+
+/// The final barline as a shape: `FinalBarline`'s thin and thick bars spanning `ink`, in
+/// points from the frame's bottom, as the note's ink spans its own frame.
+private struct FinalBarlineShape: Shape {
+  let ink: ClosedRange<CGFloat>
+
+  func path(in rect: CGRect) -> Path {
+    let bars = FinalBarline.bars(height: ink.upperBound - ink.lowerBound)
+    // A shape's rows count from the top, so the ink's top sits `rect.maxY - ink.upperBound`.
+    let top = rect.maxY - ink.upperBound
+    var path = Path()
+    path.addRect(bars.thin.offsetBy(dx: rect.minX, dy: top))
+    path.addRect(bars.thick.offsetBy(dx: rect.minX, dy: top))
+    return path
   }
 }
 

@@ -30,6 +30,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -242,6 +243,10 @@ def publish(
     try:
         confirm(staging, build(conn, staging, now))
         # POSIX rename replaces an empty folder and fails on a non-empty one.
+        if sys.platform == "win32":  # pragma: only-on win32
+            os.rmdir(final)
+        else:  # pragma: only-on posix
+            pass
         os.rename(staging, final)
     except OSError as error:
         raise ExportError("the generation could not be written") from error

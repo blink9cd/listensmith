@@ -12,6 +12,8 @@ import ln_paths
 from ln_types import Candidate, Verdict
 
 NOW = 1_800_000_000
+#: The version every upgrade ends at, as the cache stores it.
+CURRENT = str(ln_cache.SCHEMA_VERSION)
 #: An invented non-Latin artist, which the schema-1 key read as "".
 HAN = "木曽水"
 #: An invented name, composed and decomposed: two schema-1 keys, one key now.
@@ -230,10 +232,10 @@ class SelectorUpgradeTest(UpgradeCase):
         )
         return key
 
-    def test_the_version_is_five_after_a_schema_2_cache_opens(self) -> None:
+    def test_the_version_is_current_after_a_schema_2_cache_opens(self) -> None:
         self.old(SELECTOR_VERSION).close()
         conn = self.reopen()
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), CURRENT)
 
     def test_an_artist_with_a_selector_moves_with_its_candidates(self) -> None:
         raw = self.old(SELECTOR_VERSION)
@@ -307,10 +309,10 @@ class CasefoldUpgradeTest(UpgradeCase):
         )
         return key
 
-    def test_the_version_is_five_after_a_schema_3_cache_opens(self) -> None:
+    def test_the_version_is_current_after_a_schema_3_cache_opens(self) -> None:
         self.old(CASEFOLD_VERSION).close()
         conn = self.reopen()
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), CURRENT)
 
     def test_an_artist_casefold_decomposed_moves_with_its_candidates(self) -> None:
         raw = self.old(CASEFOLD_VERSION)
@@ -358,16 +360,16 @@ class CasefoldUpgradeTest(UpgradeCase):
         self.put_old_artist(raw, GREEK)
         conn = self.reopen()
         self.assertIsNotNone(ln_cache.artist_row(conn, "\u03b6\u03c9\u0390 lantern"))
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), CURRENT)
 
 
 class ErasedNameUpgradeTest(UpgradeCase):
     """A schema-4 cache: a name the folds erased keyed "", which keys now spell out."""
 
-    def test_the_version_is_five_after_a_schema_4_cache_opens(self) -> None:
+    def test_the_version_is_current_after_a_schema_4_cache_opens(self) -> None:
         self.old(ERASED_VERSION).close()
         conn = self.reopen()
-        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "5")
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), CURRENT)
 
     def test_an_artist_keyed_empty_moves_to_its_own_text(self) -> None:
         raw = self.old(ERASED_VERSION)

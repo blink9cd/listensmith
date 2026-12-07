@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 import threading
 import unittest
 from collections.abc import Sequence
@@ -17,9 +16,6 @@ from ln_store_read import RecentAlbum
 from rl_types import Art
 from test_rl_recent import AGO_S, JPEG, RecentCase, album
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is.
-    raise unittest.SkipTest("the relay runs on POSIX only")  # pragma: only-on win32
 
 #: The bound on every wait for a test thread, so a broken bound fails rather than hangs.
 _WAIT_S = 5.0

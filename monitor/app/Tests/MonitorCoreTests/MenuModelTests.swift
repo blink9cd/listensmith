@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 
+import enum MenubarKitCore.CommandOutcome
+import enum MenubarKitCore.SectionFill
+
 @testable import MonitorCore
 
 /// The ready menu for `latest` under `status`, at `now`, over a fresh board.
@@ -50,6 +53,33 @@ private func playing(at position: Double, art: Bool? = true) -> RelayView {
   #expect(
     readyMenu(latest: nil, status: .unreachable)?.nowPlaying == .message(MenuText.unreachable))
   #expect(readyMenu(latest: nil, status: .connected)?.nowPlaying == .message(MenuText.connecting))
+}
+
+/// SONG answers E3 (the owner, 2026-12-01): a line in place of the track is the section's
+/// empty message, which the kit draws under the heading as before.
+@Test(arguments: [
+  (FeedStatus.connected, RelayView(state: .idle) as RelayView?, "Nothing playing"),
+  (.unreachable, nil, "The relay is not answering"),
+])
+func withoutATrackTheSongSectionIsEmptyWithItsLine(
+  status: FeedStatus, view: RelayView?, text: String
+) throws {
+  let latest = view.map { ArrivedView(view: $0, arrivedAt: 0) }
+  let line = try #require(readyMenu(latest: latest, status: status)?.nowPlaying)
+  #expect(line.isEmpty)
+  #expect(SectionFill.decide(isEmpty: line.isEmpty, whenEmpty: line.whenEmpty) == .message(text))
+}
+
+@Test func aTrackFillsTheSongSection() throws {
+  let line = try #require(
+    readyMenu(latest: ArrivedView(view: playing(at: 102), arrivedAt: 0))?.nowPlaying)
+  #expect(!line.isEmpty)
+  #expect(SectionFill.decide(isEmpty: line.isEmpty, whenEmpty: line.whenEmpty) == .content)
+}
+
+@Test func healthIsLeftOutWhenEmpty() {
+  // Never empty today: the relay, the store and liner notes always have a row.
+  #expect(ReadyMenu.healthWhenEmpty == .hide)
 }
 
 @Test func aPlayingTrackShowsItsLines() throws {
@@ -114,7 +144,7 @@ private func playing(at position: Double, art: Bool? = true) -> RelayView {
 private func board(_ tool: Tool, rows: String) -> HealthBoard {
   var board = HealthBoard()
   let output = Sample.status(tool.rawValue, exit: 0, rows: rows)
-  board.record(HealthJudge.row(for: tool, outcome: .exited(code: 0, output: output)))
+  board.record(HealthJudge.row(for: tool, outcome: .exited(code: 0, output: output, errorTail: "")))
   return board
 }
 
@@ -157,7 +187,8 @@ private let relayRows = """
 @Test func theHealthRowsAndTheDotComeFromTheBoard() {
   var board = HealthBoard()
   let output = Sample.status("store", exit: 1, summary: "queue has 3 waiting")
-  board.record(HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output)))
+  board.record(
+    HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output, errorTail: "")))
   let model = MenuModel.build(
     settings: Sample.settings, board: board, feed: FeedState(status: .connected, latest: nil),
     now: 0,

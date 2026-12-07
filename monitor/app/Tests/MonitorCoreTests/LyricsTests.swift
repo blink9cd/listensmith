@@ -67,44 +67,51 @@ func aMalformedAnswerIsNil(text: String) {
   #expect(decoded(text) == nil)
 }
 
-// MARK: endMarkMs and stamps
+// MARK: outroGapMs and stamps
 
-@Test func theEndMarkUsesTheMedianOfAnOddNumberOfGaps() {
+@Test func theOutroGapUsesTheMedianOfAnOddNumberOfGaps() {
   // Gaps 1000, 5000, 2000: the median is 2000.
-  #expect(LyricsTiming.endMarkMs(lines([0, 1000, 6000, 8000])) == 10000)
+  #expect(LyricsTiming.outroGapMs(lines([0, 1000, 6000, 8000])) == 10000)
 }
 
-@Test func theEndMarkUsesTheMeanOfTheMiddleTwoForAnEvenNumberOfGaps() {
+@Test func theOutroGapUsesTheMeanOfTheMiddleTwoForAnEvenNumberOfGaps() {
   // Gaps 1000, 4000, 2000, 3000: sorted 1000 2000 3000 4000, middle mean 2500.
-  #expect(LyricsTiming.endMarkMs(lines([0, 1000, 5000, 7000, 10000])) == 12500)
+  #expect(LyricsTiming.outroGapMs(lines([0, 1000, 5000, 7000, 10000])) == 12500)
 }
 
 @Test func twoLinesUseTheirOneGap() {
-  #expect(LyricsTiming.endMarkMs(lines([500, 1250])) == 2000)
+  #expect(LyricsTiming.outroGapMs(lines([500, 1250])) == 2000)
 }
 
 @Test func oneLineFallsBackToTheFixedLead() {
-  #expect(LyricsTiming.endMarkMs(lines([3000])) == 3000 + LyricsTiming.endMarkFallbackMs)
+  #expect(LyricsTiming.outroGapMs(lines([3000])) == 3000 + LyricsTiming.outroGapFallbackMs)
 }
 
 @Test func noLinesFallBackFromZero() {
-  #expect(LyricsTiming.endMarkMs([]) == LyricsTiming.endMarkFallbackMs)
-  #expect(LyricsTiming.endMarkFallbackMs == 4000)
+  #expect(LyricsTiming.outroGapMs([]) == LyricsTiming.outroGapFallbackMs)
+  #expect(LyricsTiming.outroGapFallbackMs == 4000)
 }
 
+/// Equal stamps measure no gap, so the outro falls back to the fixed lead, as with too few
+/// lines: a zero gap would put the outro stamp on the last line's own moment and hide it.
 @Test func equalStampsGiveAZeroGap() {
-  #expect(LyricsTiming.endMarkMs(lines([100, 100, 100])) == 100)
+  #expect(
+    LyricsTiming.outroGapMs(lines([100, 100, 100])) == 100 + LyricsTiming.outroGapFallbackMs)
 }
 
-/// The end stamp carries no text: the bar and the box know it by its place, last, and show
-/// the end mark for it.
-@Test func theStampsAreTheLinesThenTheEndStamp() {
+/// After a sung last line the stamps end on the outro gap stamp, wordless, at the moment the
+/// old end stamp took: the gap mark, never the end, follows the last line.
+@Test func theStampsAreTheLinesThenTheOutroGapStamp() {
   let given = lines([0, 1000])
   #expect(LyricsTiming.stamps(given) == given + [TimedLine(milliseconds: 2000, text: "")])
 }
 
-@Test func noLinesStampOnlyTheEndStamp() {
-  #expect(LyricsTiming.stamps([]) == [TimedLine(milliseconds: 4000, text: "")])
+/// A last line already wordless is the outro itself, so no stamp is added after it; no lines
+/// at all have no stamps.
+@Test func aWordlessLastLineOrNoLinesAddNoOutroStamp() {
+  let given = [TimedLine(milliseconds: 0, text: "sung"), TimedLine(milliseconds: 900, text: " ")]
+  #expect(LyricsTiming.stamps(given) == given)
+  #expect(LyricsTiming.stamps([]) == [])
 }
 
 // MARK: currentIndex
@@ -137,15 +144,16 @@ func aMalformedAnswerIsNil(text: String) {
     TimedLine(milliseconds: 0, text: "  low tide \n"),
     TimedLine(milliseconds: 1000, text: "salt air"),
   ]
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 10) == .line("low tide"))
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 1000) == .line("salt air"))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 10, ended: false) == .line("low tide"))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 1000, ended: false) == .line("salt air"))
 }
 
 /// Regression: the bar showed the end mark before a song's first line, which read as
 /// "ended" just as a new track began. It shows the start mark.
 @Test func aNewTrackDoesNotReadAsEndedBeforeItsFirstLine() {
-  #expect(LyricsTiming.barContent(lines([800, 1600]), atMilliseconds: 0) == .mark(.start))
-  #expect(LyricsTiming.barContent([], atMilliseconds: 0) == .mark(.start))
+  #expect(
+    LyricsTiming.barContent(lines([800, 1600]), atMilliseconds: 0, ended: false) == .mark(.start))
+  #expect(LyricsTiming.barContent([], atMilliseconds: 0, ended: false) == .mark(.start))
 }
 
 @Test(arguments: ["", "   ", "\n\t"])
@@ -154,7 +162,7 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
     TimedLine(milliseconds: 0, text: "before"), TimedLine(milliseconds: 1000, text: text),
     TimedLine(milliseconds: 2000, text: "after"),
   ]
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 1500) == .mark(.gap))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 1500, ended: false) == .mark(.gap))
 }
 
 // MARK: the intro, matching the live page
@@ -170,8 +178,8 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
       TimedLine(milliseconds: 0, text: ""), TimedLine(milliseconds: 9000, text: "first"),
       TimedLine(milliseconds: 12000, text: ""),
     ])
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 5000) == .mark(.start))
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 12500) == .mark(.gap))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 5000, ended: false) == .mark(.start))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 12500, ended: false) == .mark(.gap))
   #expect(
     LyricsTiming.boxRows(given) == [.mark(.start), .line("first"), .mark(.gap), .mark(.end)])
 }
@@ -181,7 +189,9 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
   let given = lines([800, 1600])
   #expect(LyricsTiming.withIntro(given) == [TimedLine(milliseconds: 0, text: "")] + given)
   #expect(
-    LyricsTiming.boxRows(given) == [.mark(.start), .line("line 0"), .line("line 1"), .mark(.end)])
+    LyricsTiming.boxRows(given) == [
+      .mark(.start), .line("line 0"), .line("line 1"), .mark(.gap), .mark(.end),
+    ])
   #expect(LyricsTiming.stamps(given).map(\.milliseconds) == [0, 800, 1600, 2400])
 }
 
@@ -195,22 +205,59 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
   #expect(LyricsTiming.withIntro([]) == [])
 }
 
-@Test func theBarShowsTheEndMarkOnceTheEndStampIsCurrent() {
+/// Past the last line the bar shows the gap mark, however long after: only `ended` ends it.
+@Test func theBarShowsTheGapMarkOnceTheOutroStampIsCurrent() {
   let given = lines([0, 1000])
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 1999) == .line("line 1"))
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 2000) == .mark(.end))
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 90000) == .mark(.end))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 1999, ended: false) == .line("line 1"))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 2000, ended: false) == .mark(.gap))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 90000, ended: false) == .mark(.gap))
 }
 
-@Test func theBarOfNoLinesEndsOnTheEndMark() {
-  #expect(LyricsTiming.barContent([], atMilliseconds: 5000) == .mark(.end))
+/// Regression: lines sharing one stamp measured a zero gap, so the outro stamp fell on the
+/// last line's own moment and hid it. The fallback lead keeps the last line current there.
+@Test func theLastLineIsCurrentAtItsOwnMomentWhenTheGapIsZero() {
+  let given = lines([100, 100, 100])
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 100, ended: false) == .line("line 2"))
+  let outro = 100 + LyricsTiming.outroGapFallbackMs
+  #expect(LyricsTiming.barContent(given, atMilliseconds: outro, ended: false) == .mark(.gap))
+}
+
+/// Timed lyrics with no lines never time an end: the start mark until the relay says ended.
+@Test func theBarOfNoLinesHoldsTheStartMarkUntilEnded() {
+  #expect(LyricsTiming.barContent([], atMilliseconds: 5000, ended: false) == .mark(.start))
+  #expect(LyricsTiming.barContent([], atMilliseconds: 5000, ended: true) == .mark(.end))
+}
+
+/// The relay is authoritative: ended shows the end mark at any position, mid-song included.
+@Test func endedShowsTheEndMarkAtAnyPosition() {
+  let given = lines([0, 1000])
+  for position in [-10.0, 0, 500, 1500, 2000, 90000] {
+    #expect(LyricsTiming.barContent(given, atMilliseconds: position, ended: true) == .mark(.end))
+  }
+}
+
+/// Regression: a song with a long instrumental outro showed the end mark at 3:51 of 4:18,
+/// timed from its lyrics. The lines end at 3:51 and the gap mark holds through to the true
+/// end; the end mark comes only when the relay says ended.
+@Test func aLongOutroShowsTheGapMarkUntilTheRelaySaysEnded() {
+  // Lines at 3:15, 3:27, and 3:39: a 12-second median gap, so the outro starts at 3:51.
+  let given = lines([195_000, 207_000, 219_000])
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 230_999, ended: false) == .line("line 2"))
+  for seconds in [231.0, 240, 250, 256, 257.9] {
+    let position = LyricsTiming.milliseconds(seconds)
+    #expect(LyricsTiming.barContent(given, atMilliseconds: position, ended: false) == .mark(.gap))
+    #expect(LyricsTiming.boxCurrent(given, atMilliseconds: position, ended: false) == 4)
+  }
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 258_000, ended: true) == .mark(.end))
+  #expect(LyricsTiming.boxCurrent(given, atMilliseconds: 258_000, ended: true) == 5)
+  #expect(LyricsTiming.boxRows(given).count == 6)
 }
 
 /// A line whose words read like the old end mark is still a line: only its place or its
 /// emptiness makes a mark.
 @Test func aLineThatLooksLikeAMarkStaysALine() {
   let given = [TimedLine(milliseconds: 0, text: "■")]
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 10) == .line("■"))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 10, ended: false) == .line("■"))
 }
 
 // MARK: boxRows
@@ -221,6 +268,28 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
   ]
   #expect(LyricsTiming.boxRows(given) == [.line("  low tide "), .mark(.gap), .mark(.end)])
   #expect(LyricsTiming.boxRows([]) == [.mark(.end)])
+}
+
+/// After a sung last line the box shows the outro's gap row before the end row.
+@Test func aSungLastLineGetsAnOutroGapRowBeforeTheEnd() {
+  #expect(
+    LyricsTiming.boxRows(lines([0, 1000])) == [
+      .line("line 0"), .line("line 1"), .mark(.gap), .mark(.end),
+    ])
+}
+
+// MARK: boxCurrent
+
+/// The box's current row follows the stamps, nil before the first, and is the end row only
+/// once ended, wherever the position is.
+@Test func theBoxCurrentRowIsTheEndRowOnlyOnceEnded() {
+  let given = lines([500, 1000])
+  #expect(LyricsTiming.boxCurrent(given, atMilliseconds: 0, ended: false) == 0)
+  #expect(LyricsTiming.boxCurrent(given, atMilliseconds: 1000, ended: false) == 2)
+  #expect(LyricsTiming.boxCurrent(given, atMilliseconds: 90000, ended: false) == 3)
+  #expect(LyricsTiming.boxCurrent(given, atMilliseconds: 600, ended: true) == 4)
+  #expect(LyricsTiming.boxCurrent([], atMilliseconds: 600, ended: false) == nil)
+  #expect(LyricsTiming.boxCurrent([], atMilliseconds: 600, ended: true) == 0)
 }
 
 // MARK: nextChangeMs

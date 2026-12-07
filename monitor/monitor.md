@@ -19,8 +19,11 @@ directly, is the command line that builds, signs, installs, uninstalls, and chec
 
 Both read one layout file, `layout.json`: the version, the bundle ID, the launch agent's
 label, the names, and every home-relative path. The Python half reads it at runtime
-through `src/mon_layout.py`; the Swift half restates it as constants in `MonitorCore`'s
-`Layout`, and `LayoutTests` fails when the two disagree.
+through `src/mon_layout.py`, which reads it with the kit's `mk_layout`; the Swift half
+restates it as constants in `MonitorCore`'s `Layout`, and `LayoutTests` fails when the
+two disagree. Its `token_file` key, the store's
+write token that a lyrics nudge carries, is read only by the app; the Python suite holds it
+equal to the store's own `store_token.token_path`, so the path has one source.
 
 ## The app
 
@@ -29,17 +32,23 @@ the Monitor is not set up; with a file it refuses (another format, a path that i
 absolute, a `relay_url` that is not an http address), one row saying why. Otherwise the
 menu, opened from the menu-bar glyph, shows from top to bottom:
 
-- **What is playing.** The relay's event stream (`<relay_url>events`) gives the current
+- **SONG: what is playing.** Headed SONG in every state. The relay's event stream (`<relay_url>events`) gives the current
   view: the cover from `<relay_url>art/<key>` when the view says the relay has art, the
   title with a heart when favorited, the artist, "album · year", and a progress bar with
   the elapsed time, counted on from the view's arrival, and the length. Before the first
   view, while the stream is down, and while nothing plays, one line says which
-  (`MenuText`). A dropped stream reconnects after each of `NowPlayingFeed.retryDelays` in
+  (`MenuText`): the section's empty message (`NowPlayingLine.isEmpty` and `whenEmpty`),
+  which the kit's `MenuSection` draws under the heading. A dropped stream reconnects after each of `NowPlayingFeed.retryDelays` in
   turn, the last repeating; a stream silent past
   `URLSessionEventSource.idleTimeoutSeconds` (the relay sends a keepalive well inside it)
   counts as dropped; a line longer than `SSEParser.maxLineBytes` is dropped whole.
-- **Lyrics.** Under the track, the relay's lyrics for it (`<relay_url>lyrics/<key>`,
-  fetched once per track by `LyricsFeed`, `MenuModel.addingLyrics` laying them out). Timed
+- **LYRICS.** Under the track, headed LYRICS like the health rows whenever the menu's
+  lyrics are on: with no track, the same Nothing playing line SONG shows, both the kit's
+  gray italic `MessageLine`, drawn by `MenuSection` as the section's empty message
+  (`LyricsSection.isEmpty` and `whenEmpty`); while a track's lyrics load, the header alone,
+  which is not the empty state, so the heading does not blink between tracks; else the relay's lyrics for it (`<relay_url>lyrics/<key>`,
+  fetched once per track and saved nudge by `LyricsFeed`, `MenuModel.addingLyrics` laying
+  them out). Timed
   lyrics sit in a box `LyricsBox.visibleRows` text rows tall, every line in it and the
   current one in semibold. The current line wraps to at most `LyricsBox.currentLineLimit`
   rows and every other line takes one (`LyricsBox.otherLineLimit`), each ending in an
@@ -49,18 +58,43 @@ menu, opened from the menu-bar glyph, shows from top to bottom:
   the next follow in whole rows, timed by the same stamps the live page highlights
   (`LyricsTiming`). It opens on the start
   mark until the first sung line, a later wordless line shows the gap mark rather than an
-  empty row, and the box ends on the end mark; each sits centered
+  empty row, the outro after the last line shows it too, and the box ends on the end
+  mark, current only while the relay says the track ended; each sits centered
   in its row, drawn as in the menu bar (`LyricMark`, below), and the current row's
   highlight falls on a mark as on a line. Scrolling the box by
   hand holds it where it was put; it glides back to the current line 4 s after the last
   hand scroll (`ScrollFollow.snapBackSeconds`, the live page's own rule). Lyrics without
   timing show their note over the whole text in a box of the same height, which does not
-  follow; a track the relay has no lyrics for shows its note alone (`MenuText`). The
+  follow; a track the relay has no lyrics for shows its note (`MenuText`). Under either
+  comes one mark row, centered and drawn as the box's current row: the gap mark until the
+  relay says the track ended, then the end mark, redrawn when the relay's `ended` flips.
+  Neither adds a slot to the menu bar, whose line stays icon-only for them. The
   section is hidden while the lyrics load, when the relay does not answer or answers
   something unusable, and when switched off in Settings; a failed fetch is tried again
   only on the next track. When the section goes away or gets shorter, the menu shrinks to
-  fit, its top edge staying under the menu bar (`MenuWindowRef.fit(contentHeight:)`): a
+  fit, its top edge staying under the menu bar (the kit's `menuBarWindow()`): a
   window-style menu-bar extra grows on its own but never shrinks.
+- **Lyrics timing.** Under the lyrics, while the track shown has timed lyrics and the
+  "Show lyrics timing controls" switch is on (on by default), one row nudges when they show
+  (item 46): the label, the track's
+  saved nudge as signed seconds with two decimals (`+0.50 s`, `-0.25 s`, `0.00 s`,
+  `NudgeText`), and Earlier, Later, and Reset, which VoiceOver reads as "Lyrics earlier",
+  "Lyrics later", and "Reset lyrics timing". Clicking one does not close the menu, so a
+  nudge can be judged by ear and tried again. Each click posts the step's word to the
+  relay's `/1/lyrics-offset` (`LyricsNudger`): the key the menu shows and `earlier`,
+  `later`, or `reset`, at the relay's loopback origin, `http://127.0.0.1:<port>` with
+  `relay_url`'s port (`MonitorSettings.lyricsOffsetURL`). A `relay_url` naming no port
+  gives no such address, and the buttons then quietly do nothing: a scheme's default port
+  is left out of `Host`, which the relay refuses, and `install` always writes one. Each
+  post carries the store's write token, read afresh from `~/.config/listensmith/token`
+  (`token_file`) and refused, as the store refuses it, unless it is a regular file of the
+  user's own, mode 600, holding 64 lowercase hex characters (`TokenFile`). The relay owns
+  the step's size and the saved table, and its lyrics come already shifted; the Monitor
+  never moves a stamp. After the relay's 200 the row shows the nudge it answered and the
+  lyrics are fetched afresh; when clicks overlap, only the newest post's answer counts,
+  whatever order the answers arrive in. A `now` view whose `lyrics_offset_ms` changed for
+  the same track fetches them afresh too (a missing field reads as 0). A failed step (no token, a refusal, no answer) leaves the lyrics and the
+  nudge as they were and shows nothing louder than the health rows.
 - **HEALTH.** One row per tool, in `Tool`'s order: the scrobbler, the relay, the store,
   and linernotes. The Scrobbler row shows only when the settings name a scrobbler: with
   none, the app runs no scrobbler status command and has no row for it, so it never
@@ -72,31 +106,67 @@ menu, opened from the menu-bar glyph, shows from top to bottom:
   for that tool, or whose exit code disagrees with its answer), and gray while a row has
   not answered yet (`Light`). Every row is asked at start, every
   `HealthMonitor.intervalSeconds` after, whenever the menu or the status window opens, and
-  on the window's Refresh; a tool still being asked is not asked again.
+  on the window's Refresh; a tool still being asked is not asked again. Each row is the
+  kit's `HealthRow`, its light drawn as the kit's (`Light.kitLight`: a row not yet asked
+  takes the kit's gray dot); VoiceOver reads the dot's light by name, and hovering shows
+  why a row has no usable answer, else its summary.
+- **The items.** Each starts with a plain SF Symbol in a column the health dots share,
+  so a dot sits under an icon (`MenuItemKind`, `LeadingColumn`). Dividers set apart three
+  groups (`MenuItemKind.groups`): the page's two actions, then Show Full Status… and
+  Settings, then Quit. An item with a Command-key shortcut (⌘O, ⌘S, ⌘,, and ⌘Q) shows it
+  last on its row, turning white under the highlight as the rest of the row does.
 - **Open Live Page** opens `relay_url` in the default browser.
-- **Copy Page Address for a Tablet** puts the page's address for a tablet on the
+- **Copy Live Page Link** puts the page's address for a tablet on the
   pasteboard: the first `page` row of the relay's own status answer that is not a
   loopback address (`HealthBoard.relayPageAddress`), which the relay derives from its
   config's port and `.local` name. Before the relay answers, or when its answer lists no
   page, it falls back to `relay_url` with a loopback host swapped for the Mac's Bonjour
   name (`TabletAddress`). When the relay lists loopback pages only (`relay install
   --bind 127.0.0.1`, which keeps it to this Mac), no tablet can reach the page, so the
-  item is disabled.
+  item is disabled. The address carries no query string.
 - **Show Full Status…** opens one window (`StatusWindowController`) with a section per
   tool: its verdict, every row and reason of its answer, or why there is no usable answer,
   and a Refresh button that asks every tool again.
-- **Settings…** opens one window (`PreferencesWindowController`) with the two lyrics
-  switches: the lyric line in the menu bar, and the lyrics section in the menu. It shows in
-  the unconfigured menu too, since the switches need no settings file.
+- **Settings** opens in place under the item, as the kit trays' Settings does, and ⌘,
+  opens or closes it the same way: under a LYRICS heading, the three lyrics switches (the
+  kit's `SwitchRow`): the lyric line in the menu bar, the lyrics section in the menu, and
+  the lyrics timing controls row (each flip takes effect at once); then under a LISTENSMITH
+  heading, **Global hotkeys** (on by default, registering all five system-wide shortcuts
+  below and unregistering them when off) and **Start at login**, driven by
+  launchd's override table (`LaunchdOverrides`, read at start and when the menu opens) and
+  toggled through `monitor enable|disable` (`LoginToggle`), quitting once switching it off
+  succeeds. Settings shows in the unconfigured menu too: the preference switches work as
+  before, while Start at login draws disabled.
+- **Global hotkeys.** When **Global hotkeys** is on (the default), the app registers five
+  system-wide shortcuts through macOS Carbon `RegisterEventHotKey` (`CarbonHotkeyRegistrar`,
+  requiring no Accessibility or Input Monitoring permission): Lyrics Earlier (`⌃⌥⌘[`),
+  Lyrics Later (`⌃⌥⌘]`), Lyrics Reset (`⌃⌥⌘\`), toggle the menu-bar lyric line (`⌃⌥⌘L`),
+  and Open Live Page (`⌃⌥⌘O`). Earlier, Later, and Reset still work when "Show lyrics
+  timing controls" is off, as long as Global hotkeys is on and a timed-lyrics track is
+  shown. Turning Global hotkeys off unregisters all five immediately.
 - **Quit** quits; the login agent leaves the app quit until the next login.
 
-Choosing any item closes the menu first, as a menu does (`MenuWindowRef`): a window-style
-menu-bar extra otherwise stays open when the item opens one of the app's own windows.
+Choosing any item, the Lyrics timing buttons and Settings apart, closes the menu first, as
+a menu does (the kit's `closeMenu`): a window-style menu-bar extra otherwise stays open
+when the item opens one of the app's own windows.
 
-The menu-bar glyph is an SF Symbol whose center is filled while a track plays
-(`Glyph.playingSymbol`) and hollow otherwise (`Glyph.quietSymbol`), from
-`MenuModel.playing`. The symbol stands in until the app has an icon of its own. An orange
-dot is drawn over it whenever any row is orange or gray from an answer
+The menu is drawn in the menu-bar kit's frame, as every kit tray's is: its width, the gaps
+between its parts, and each section's divider and heading (`MenuStack`, `MenuSection`,
+`MenuGroup`) are the kit's (`../menubar_kit/menubar_kit.md`). Every section says
+what it shows when empty, as the kit requires: SONG and LYRICS
+their line, as above, and HEALTH is left out (`ReadyMenu.healthWhenEmpty`, `.hide`), since
+an empty HEALTH heading would say nothing a row would not. The Monitor's
+own four-state light has no `finding`: nothing it watches is a finding. The rows the kit has no kind for, the track, the lyrics, and the Lyrics timing row, take
+a menu item's inset themselves: 10 at the sides and 4 above and below; the unconfigured
+row is the kit's `MessageLine`.
+
+The menu-bar glyph is the family's menu-bar mark, a hammer crossed with a guitar head,
+drawn in code by `MenuMark` as a template image (no image file ships); when no track plays
+(`MenuModel.playing`), only the guitar dims (`MenuMark.quietGuitarAlpha`). Its scale is
+derived from the tilted tools' own outlines (`MenuMark.inkExtent`), so the ink's larger
+dimension spans `MenuMark.inkFill` of the image, centered, as the neighboring menu-bar icons
+fill theirs. An
+orange dot is drawn over it whenever any row is orange or gray from an answer
 (`HealthBoard.needsAttention`), so a tool that is not installed, or cannot judge, lights
 it too, since a missing piece is worth a look; a row not yet asked does not. A first answer that would light the dot on a row not
 already lit is held, and that tool is asked again 5 s later
@@ -105,8 +175,13 @@ store never blinks the dot.
 Each change of a row's light is written to the Mac's log under the subsystem
 `local.listensmith.monitor`, so a dot that came and went can be read back with
 `/usr/bin/log show --predicate 'subsystem == "local.listensmith.monitor"'`.
-With no usable settings the dot always shows, since nothing can be watched. The menu
-redraws every second while open, so the elapsed time counts on.
+With no usable settings the dot always shows, since nothing can be watched. The dot is
+the kit's (`BarLabelDrawing.tintAndDot`, through `MenuModel.barDot`), drawn as every
+tray's. VoiceOver reads the item as the app's name, then the lyric line when the bar shows
+one, then, while the dot shows, the kit's words for it, as in "Listensmith Monitor:
+playing, instrumental, something needs a look" (`MenuModel.spokenLabel`, with
+`BarSpeech.words(for:)`); the kit's `BarLabelImage` sets that on the label itself. The
+menu redraws every second while open, so the elapsed time counts on.
 
 The current lyric line can follow the glyph in the menu bar, as one image in the menu
 bar's own font. It is off by default and turned on in Settings. The line always takes
@@ -120,11 +195,21 @@ centered in the whole slot, the same marks as the live page's: the
 start mark, one note (`music.note`), from 0:00 until the first sung line, so a track just
 begun never reads as ended (every wordless line before the first sung one folds into it,
 `LyricsTiming.withIntro`); the gap mark, three notes a space apart (`music.note` three
-times), on a wordless line after it; and the end mark, a filled square (`stop.fill`),
-after the last. The core hands the bar and the box typed
+times), on a wordless line after it and through the instrumental outro after the last
+line (an outro stamp at the last line's start plus the median gap between line starts,
+or a fixed lead, `LyricsTiming.outroGapFallbackMs`, when there are fewer than two lines or
+the median is zero or less, so the last line is always current at its own moment,
+`LyricsTiming.outroGapMs`); and the end mark, a final barline (a thin bar, a gap, and a
+thick bar, `FinalBarline`), only while the relay's view says `ended`. The lyrics never
+decide the end, whatever the position: the relay does, from the player alone, and a view
+from an older relay, without the key, never ends. The view the relay pushes as `ended`
+flips redraws the bar and the box like any other, so the end mark needs no timer of its
+own. The core hands the bar and the box typed
 content, a line or a mark, never a finished string, and the live layer draws every symbol
 as an SF Symbol at the bar font's size, small scale, and light weight
-(`Glyph.markConfiguration`). They were characters first, and characters borrowed from
+(`Glyph.markConfiguration`), and the barline as a shape of its own as tall as the note
+symbol's ink (`Glyph.inkSpan`, measured, since the symbol's frame pads its ink above and
+below), since many fonts lack the barline character. They were characters first, and characters borrowed from
 different fonts drew at mismatched sizes beside the menu bar's text (one tiny, another
 heavy), while regular-weight symbols drew as heavy as the characters had. Symbols and words
 are drawn in one color, so the menu bar tints them together, and the whole slot is dimmed
@@ -143,10 +228,11 @@ On a Mac with a notch, macOS hides a menu-bar item that does not fit beside the
 notch, so a long line can push the whole item, icon and all, out of sight: turn the line
 off if the icon goes missing.
 
-The two switches are kept in the app's own preferences (its UserDefaults domain, under its
+The four switches are kept in the app's own preferences (its UserDefaults domain, under its
 bundle ID, `Layout.bundleID`), each under its `PreferenceKey`; a switch never set reads as
-its default (`MonitorPreferences.defaults`: the bar line off, the menu lyrics on).
-`settings.json` is not touched, so `install` never resets them.
+its default (`MonitorPreferences.defaults`: the bar line off, the menu lyrics on, the lyrics
+timing controls on, and global hotkeys on). `settings.json` is not touched, so `install`
+never resets them.
 
 ## Personal data
 
@@ -155,16 +241,22 @@ fixture, or sample is invented, and the settings sample holds placeholders.
 
 Nothing leaves the Mac by the Monitor. The app makes only these requests, all to
 `relay_url`, which `install` writes as a loopback address: the relay's `/events` stream,
-`/art/<key>` for the cover shown, and `/lyrics/<key>` for the track playing. All go
+`/art/<key>` for the cover shown, and `/lyrics/<key>` for the track playing; and one more,
+always to `127.0.0.1` on `relay_url`'s port, the Lyrics timing row's `POST
+/1/lyrics-offset`, carrying the store's write token, so the token goes only to this Mac's
+own loopback. All go
 through ephemeral sessions with no URL cache (`URLSessionEventSource`, `CoverLoader` for
-the cover, and `URLSessionFetcher` for the lyrics), so a cover and a song's lyrics are held
-in memory only and never written under the app's caches folder. Each read stops at a byte
-cap (`BoundedRead`): a cover at `CoverLoader.maxBytes`, the relay's own art cap, and the
-lyrics at theirs, so an answer from wherever `relay_url` points cannot fill memory. It runs one local status
+the cover, `URLSessionFetcher` for the lyrics, and `URLSessionPoster` for a nudge), so a
+cover and a song's lyrics are held in memory only and never written under the app's
+caches folder. Each read stops at a byte cap (`BoundedRead`): a cover at
+`CoverLoader.maxBytes`, the relay's own art cap, the lyrics at theirs, and a nudge's answer
+at `LyricsNudger.maxBytes`, so an answer from wherever `relay_url` points cannot fill
+memory. The token is read from its file on each click (`TokenFileReader`) and held no
+longer than the request. It runs one local status
 command per health row, the `status --json` of each tool, and reads their answers; what
 each of those reads is in its own document. It keeps no history: the view, the cover, the
-lyrics, and the answers last only while the app runs. The only thing it stores is the two
-Settings switches, two booleans in its own preferences.
+lyrics, and the answers last only while the app runs. The only thing it stores is the four
+Settings switches, four booleans in its own preferences.
 
 Copy puts the Mac's address on the general pasteboard: its `.local` name and the relay's
 port, never a track. Other apps on the Mac can read the pasteboard, and Universal
@@ -175,12 +267,14 @@ The command line sends nothing over the network either: `build` and `install` ru
 local Swift toolchain, git, codesign, and launchctl, and `status` asks launchctl and
 codesign.
 
-## signed_app and the scrobbler
+## The kit and the scrobbler
 
-The build, sign, and install steps are signed_app's, the same shared library the
-relay uses ([`signed_app`](../signed_app/signed_app.md)), which imports swift_gate's
-signing reader. `src/mon_libs.py` finds it as every other library is found: the folder
-of that name at the repository root.
+The layout reader, the build, sign, and install steps, the agent and app checks, and the
+Swift seams are the menu-bar kit's ([`menubar_kit`](../menubar_kit/menubar_kit.md)); the
+kit's steps are signed_app's, the same shared library the relay uses
+([`signed_app`](../signed_app/signed_app.md)), which imports swift_gate's signing reader.
+`src/mon_libs.py` finds the kit as every other library is found: the folder of that name
+at the repository root, where the kit finds signed_app too.
 
 The scrobbler is the one piece the Monitor watches that does not ship here: it is the
 apple-music-toolbox project's, and the Monitor only runs its `status --json`. No
@@ -206,7 +300,9 @@ a traceback.
 | `build --out DIR [--sign]` | builds and assembles the bundle in `DIR`; with `--sign`, signs and verifies it | 0 built, 1 failed, 2 refused |
 | `install [--scrobbler FILE]` | builds, signs, and verifies the app, swaps it into the data folder, writes its settings, loads its login agent, and waits for the app to run | 0 running, 1 failed or not confirmed running, 2 refused |
 | `uninstall` | unloads the login agent and removes its plist; keeps the app and its settings | 0, 1 when launchd will not settle |
-| `status [--session-check \| --json]` | the health report below | 0 healthy, 1 needs attention, 2 cannot judge or not installed |
+| `enable` | enables the login agent and starts the app if loaded and stopped (run by Settings' Start at login) | 0 switched, 2 could not |
+| `disable` | disables the login agent while keeping it loaded until quit (run by Settings' Start at login) | 0 switched, 2 could not |
+| `status [--session-check \| --json]` | the health report below | 0 healthy or off, 1 needs attention, 2 cannot judge or not installed |
 
 | Option | Command | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -221,13 +317,13 @@ a traceback.
 `swift build -c release` on the package under `app/`, with its scratch folder in the
 data folder's `.scratch` folder, keyed on the package's path, so a build never writes into
 the checkout or a shared temporary folder. The data folder, the scratch folder, and its
-parent are each mode 0700, made by signed_app's `make_private`, which refuses a symbolic
+parent are each mode 0700, made by the kit's `make_private`, which refuses a symbolic
 link planted in place of any of them. SwiftPM is asked where it put the product rather
 than the layout being assumed.
 
 The bundle's `Info.plist` names the bundle ID, the display name, the executable, the
 layout's version, and the macOS floor `app_bundle.MINIMUM_SYSTEM`, and sets three
-things the app needs:
+things the app needs, besides `CFBundleIconFile` (below):
 
 - `LSUIElement`, true: a menu-bar app, with no Dock icon and no app menu.
 - `NSAppTransportSecurity` with `NSAllowsLocalNetworking`, true: the app reads the relay
@@ -239,9 +335,17 @@ things the app needs:
   names the Monitor and gives no reason. The text
   promises the checks only read; a status check that ever writes there must change it.
 
-signed_app's `info_plist` also requires the Automation prompt text
-(`NSAppleEventsUsageDescription`). The Monitor sends no Apple event, so macOS has no
-reason to show it; its wording is a placeholder. The app ships with no icon.
+The kit's `info_plist`, through `mon_bundle.OPTIONS`, also carries the Automation prompt
+text (`NSAppleEventsUsageDescription`). The Monitor sends no Apple event, so macOS has no
+reason to show it; its wording is a placeholder.
+
+The bundle also holds the app icon, `AppIcon.icns` in its `Resources` folder, named by
+`CFBundleIconFile`. `build` makes it from the committed drawings in `icon/`
+(`app-icon.svg`, with `app-icon-small.svg` for the smallest sizes) through signed_app's
+`app_icon`, in the private scratch folder, never the output folder. That step runs
+Inkscape, `sips`, and `iconutil`, so Inkscape is a prerequisite
+(found through `$INKSCAPE`, then on `PATH`, then as the macOS app); a missing or failing tool is a build
+failure naming it.
 `tests/golden/info_plist.xml` is the exact property list, checked in so any change shows.
 
 ### Signing
@@ -258,45 +362,53 @@ The file must live outside every checkout; one inside a checkout, or none at all
 refused with how to write it. The identity is never printed in full, and every line of
 codesign's output passes through swift_gate's redaction before it is shown.
 
+A signed build's `--out` folder is made mode 0700 when missing, and a folder that is not
+the user's own, or is open to others, is refused before anything compiles (the kit's
+rule).
+
 ### install
 
-1. Refuses an entry script in a linked git worktree: such a checkout is often removed once
-   its work is done, and the agent should run from the repository's main checkout, which
-   stays. A copy outside every repository may install.
-2. Reads the signing identity, refusing as above.
-3. Names the files the settings hold, refusing when one is missing: the interpreter
+1. Names the files the settings hold, refusing when one is missing: the interpreter
    `install` runs under (an absolute path, kept as launched and never resolved, since a
    virtual environment's interpreter is a link whose target lacks the environment), and
    the dispatcher `listensmith.py` in the folder above this one. Then the scrobbler's
    `scrobbler.py`: the file `--scrobbler` names, refused when it is not a file, and never
-   one searched for (*signed_app and the scrobbler* says why). With none named, one line
+   one searched for (*The kit and the scrobbler* says why). With none named, one line
    says the Monitor has no scrobbler and shows no Scrobbler row, and install goes on. Run
    `install` under the interpreter the app should run every status command with.
-4. Removes the `.staging-<pid>/` folders an install whose process is gone left, then
+2. Refuses an entry script in a linked git worktree: such a checkout is often removed once
+   its work is done, and the agent should run from the repository's main checkout, which
+   stays. A copy outside every repository may install.
+3. Reads the signing identity, refusing as above.
+4. Refuses a symbolic link in the settings file's place, before anything is built.
+5. Removes the `.staging-<pid>/` folders an install whose process is gone left, then
    builds, signs, and verifies a new bundle in its own `.staging-<pid>/`, so a failed
    build leaves the running app, its agent, and its settings untouched.
-5. Asks launchd about the agent. An unexpected answer is exit 1 before anything is
-   replaced. A loaded agent is stopped with its plist kept.
-6. Swaps the bundle in: the new one and the old one exchanged in one atomic step, then the
-   staging folder, now holding the old one, deleted; an old app that cannot be deleted is
-   a warning, since the new app is already in place.
-7. Writes `settings.json` (below), mode 0600, in one atomic replace, only once the new
-   app is in place, so a failed swap leaves the old app with its own settings.
-8. Writes the agent's plist and loads it, confirmed by launchd's own read-back. The agent
-   runs the installed app's executable from the data folder, logging to `out.log` and
-   `err.log` in its `logs` folder, with `PATH` `/usr/bin:/bin`. It starts the app at load
-   and at every login, and restarts it only after a crash or a failed exit
-   (`launchd_agent.RESTART_AFTER_FAILURE`): Quit exits 0, so the app stays quit until the
-   next login. It runs with `ProcessType` `Interactive`
+6. Writes the agent's plist, then asks launchd about the agent: an unexpected answer is
+   exit 1 before the app is stopped or replaced, and a loaded agent is stopped with the new plist in
+   place. The agent runs the installed app's executable from the data folder, logging to
+   `out.log` and `err.log` in its `logs` folder, with `PATH` `/usr/bin:/bin`. It starts
+   the app at load and at every login, and restarts it only after a crash or a failed
+   exit (`launchd_agent.RESTART_AFTER_FAILURE`): Quit exits 0, so the app stays quit until
+   the next login. It names its own app (`AssociatedBundleIdentifiers`, the layout's
+   `bundle_id`, written by menubar_kit), so Login Items lists it under the app's row. It runs with `ProcessType` `Interactive`
    (`launchd_agent.PROCESS_TYPE_INTERACTIVE`), since a menu a person clicks must not be
    throttled as a background job.
+7. Swaps the bundle in: the new one and the old one exchanged in one atomic step, then the
+   staging folder, now holding the old one, deleted; an old app that cannot be deleted is
+   a warning, since the new app is already in place.
+8. Writes `settings.json` (below), mode 0600, in one atomic replace, only once the new
+   app is in place, so a failed swap leaves the old app with its own settings. Then loads
+   the agent, confirmed by launchd's own read-back.
 9. Polls `launchctl print` until the app's process is running, waiting each of
-   `mon_agent.RUNNING_WAITS_S` in turn, the last repeating, inside
-   `mon_agent.RUNNING_DEADLINE_S`. An app never seen running is exit 1:
+   `mk_agent.RUNNING_WAITS_S` in turn, the last repeating, inside
+   `mk_agent.RUNNING_DEADLINE_S`. An app never seen running is exit 1:
    `ERROR: <label> loaded; not confirmed running ...`, with the app's last exit or signal
-   when the print gives one, and its error log.
+   when the print gives one, and its error log. An app that runs under a launch
+   constraint keyed on its cdhash, as an ad-hoc signature leaves it, adds one `WARNING:`
+   line saying the next rebuild may not launch.
 
-A file-system failure on the way is one `ERROR:` line and exit 1. A failure after step 5
+A file-system failure on the way is one `ERROR:` line and exit 1. A failure after step 6
 stopped an old agent (the swap, a settings write, or the load) adds "the Monitor is
 stopped until the next login or a re-run of install" to that line. Installing starts the
 app at once, so run the first install on a Mac while someone is at it.
@@ -331,19 +443,33 @@ shape, with placeholders.
 Unloads the agent and removes its plist once launchd confirms it gone; the app and its
 settings stay, so a later `install` replaces them.
 
+### enable and disable
+
+Run by the app itself from Settings' **Start at login**, or by hand. Both go through the
+kit's `mk_switch.switch_own`: `disable` writes launchd's disabled override while keeping
+the agent loaded (since the app runs it on itself and quits once it succeeds), and
+`enable` clears the override and starts a loaded but stopped app. Each prints one outcome
+line on stdout (`listensmith monitor: switched on|off`, exit 0, or
+`listensmith monitor: could not switch on|off: <reason>` with an `ERROR:` line on stderr,
+exit 2).
+
 ### status
 
-Exit 2 "not installed" when the agent's plist is absent, asking nothing else. Otherwise,
-"cannot judge" (exit 2) when launchctl gives an unexpected answer or codesign cannot run,
-and "needs attention" (exit 1) for each of: the agent not loaded; the app missing; the app
-failing `codesign --verify --strict`; the settings missing, unreadable (a symbolic link or
-anything else not a regular file, or over `mon_status.SETTINGS_MAX_BYTES`), or refused
-by the app's own checks or for a path that is not absolute; the settings naming an
-interpreter or script that is no longer there, as after a checkout moved (settings that
-name no scrobbler are fine, since `install` was given none); and an app that
-is not running whose last exit code was not 0, or that a signal ended, since it never
-started or keeps crashing. An app not running after exit 0, or not yet started, is
-healthy: Quit keeps the app closed until the next login, as whoever quit it chose.
+Checks launchd's disabled override first (`mk_status.check_switch`): an agent switched off
+with `disable` is reported as `off (switched off)` (exit 0, verdict `off`, no reasons, and
+no session lines), ahead of every other check. Otherwise, exit 2 "not installed" when the
+agent's plist is absent, asking nothing else. Otherwise,
+"cannot judge" (exit 2) when launchctl gives an unexpected answer or codesign does not
+finish within 10 s or cannot start, and "needs attention" (exit 1) for each of: the agent
+not loaded; the app missing; the app failing `codesign --verify --strict`; the settings
+missing, unreadable (a symbolic link or anything else not a regular file, or over
+`mon_status.SETTINGS_MAX_BYTES`), or refused by the app's own checks or for a path that is
+not absolute; the settings naming an interpreter or script that is no longer there, as
+after a checkout moved (settings that name no scrobbler are fine, since `install` was given
+none); and an app that is not running whose last exit code was not 0, or that a signal
+ended, since it never started or keeps crashing. An app not running after exit 0, or not
+yet started, is healthy: Quit keeps the app closed until the next login, as whoever quit it
+chose.
 
 The process row comes from the same `launchctl print` that says the agent is loaded, read
 by `launchd_agent.print_fields` (its `state`, `last exit code`, and
@@ -351,8 +477,13 @@ by `launchd_agent.print_fields` (its `state`, `last exit code`, and
 such as `not running` or `spawn scheduled`. That text is not a documented format, so a
 print those fields cannot be read from shows the process as `unknown` and adds no reason,
 never a "cannot judge" one: the print's exit code, which says the agent is loaded, stays
-the documented signal. The output is the verdict line, one `- <kind>: <text>` line per
-reason, then a table:
+the documented signal.
+
+The launch-constraint row names the key launchd's launch constraint on the app is checked
+by, from the same print: `none`, `cdhash` (an ad-hoc signature: the next rebuild may not
+launch), `signing-identity`, or `other`. It is information, never a reason.
+
+The output is the verdict line, one `- <kind>: <text>` line per reason, then a table:
 
 ```text
 listensmith monitor: HEALTHY (exit 0)
@@ -361,6 +492,7 @@ listensmith monitor: HEALTHY (exit 0)
 | --- | --- |
 | agent | loaded |
 | process | running |
+| launch constraint | signing-identity |
 | app | signed |
 | settings | ok |
 | relay | http://127.0.0.1:47832/ |
@@ -383,10 +515,11 @@ path. Every launchctl and codesign call it makes is clamped to one budget,
 for the module it is about, and fails when a suite yields fewer tests than its floor.
 Every suite runs on signed_app's fake host (`_app_fixtures`): a temporary home, a fake
 launchd, and fake swift, codesign, and git, so no test reaches the real launchd, the real
-`~/Library`, or a signing identity. `parse_settings` has a property test that any bytes
+`~/Library`, or a signing identity. The kit's own suites hold the generic checks; these
+hold what is the Monitor's. `parse_settings` has a property test that any bytes
 give settings or a refusal, never a crash.
 
 ## The sample
 
 `samples/README.md` is a hand check that touches nothing real: `status` on an empty,
-temporary home, which is "not installed" and asks launchd nothing.
+temporary home, which is "not installed" when the agent is not switched off.

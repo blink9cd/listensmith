@@ -21,6 +21,8 @@ import rl_serving
 
 #: A peer off this Mac (RFC 5737).
 NETWORK_PEER = "203.0.113.9"
+#: How long a test waits on the tick thread before failing; bounds a hang only.
+TIMEOUT_S = 10.0
 
 
 class FakeSocket:
@@ -228,6 +230,101 @@ class OpenServerTest(unittest.TestCase):
         with self.assertRaises(OSError):
             rl_serving.open_server(self.builder(refuse), "", self.log, has_ipv6=True)
         self.assertEqual(self.binds, ["::"])
+
+
+class SoonTicking:
+    """A relay stand-in whose end is always due now; records each wait it is asked."""
+
+    def __init__(self, *, fail_wait: bool = False, fail_tick: bool = False) -> None:
+        self.asked: list[float] = []
+        self.ticks = threading.Semaphore(0)
+        self.fail_wait = fail_wait
+        self.fail_tick = fail_tick
+
+    def tick(self) -> None:
+        self.ticks.release()
+        if self.fail_tick:
+            raise RuntimeError("invented failure")
+
+    def next_wait(self, interval_s: float) -> float:
+        self.asked.append(interval_s)
+        if self.fail_wait:
+            raise RuntimeError("invented failure")
+        return 0.0
+
+
+class TickWaitTest(unittest.TestCase):
+    """The tick thread waits only until the relay's next end, not a whole interval."""
+
+    #: Far longer than the test may run, so only a shortened wait ticks in time.
+    LONG_INTERVAL_S = 3600.0
+
+    def run_ticks(self, relay: SoonTicking, log: io.StringIO) -> None:
+        stop = threading.Event()
+        thread = rl_serving.start_ticks(
+            relay, stop, log, interval_s=self.LONG_INTERVAL_S
+        )
+        try:
+            for _ in range(2):
+                self.assertTrue(relay.ticks.acquire(timeout=TIMEOUT_S))
+        finally:
+            stop.set()
+            thread.join(TIMEOUT_S)
+        self.assertFalse(thread.is_alive())
+
+    def test_a_due_end_ticks_without_waiting_the_interval(self) -> None:
+        relay = SoonTicking()
+        self.run_ticks(relay, io.StringIO())
+        self.assertEqual(relay.asked[0], self.LONG_INTERVAL_S)
+
+    def test_a_failed_wait_is_logged_and_waits_the_interval(self) -> None:
+        relay, log = SoonTicking(fail_wait=True), io.StringIO()
+        stop = threading.Event()
+        thread = rl_serving.start_ticks(relay, stop, log, interval_s=0.01)
+        try:
+            for _ in range(2):
+                self.assertTrue(relay.ticks.acquire(timeout=TIMEOUT_S))
+        finally:
+            stop.set()
+            thread.join(TIMEOUT_S)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(log.getvalue().splitlines()[0], "error RuntimeError")
+
+
+class CountedStop(threading.Event):
+    """A stop event that records each wait's timeout and sets itself after `waits`."""
+
+    def __init__(self, waits: int) -> None:
+        super().__init__()
+        self.timeouts: list[float | None] = []
+        self.waits = waits
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.timeouts.append(timeout)
+        if len(self.timeouts) >= self.waits:
+            self.set()
+        return self.is_set()
+
+
+class FailedTickFloorTest(unittest.TestCase):
+    """After a tick raises, the next wait is the whole interval, whatever is due."""
+
+    def run_waits(self, relay: SoonTicking, waits: int) -> list[float | None]:
+        stop, log = CountedStop(waits), io.StringIO()
+        thread = rl_serving.start_ticks(relay, stop, log, interval_s=5.0)
+        thread.join(TIMEOUT_S)
+        self.assertFalse(thread.is_alive())
+        return stop.timeouts
+
+    def test_a_failed_tick_waits_the_interval_not_the_due_end(self) -> None:
+        relay = SoonTicking(fail_tick=True)
+        self.assertEqual(self.run_waits(relay, 3), [0.0, 5.0, 5.0])
+        self.assertEqual(relay.asked, [5.0])
+
+    def test_a_good_tick_asks_the_relay_again(self) -> None:
+        relay = SoonTicking()
+        self.assertEqual(self.run_waits(relay, 3), [0.0, 0.0, 0.0])
+        self.assertEqual(relay.asked, [5.0, 5.0, 5.0])
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

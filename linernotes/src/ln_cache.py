@@ -1,19 +1,18 @@
-"""linernotes' SQLite cache: what was found per artist and per cover, and when to ask again.
+"""linernotes' SQLite cache: what was found per artist, cover and album, and when to ask again.
 
 The cache is a record of lookups, not a source of truth: deleting it costs only the time
 to fetch again. Per artist it holds a state (`sure`, `review`, `no_match` or `failed`) with
-the facts found; per cover the same with `held`, `review` or `failed`; and one cursor that
+the facts found; per cover the same with `held`, `review` or `failed`; per album and per
+song (their notes, whose rows `ln_album_cache` and `ln_song_cache` read and write) the
+artist's four states; and one cursor that
 remembers how far into the store the last run read. A failed row carries a retry time that
 doubles from a day to a cap of a week; a `sure`, `review` or `no_match` row is held and never
 asked again until an override clears it.
 
-Schemas 2 to 5 changed the artist and album keys (`ln_names`); opening an older cache
-moves each row to the key its stored names now give, in one transaction, and drops a row
-whose names are missing, whose new key another row already holds, or that names a photo or
-cover file (named after the old key, which another name may now fetch under), so that one
-is fetched again. The dropped row's file stays on disk, named by no row: the cache never
-deletes a file. A row whose key does not change keeps everything. The move reads the live
-key of each stored name, so one pass serves a cache of any older schema.
+Schemas 2 to 5 changed the artist and album keys (`ln_names`), and schema 6 added the
+albums and songs tables, which an older cache gains when it is opened. Opening an older cache moves
+each row to the key its stored names now give, in one transaction (`ln_cache_keys`, which
+says which rows are dropped to be fetched again).
 
 Entry point assumptions: imported only. The caller names the database file; the folder is
 made owner-only and the file owner-only, with `store_config`'s modes, before SQLite creates
@@ -31,8 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import ln_cache_keys
 import ln_libs  # noqa: F401 - keeps the import order uniform across modules
-import ln_names
 import store_config
 from ln_types import Verdict
 
@@ -40,7 +39,9 @@ from ln_types import Verdict
 #: 3: they delete variation selectors, so an emoji drawn two ways is one name.
 #: 4: they compose again what casefold splits off a letter, so a key keys to itself.
 #: 5: a name the folds erase ("\u02bc" alone) keys by its own text, no longer as "".
-SCHEMA_VERSION: Final = 5
+#: 6: the albums and songs tables (album and song notes) are added; no key changes.
+#: 7: the albums and songs tables gain a `candidates` column for review ties.
+SCHEMA_VERSION: Final = 7
 RETRY_FIRST_S: Final = 86_400
 RETRY_CAP_S: Final = 7 * 86_400
 BUSY_TIMEOUT_MS: Final = 10_000
@@ -74,6 +75,18 @@ CREATE TABLE IF NOT EXISTS covers(
   file TEXT, source_url TEXT, reason TEXT,
   fetched_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER);
 CREATE TABLE IF NOT EXISTS cursor(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS albums(
+  key TEXT PRIMARY KEY, artist TEXT NOT NULL, album TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('sure','review','no_match','failed')),
+  mbid TEXT, artist_mbid TEXT, wikidata TEXT, year INTEGER, summary TEXT, page_url TEXT,
+  tracks TEXT, recordings TEXT, candidates TEXT, reason TEXT,
+  fetched_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER);
+CREATE TABLE IF NOT EXISTS songs(
+  key TEXT PRIMARY KEY, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT,
+  state TEXT NOT NULL CHECK (state IN ('sure','review','no_match','failed')),
+  mbid TEXT, artist_mbid TEXT, work TEXT, wikidata TEXT, writers TEXT, producers TEXT,
+  featuring TEXT, summary TEXT, page_url TEXT, candidates TEXT, reason TEXT,
+  fetched_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER);
 """
 
 #: Every failed row past its retry time, both tables, the longest-waiting first, with what a
@@ -104,13 +117,14 @@ class CacheError(RuntimeError):
 
 @dataclass(frozen=True)
 class DueFailure:
-    """A failed artist or cover whose retry time has come, with what a retry needs."""
+    """A failed artist, cover, album or song whose retry time has come, and its names."""
 
-    kind: str  # "artist" or "cover"
+    kind: str  # "artist", "cover", "album" or "song"
     key: str
-    name: str | None  # the artist's name, or the cover's artist
-    album: str | None  # covers only
+    name: str | None  # the artist's name, or the cover's, album's or song's artist
+    album: str | None  # covers, albums and songs
     catalog_id: str | None  # covers only
+    title: str | None = None  # songs only
 
 
 @dataclass(frozen=True)
@@ -177,56 +191,11 @@ def _check_version(stored: str) -> int:
     return version
 
 
-#: The column of each upgraded table that names a file made from the row's key.
-_FILE_COLUMNS: Final = {"artists": "photo_file", "covers": "file"}
-
-
-def _move_row(conn: sqlite3.Connection, table: str, old: str, new: str | None) -> None:
-    """Move the `table` row keyed `old` to `new`; drop it when it cannot move cleanly.
-
-    A row is dropped, to be fetched again, when `new` is None or taken, or when the row
-    names a file: that file is named after `old`, which a later fetch for another name
-    may reuse and overwrite, so the moved row would end up showing another's file.
-    """
-    # `table` is "artists" or "covers", never text from outside, so it is safe in the SQL.
-    held = f"SELECT 1 FROM {table} WHERE key=?"  # noqa: S608 - a code constant
-    column = _FILE_COLUMNS[table]
-    has_file = f"SELECT 1 FROM {table} WHERE key=? AND {column} IS NOT NULL"  # noqa: S608 - as above
-    if (
-        new is None
-        or conn.execute(held, (new,)).fetchone() is not None
-        or conn.execute(has_file, (old,)).fetchone() is not None
-    ):
-        conn.execute(f"DELETE FROM {table} WHERE key=?", (old,))  # noqa: S608 - as above
-        return
-    conn.execute(f"UPDATE {table} SET key=? WHERE key=?", (new, old))  # noqa: S608 - as above
-    if table == "artists":
-        conn.execute(
-            "UPDATE candidates SET artist_key=? WHERE artist_key=?", (new, old)
-        )
-
-
-def _cover_key_now(row: sqlite3.Row) -> str | None:
-    """The key an album cover's stored names give now; None when a name is missing."""
-    if not (row["artist"] and row["album"]):
-        return None
-    return ln_names.album_cover_key(str(row["artist"]), str(row["album"]))
-
-
-def _upgrade_keys(conn: sqlite3.Connection) -> None:
-    """Move every artist and album-cover row to its current key; see the module."""
-    # The candidates follow their artist inside the transaction, so the foreign key is
-    # checked at the commit, once both sides have moved.
-    conn.execute("PRAGMA defer_foreign_keys=ON")
-    for row in conn.execute("SELECT key, name FROM artists").fetchall():
-        new = ln_names.artist_key(str(row["name"]))
-        if new != row["key"]:
-            _move_row(conn, "artists", str(row["key"]), new or None)
-    albums = "SELECT key, artist, album FROM covers WHERE key LIKE 'album-%'"
-    for row in conn.execute(albums).fetchall():
-        new_key = _cover_key_now(row)
-        if new_key != row["key"]:
-            _move_row(conn, "covers", str(row["key"]), new_key)
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str) -> None:
+    """Add `column TEXT` to `table` when an older schema created it without one."""
+    cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
 
 def _upgrade(conn: sqlite3.Connection, version: int) -> None:
@@ -234,7 +203,9 @@ def _upgrade(conn: sqlite3.Connection, version: int) -> None:
     if version >= SCHEMA_VERSION:
         return
     with transaction(conn):
-        _upgrade_keys(conn)
+        ln_cache_keys.upgrade_keys(conn)
+        _add_column_if_missing(conn, "albums", "candidates")
+        _add_column_if_missing(conn, "songs", "candidates")
         set_meta(conn, "schema_version", str(SCHEMA_VERSION))
 
 
@@ -341,7 +312,7 @@ def mark_artist_failed(
     )  # fmt: skip
 
 
-def _due(row: sqlite3.Row | None, now: int, *, retry_failed: bool) -> bool:
+def row_due(row: sqlite3.Row | None, now: int, *, retry_failed: bool) -> bool:
     """Absent is due; failed is due when forced or its retry time has come; else held."""
     if row is None:
         return True
@@ -355,7 +326,7 @@ def artist_due(
     conn: sqlite3.Connection, key: str, now: int, *, retry_failed: bool
 ) -> bool:
     """Whether the artist `key` should be looked up in this run."""
-    return _due(artist_row(conn, key), now, retry_failed=retry_failed)
+    return row_due(artist_row(conn, key), now, retry_failed=retry_failed)
 
 
 def clear_artist(conn: sqlite3.Connection, key: str) -> None:
@@ -403,7 +374,7 @@ def cover_due(
     conn: sqlite3.Connection, key: str, now: int, *, retry_failed: bool
 ) -> bool:
     """Whether the cover `key` should be looked up in this run."""
-    return _due(cover_row(conn, key), now, retry_failed=retry_failed)
+    return row_due(cover_row(conn, key), now, retry_failed=retry_failed)
 
 
 def get_cursor(conn: sqlite3.Connection) -> int:
@@ -423,17 +394,37 @@ def set_cursor(conn: sqlite3.Connection, value: int) -> None:
     )
 
 
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    """Whether `conn` holds the table `name`."""
+    found = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone()
+    return found is not None
+
+
 def review_rows(
     conn: sqlite3.Connection,
-) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
-    """The artists and the covers waiting for the listener's ruling."""
+) -> tuple[list[sqlite3.Row], list[sqlite3.Row], list[sqlite3.Row], list[sqlite3.Row]]:
+    """The artists, covers, albums and songs waiting for the listener's ruling."""
     artists = conn.execute(
         "SELECT * FROM artists WHERE state='review' ORDER BY key"
     ).fetchall()
     covers = conn.execute(
         "SELECT * FROM covers WHERE state='review' ORDER BY key"
     ).fetchall()
-    return list(artists), list(covers)
+    albums = (
+        conn.execute(
+            "SELECT * FROM albums WHERE state='review' ORDER BY key"
+        ).fetchall()
+        if _has_table(conn, "albums")
+        else []
+    )
+    songs = (
+        conn.execute("SELECT * FROM songs WHERE state='review' ORDER BY key").fetchall()
+        if _has_table(conn, "songs")
+        else []
+    )
+    return list(artists), list(covers), list(albums), list(songs)
 
 
 def _albums(text: str) -> tuple[str, ...]:

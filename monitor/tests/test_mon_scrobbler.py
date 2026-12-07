@@ -18,6 +18,7 @@ import atomic_write  # noqa: E402 - on sys.path once test_mon_agent is imported
 import mon_bundle  # noqa: E402 - on sys.path once test_mon_agent is imported
 
 
+@unittest.skipIf(sys.platform == "win32", "monitor install needs POSIX make_private")
 class ScrobblerTest(AgentCase):
     """The scrobbler install names: the one named, or none, never one found above."""
 

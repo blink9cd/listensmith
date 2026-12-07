@@ -6,8 +6,10 @@ waits up to the caller's timeout for a writer's lock, so a status check can clam
 to its budget.
 
 The watch pass asks this module what the listener has listened to since it last looked: the
-artists (with the album names heard for each) and the albums whose covers to find, so each
-can be fetched. It never raises on a stored body it cannot read: a damaged body costs that
+artists (with the album names heard for each), the albums whose covers to find, the
+albums whose notes to find (every listen naming an artist and an album), and the songs
+whose notes to find (every listen naming an artist and a track, with its album when it
+names one), so each can be fetched. It never raises on a stored body it cannot read: a damaged body costs that
 row's cover, never the artist and never the pass.
 
 Corrections are ignored by the watch pass: a misspelled artist later corrected costs one
@@ -30,18 +32,20 @@ from __future__ import annotations
 import itertools
 import sqlite3
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
 import ln_libs  # noqa: F401 - puts the store's modules on sys.path
 import ln_names
 import store_correct
-from ln_types import ArtistSeed, CoverRequest
+from ln_types import AlbumRequest, ArtistSeed, CoverRequest, SongRequest
 from store_db import SCHEMA_VERSION, StoreError, info_of, open_readonly, payload_of
 
 Track = Mapping[str, object]
 
+#: The leading columns of a `_NEW_ROWS` row that a cover request reads.
+_COVER_COLUMNS: Final = 6
 #: The most rows one read returns; the caller reads again while a read came back full.
 BATCH: Final = 1000
 #: How long a store read waits for a writer's lock unless told otherwise: `sqlite3`'s own
@@ -51,8 +55,8 @@ STORE_TIMEOUT_S: Final = 5.0
 CATALOG_SOURCE: Final = "catalog"
 
 _NEW_ROWS: Final = (
-    "SELECT id, artist_name, release_name, source, submission_id, payload_index "
-    "FROM listens WHERE id > ? ORDER BY id LIMIT ?"
+    "SELECT id, artist_name, release_name, source, submission_id, payload_index, "
+    "track_name FROM listens WHERE id > ? ORDER BY id LIMIT ?"
 )
 
 
@@ -98,6 +102,10 @@ class NewRows:
     covers: list[CoverRequest]  # one per cover key
     last_id: int  # the highest listens.id read, or the cursor unchanged
     count: int = 0  # how many rows were read; a full BATCH means more may wait
+    #: One per album key, for album notes: every listen with an artist and an album.
+    albums: list[AlbumRequest] = field(default_factory=list)
+    #: One per song key, for song notes: every listen with an artist and a track name.
+    songs: list[SongRequest] = field(default_factory=list)
 
 
 def _open_store(database: Path, timeout: float) -> sqlite3.Connection | None:
@@ -146,7 +154,7 @@ def _cover_request(
     A catalog listen asks by its catalog ID, and an unusable one costs the cover; any other
     listen asks by its artist and album names.
     """
-    _, artist, album, source, submission_id, index = row
+    _, artist, album, source, submission_id, index = tuple(row)[:_COVER_COLUMNS]
     if source != CATALOG_SOURCE:
         if not (artist and album):
             return None
@@ -164,10 +172,20 @@ def _cover_request(
     )
 
 
+def _album_request(artist: str, album: str) -> AlbumRequest:
+    """The album-notes request for `album` by `artist`, keyed as its cover is."""
+    return AlbumRequest(ln_names.album_cover_key(artist, album), artist, album)
+
+
+def _song_request(artist: str, title: str, album: str | None) -> SongRequest:
+    """The song-notes request for `title` by `artist`, on `album` when the listen named one."""
+    return SongRequest(ln_names.song_key(artist, title, album), artist, title, album)
+
+
 def read_new(
     database: Path, cursor: int, *, timeout: float = STORE_TIMEOUT_S
 ) -> NewRows:
-    """The artists and covers of up to `BATCH` rows past `cursor`.
+    """The artists, covers, albums and songs of up to `BATCH` rows past `cursor`.
 
     A catalog listen's cover is asked for by its catalog ID, any other's by album name.
     """
@@ -179,13 +197,22 @@ def read_new(
         albums: dict[str, set[str]] = {}
         names: dict[str, str] = {}
         covers: dict[str, CoverRequest] = {}
+        notes: dict[str, AlbumRequest] = {}
+        songs: dict[str, SongRequest] = {}
         for row in rows:
-            _, artist, album, _, _, _ = row
+            artist, album, title = row[1], row[2], row[6]
+            if artist and title:
+                song = _song_request(
+                    str(artist), str(title), str(album) if album else None
+                )
+                songs.setdefault(song.key, song)
             key = ln_names.artist_key(artist)
             names.setdefault(key, artist)
             albums.setdefault(key, set())
             if album:
                 albums[key].add(album)
+                wanted = _album_request(str(artist), str(album))
+                notes.setdefault(wanted.key, wanted)
             request = _cover_request(conn, row)
             if request is not None:
                 covers.setdefault(request.key, request)
@@ -193,7 +220,10 @@ def read_new(
         conn.close()
     seeds = [ArtistSeed(names[key], frozenset(albums[key])) for key in sorted(names)]
     last_id = int(rows[-1][0]) if rows else cursor
-    return NewRows(seeds, list(covers.values()), last_id, len(rows))
+    return NewRows(
+        seeds, list(covers.values()), last_id, len(rows), list(notes.values()),
+        list(songs.values()),
+    )  # fmt: skip
 
 
 def albums_for(

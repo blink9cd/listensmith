@@ -15,10 +15,14 @@ import stat
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _rl_app_fixtures
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import _rl_host_fixtures
+import app_bundle
+import app_icon
+import app_install
 import ln_paths
 import rl_app
 import rl_host
@@ -97,6 +101,40 @@ class InterpreterFactsTest(unittest.TestCase):
         self.assertEqual(facts.base_prefix, Path(sys.base_prefix))
         self.assertEqual(facts.version, f"{sys.version_info[0]}.{sys.version_info[1]}")
         self.assertTrue(facts.site_packages)
+
+
+class RunToolTest(unittest.TestCase):
+    """The app build's runner: codesign from /usr/bin, never whichever is first on PATH.
+
+    `run_bounded` is replaced, so nothing runs; the runner's own argv is what is checked.
+    """
+
+    def run_tool(
+        self, argv: list[str], env: dict[str, str] | None = None
+    ) -> mock.MagicMock:
+        """Call the runner with `run_bounded` faked; return the fake."""
+        done = rl_host.subprocess.CompletedProcess(argv, 0, "", "")
+        with mock.patch.object(rl_host, "run_bounded", return_value=done) as fake:
+            rl_host.run_tool(argv, cwd=Path("/invented"), timeout=5.0, env=env)
+        return fake
+
+    def test_codesign_runs_from_usr_bin(self) -> None:
+        fake = self.run_tool(["codesign", "--verify", "x.app"])
+        self.assertEqual(
+            fake.call_args.args[0], ["/usr/bin/codesign", "--verify", "x.app"]
+        )
+        self.assertNotIn("GIT_DIR", fake.call_args.kwargs["env"])
+
+    def test_other_tools_and_full_paths_are_left_as_given(self) -> None:
+        for argv in (["swift", "build"], ["/invented/bin/otool", "-L", "x"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.run_tool(argv).call_args.args[0], argv)
+
+    def test_a_given_environment_is_kept_and_codesign_still_pinned(self) -> None:
+        env = {"PATH": "/invented/bin"}
+        fake = self.run_tool(["codesign", "-d", "x.app"], env=env)
+        self.assertEqual(fake.call_args.args[0][0], "/usr/bin/codesign")
+        self.assertIs(fake.call_args.kwargs["env"], env)
 
 
 class NamesAndPathsTest(AppTestCase):
@@ -209,6 +247,7 @@ class FrameworkLinkTest(unittest.TestCase):
             rl_app.framework_link(listing, "3.14")
 
 
+@unittest.skipIf(sys.platform == "win32", "relay app staging needs POSIX make_private")
 class StageTest(AppTestCase):
     def stage(self) -> Path:
         return rl_app.stage_app(self.host, self.out_dir, _rl_app_fixtures.FAKE_IDENTITY)
@@ -253,6 +292,85 @@ class StageTest(AppTestCase):
         self.assertEqual(plist["CFBundleName"], "Listensmith Relay")
         self.assertEqual(plist["CFBundleExecutable"], rl_app.APP.executable)
         self.assertNotIn("NSAppleEventsUsageDescription", plist)
+
+    def test_the_bundle_carries_the_app_icon(self) -> None:
+        bundle = self.stage()
+        plist = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(app_icon.ICON_FILE_KEY, plist["CFBundleIconFile"])
+        icns = bundle / "Contents" / "Resources" / app_icon.ICNS_NAME
+        self.assertTrue(icns.is_file())
+
+    def test_the_icon_is_built_from_the_committed_drawings(self) -> None:
+        self.stage()
+        renders = [
+            argv for argv in self.kit.icons.calls if Path(argv[0]).name == "inkscape"
+        ]
+        self.assertEqual(
+            ["app-icon.svg", "app-icon-small.svg"],
+            [Path(argv[1]).name for argv in renders],
+        )
+        for argv in renders:
+            self.assertEqual(rl_app.ICON_DIR, Path(argv[1]).parent)
+
+    def test_the_icon_is_built_beside_the_staging_folder_and_left_no_trace(
+        self,
+    ) -> None:
+        self.stage()
+        (pack,) = [
+            argv for argv in self.kit.icons.calls if Path(argv[0]).name == "iconutil"
+        ]
+        built = Path(pack[-1])
+        self.assertNotIn(self.out_dir, built.parents)
+        self.assertEqual(self.out_dir.parent, built.parent.parent)
+        self.assertFalse(built.parent.exists())
+        self.assertEqual(
+            ["Listensmith Relay.app"], [p.name for p in self.out_dir.iterdir()]
+        )
+
+    def test_the_icon_folder_is_one_a_later_installs_sweep_removes(self) -> None:
+        self.stage()
+        (pack,) = [
+            argv for argv in self.kit.icons.calls if Path(argv[0]).name == "iconutil"
+        ]
+        own = rl_app.icon_scratch(self.out_dir.parent, _rl_host_fixtures.PID)
+        self.assertEqual(own, Path(pack[-1]).parent)
+        dead = rl_app.icon_scratch(self.out_dir.parent, 4_194_305)
+        dead.mkdir()
+        removed = app_install.sweep_stale_work(
+            self.out_dir.parent,
+            _rl_host_fixtures.PID,
+            self.kit.err,
+            is_alive=lambda _pid: False,
+        )
+        self.assertEqual([dead], removed)
+
+    def test_a_failed_icon_tool_is_an_install_error_naming_it_and_leaves_no_app(
+        self,
+    ) -> None:
+        for tool in ("inkscape", "sips", "iconutil"):
+            with self.subTest(tool=tool):
+                self.kit.icons.fail(tool)
+                with self.assertRaises(rl_app.InstallError) as caught:
+                    self.stage()
+                self.assertIn(tool, str(caught.exception))
+                self.assertEqual([], list(self.out_dir.iterdir()))
+
+    def test_an_icon_folder_that_cannot_be_made_is_an_install_error(self) -> None:
+        with mock.patch.object(rl_app, "make_private", side_effect=OSError("x")):
+            with self.assertRaisesRegex(rl_app.InstallError, r"icon.*\(OSError\)"):
+                self.stage()
+        self.assertEqual([], list(self.out_dir.iterdir()))
+
+    def test_an_icon_folder_refused_by_make_private_is_an_install_error(self) -> None:
+        refusal = app_bundle.Refused("invented: a link where the folder goes")
+        with mock.patch.object(rl_app, "make_private", side_effect=refusal):
+            with self.assertRaisesRegex(rl_app.InstallError, "invented: a link"):
+                self.stage()
+
+    def test_an_icon_folder_that_cannot_be_removed_is_an_install_error(self) -> None:
+        with mock.patch.object(rl_app.shutil, "rmtree", side_effect=OSError("x")):
+            with self.assertRaisesRegex(rl_app.InstallError, r"icon.*\(OSError\)"):
+                self.stage()
 
     def test_the_confirm_run_imports_with_the_agents_environment(self) -> None:
         bundle = self.stage()

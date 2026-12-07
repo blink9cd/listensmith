@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 
+import struct MenubarKitCore.Command
+import enum MenubarKitCore.CommandOutcome
+
 @testable import MonitorCore
 
 /// A monitor over fakes, with the fakes, for one test.
@@ -19,7 +22,7 @@ private struct MonitorRig {
 private func healthyAnswer(_ command: Command) -> CommandOutcome {
   let line = command.arguments.joined(separator: " ")
   let tool = Tool.allCases.first { line.contains($0.rawValue) } ?? .store
-  return .exited(code: 0, output: Sample.status(tool.rawValue, exit: 0))
+  return .exited(code: 0, output: Sample.status(tool.rawValue, exit: 0), errorTail: "")
 }
 
 @MainActor
@@ -107,12 +110,12 @@ private func healthyAnswer(_ command: Command) -> CommandOutcome {
 
 /// An unhealthy answer from `tool`.
 private func badAnswer(_ tool: Tool) -> CommandOutcome {
-  .exited(code: 1, output: Sample.status(tool.rawValue, exit: 1, summary: "busy"))
+  .exited(code: 1, output: Sample.status(tool.rawValue, exit: 1, summary: "busy"), errorTail: "")
 }
 
 /// A healthy answer from `tool`.
 private func goodAnswer(_ tool: Tool) -> CommandOutcome {
-  .exited(code: 0, output: Sample.status(tool.rawValue, exit: 0))
+  .exited(code: 0, output: Sample.status(tool.rawValue, exit: 0), errorTail: "")
 }
 
 @MainActor

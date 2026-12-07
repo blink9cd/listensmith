@@ -36,11 +36,6 @@ import launchd_agent  # noqa: E402 - on sys.path once linernotes is imported
 import ln_host  # noqa: E402 - on sys.path once linernotes is imported
 from ln_http import Fetcher  # noqa: E402 - on sys.path once linernotes is imported
 
-if sys.platform == "win32":
-    # linernotes runs on POSIX only; this arm also lets a win32 type-check pass treat
-    # the POSIX names below as unreachable rather than missing.
-    raise ImportError("the linernotes sample needs POSIX")
-
 RESPONSES: Final = _HERE / "responses"
 #: The index value that means "answer with the sample image".
 IMAGE: Final = "IMAGE"
@@ -80,22 +75,33 @@ def refuse(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[s
     raise Refused(f"the sample does not run {argv[0]}")
 
 
+def _uid() -> int:
+    """This process's uid, or 0 on Windows where launchd never runs."""
+    if sys.platform == "win32":  # pragma: only-on win32
+        return 0
+    return os.getuid()  # pragma: only-on posix
+
+
 def sample_host(home: Path) -> ln_host.Host:
     """A Host on `home` that answers from the sample responses and touches no system."""
     index = json.loads((RESPONSES / "index.json").read_text(encoding="utf-8"))
+    uid = _uid()
     return ln_host.Host(
         home=home,
-        uid=os.getuid(),
+        uid=uid,
         python=sys.executable,
         script=Path(linernotes.__file__).resolve(),
         now=lambda: NOW,
         launchctl=launchd_agent.Launchctl(
-            run=refuse, uid=os.getuid(), clock=time.monotonic, sleep=time.sleep
+            run=refuse, uid=uid, clock=time.monotonic, sleep=time.sleep
         ),
         run=refuse,
         fetch=replay_fetch(index),
         out=sys.stdout,
         err=sys.stderr,
+        # The sample never installs, so this is never read; it names a file under the
+        # sample's own home rather than the real /etc/fstab all the same.
+        fstab=home / "fstab",
     )
 
 

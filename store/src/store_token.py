@@ -37,14 +37,11 @@ MAX_TOKEN_FILE_BYTES: Final = 4096
 _TOKEN_PATTERN: Final = re.compile(rf"[0-9a-f]{{{TOKEN_BYTES * 2}}}")
 #: The permission bits a group or other user would read or write the file through.
 _GROUP_OR_OTHER: Final = 0o077
-if sys.platform == "win32":
-    # The store runs under launchd only; this arm also lets a win32 type-check pass
-    # treat the POSIX names below as unreachable rather than missing.
-    raise ImportError("the listen store's token file needs POSIX")
-
 #: Read only, never through a symlink, and never blocking on a FIFO planted at the path
 #: (the regular-file check comes after the open).
-_OPEN_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_OPEN_FLAGS: Final = (
+    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+)
 
 
 class TokenError(Exception):
@@ -80,9 +77,11 @@ def mode_refusal(st_mode: int, st_uid: int, uid: int) -> str | None:
 
 
 def open_refusal(error: OSError) -> str:
-    """The rule an `os.open` failure means: a symlink, or a file that cannot be opened."""
+    """The rule an `os.open` failure means: a symlink, a folder, or a file that cannot be opened."""
     if os.path.islink(error.filename or ""):
         return "must not be a symlink"
+    if os.path.isdir(error.filename or ""):
+        return "must be a regular file"
     return f"cannot be opened ({type(error).__name__})"
 
 
@@ -94,9 +93,13 @@ def read_token(path: Path, *, uid: int) -> str:
         raise TokenError(f"token file {path}: {open_refusal(error)}") from None
     try:
         info = os.fstat(descriptor)
-        rule = mode_refusal(info.st_mode, info.st_uid, uid)
-        if rule is not None:
-            raise TokenError(f"token file {path}: {rule}")
+        if sys.platform == "win32":  # pragma: only-on win32
+            if not stat.S_ISREG(info.st_mode):
+                raise TokenError(f"token file {path}: must be a regular file")
+        else:  # pragma: only-on posix
+            rule = mode_refusal(info.st_mode, info.st_uid, uid)
+            if rule is not None:
+                raise TokenError(f"token file {path}: {rule}")
         # One byte past the cap tells a file over it from one exactly at it.
         data = os.read(descriptor, MAX_TOKEN_FILE_BYTES + 1)
     finally:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -113,10 +114,23 @@ class ExitCodeTests(_CliCase):
             with self.subTest(body=body):
                 self.assertEqual(self.main([], StagedRunner())[0], 2)
 
-    def test_no_toolchain_exits_two_naming_the_group(self) -> None:
+    def test_no_toolchain_exits_two_naming_what_it_needs(self) -> None:
         code, _, err = self.main([], StagedRunner(), swift=None)
         self.assertEqual(code, 2)
-        self.assertIn("'swift'", err)
+        self.assertIn(
+            "ERROR: no Swift toolchain found: swift_gate needs macOS and Xcode or the "
+            "Command Line Tools (host ",
+            err,
+        )
+        self.assertIn("; looked for swift on PATH)", err)
+        self.assertNotIn("None", err)
+
+    def test_no_toolchain_names_the_driver_it_was_given(self) -> None:
+        code, _, err = self.main(
+            ["--swift", "/opt/x/swift"], StagedRunner(), swift=None
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("; looked for /opt/x/swift)", err)
 
     def test_clean_run_exits_zero_as_json(self) -> None:
         scratch = swgate_stages.scratch_for(self.pkg, self.base)
@@ -186,11 +200,19 @@ class ScratchFailureTests(_CliCase):
         code, out, _ = self.main(["--scratch-path", str(blocker)], runner)
         self.assertEqual(code, 2)
         line = _error_line(out)
-        self.assertEqual(
-            line,
-            "ERROR: could not create the scratch directory: "
-            "NotADirectoryError: Not a directory",
-        )
+        if os.name == "nt":
+            self.assertTrue(
+                line.startswith(
+                    "ERROR: could not create the scratch directory: FileExistsError:"
+                ),
+                line,
+            )
+        else:
+            self.assertEqual(
+                line,
+                "ERROR: could not create the scratch directory: "
+                "NotADirectoryError: Not a directory",
+            )
         self.assertNotIn(str(self.root), line)
         self.assertEqual(runner.calls, [])  # no swift call before the scratch exists
 
@@ -326,6 +348,24 @@ class HelpTests(unittest.TestCase):
         self.assertIn("(default: 1200.0)", text)
         self.assertIn("Prerequisites:", text)
         self.assertIn("SWG005", text)
+
+    def test_help_names_the_toolchain_and_every_exit_cause(self) -> None:
+        text = " ".join(swift_gate.build_parser().format_help().split())
+        self.assertIn(
+            "Prerequisites: macOS with a Swift toolchain (Xcode or the Command Line "
+            "Tools), and",
+            text,
+        )
+        self.assertNotIn("prerequisite group", text)
+        for cause in (
+            "or with --sign a failed codesign sign or verify;",
+            "a missing or malformed macos_floor or config,",
+            "any other OS error,",
+            "or with --sign a malformed signing setting, one inside a checkout, a git "
+            "that cannot answer, or no codesign)",
+        ):
+            with self.subTest(cause=cause):
+                self.assertIn(cause, text)
 
 
 if __name__ == "__main__":

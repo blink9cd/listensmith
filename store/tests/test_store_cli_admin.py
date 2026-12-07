@@ -105,9 +105,10 @@ class InstallTests(unittest.TestCase):
         ran = self.install("--export-destination", str(self.destination))
         self.assertEqual(ran.code, 0, ran.err)
         self.assertTrue(self.destination.is_dir())
-        self.assertEqual(
-            self.destination.stat().st_mode & 0o777, store_config.FOLDER_MODE
-        )
+        if os.name == "posix":
+            self.assertEqual(
+                self.destination.stat().st_mode & 0o777, store_config.FOLDER_MODE
+            )
 
     def test_install_refuses_a_destination_whose_parent_is_missing(self) -> None:
         # An unmounted drive or a typo once built a whole local tree, and the export
@@ -122,7 +123,8 @@ class InstallTests(unittest.TestCase):
         self.destination.chmod(0o755)
         ran = self.install("--export-destination", str(self.destination))
         self.assertEqual(ran.code, 0, ran.err)
-        self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
+        if os.name == "posix":
+            self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
 
     def assert_refused_unwritten(self, destination: Path, reason: str) -> cli.Ran:
         """install refuses `destination` for `reason`, before anything is written."""
@@ -184,6 +186,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("must differ", ran.err)
         self.assertFalse(store_config.config_path(self.kit.home).exists())
 
+    @unittest.skipIf(
+        sys.platform == "win32", "Windows paths are UTF-16 and cannot hold raw bytes"
+    )
     def test_a_path_that_is_not_utf8_writes_nothing(self) -> None:
         not_utf8 = os.fsdecode(bytes(self.destination) + b"-\xff")
         ran = self.install("--export-destination", not_utf8)

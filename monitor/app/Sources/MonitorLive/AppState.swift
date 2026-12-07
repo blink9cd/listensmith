@@ -8,11 +8,17 @@ import MonitorCore
 import SystemConfiguration
 import os
 
+import enum MenubarKitViews.MenuActions
+import class MenubarKitViews.ProcessCommandRunner
+import class MenubarKitViews.RunLoopClock
+
 /// The controller, observed: each change bumps `revision`, which redraws every view.
 @MainActor
 public final class AppState: ObservableObject {
   /// Bumped on every change the controller reports.
   @Published public private(set) var revision = 0
+  /// Whether the menu's Settings disclosure is open, showing its switches.
+  @Published var settingsOpen = false
   /// The tested controller everything is drawn from.
   public let controller: MonitorController
 
@@ -65,13 +71,17 @@ public final class AppState: ObservableObject {
   }
 
   /// The live state: the settings under the user's home, over real processes, the relay's
-  /// stream and lyrics, the app's own defaults, and the run loop, already started.
+  /// stream and lyrics, its nudge route with the store's token, the app's own defaults,
+  /// Carbon global hotkeys, and the run loop, already started.
   public static func live() -> AppState {
     let paths = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
     let controller = MonitorController(
       settings: SettingsLoad.read(from: paths.settingsFile), runner: ProcessCommandRunner(),
       source: URLSessionEventSource(), clock: RunLoopClock(), fetcher: URLSessionFetcher(),
-      preferences: UserDefaultsPreferenceStore(), hostName: localHostName())
+      poster: URLSessionPoster(), tokens: TokenFileReader(file: paths.tokenFile),
+      preferences: UserDefaultsPreferenceStore(), hostName: localHostName(), uid: getuid(),
+      quit: { MenuActions.quit() }, hotkeys: CarbonHotkeyRegistrar())
+    controller.onOpenPage = { PageActions.openPage($0) }
     let state = AppState(controller: controller)
     controller.start()
     return state
@@ -93,9 +103,9 @@ public final class AppState: ObservableObject {
   }
 }
 
-/// What the menu's items do.
+/// What the menu's page items do on the real host; Quit is the kit's `MenuActions.quit`.
 @MainActor
-enum MenuActions {
+enum PageActions {
   /// Open the live page in the default browser.
   static func openPage(_ url: URL) {
     NSWorkspace.shared.open(url)
@@ -105,10 +115,5 @@ enum MenuActions {
   static func copyAddress(_ address: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(address, forType: .string)
-  }
-
-  /// Quit; the launch agent leaves it quit until the next login.
-  static func quit() {
-    NSApp.terminate(nil)
   }
 }

@@ -57,7 +57,8 @@ _PREREQUISITES: Final = (
     f"`{contract.DISPATCHER_COMMAND} store install` runs first; serve also needs the "
     f"config install writes, {rl_config.config_path(store_config.HELP_HOME)}. "
     "install also runs under a framework build of Python (Homebrew's), with otool, "
-    "install_name_tool, and codesign on PATH and a signing identity set in "
+    "install_name_tool, codesign, sips, and iconutil on PATH, Inkscape for the app icon "
+    "(through $INKSCAPE, on PATH, or as the macOS app), and a signing identity set in "
     f"{rl_app.signing_config(store_config.HELP_HOME)}, outside every checkout. "
     "See relay.md."
 )
@@ -142,6 +143,12 @@ def _add_commands(commands: _Commands) -> None:
         "interface again; left out, the bind an earlier install recorded is kept (every "
         "interface on a first install)",
     )  # fmt: skip
+    install.add_argument(
+        "--scrobbler", type=Path, metavar="FILE",
+        help="the scrobbler's scrobbler.py, whose status the Scrobbler row on /status "
+        "shows; pass it if you run the scrobbler, which does not ship here; when left "
+        "out, no Scrobbler row",
+    )  # fmt: skip
     _subparser(
         commands, "uninstall", "unload the agent and remove the app; keep the config",
         rl_cli.run_uninstall, exits="0 uninstalled; 2 could not run.",
@@ -178,7 +185,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     return parser
 
 
-def main(
+def main(  # pragma: only-on posix
     argv: Sequence[str] | None = None,
     *,
     prog: str | None = None,

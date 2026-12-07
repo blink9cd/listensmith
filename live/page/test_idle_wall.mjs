@@ -360,3 +360,39 @@ test("a lost cover while not idle fetches nothing", async () => {
   lost();
   assert.equal(seams.fetches, 1);
 });
+
+test("the answer alone, for a wall tile, never measures the screen", async () => {
+  const seams = fakeSeams();
+  let measured = 0;
+  seams.screen = () => {
+    measured += 1;
+    return { width: 1180, height: 820 };
+  };
+  const wall = idleWall(() => {}, seams);
+  wall.sync(true);
+  seams.nowMs = LATENCY_MS;
+  await seams.answer(recent.few);
+  const held = wall.answer(LATENCY_MS + 2000);
+  assert.deepEqual(held, {
+    recent: recent.few,
+    nowMs: LATENCY_MS + 2000,
+    sinceMs: 2000,
+    lost: held.lost,
+  });
+  assert.equal(typeof held.lost, "function");
+  assert.equal(measured, 0);
+});
+
+test("refresh asks for the answer again only while it is wanted", async () => {
+  const seams = fakeSeams();
+  const wall = idleWall(() => {}, seams);
+  wall.refresh();
+  assert.equal(seams.fetches, 0);
+  // Wanted by a wall tile while a track plays, not only by idle.
+  wall.sync(true);
+  await seams.answer(recent.few);
+  wall.refresh();
+  assert.equal(seams.fetches, 2);
+  await seams.answer(recent.many);
+  assert.equal(wall.answer(0).recent, recent.many);
+});

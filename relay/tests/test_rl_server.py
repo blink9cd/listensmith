@@ -7,7 +7,6 @@ one a test injects (`_rl_server_fixtures.PeerHandler`).
 from __future__ import annotations
 
 import io
-import os
 import signal
 import socket
 import threading
@@ -74,6 +73,37 @@ class SubmitTest(fx.ServerCase):
                 self.assertEqual(answer.status, 401)
         answer = self.call("POST", rl_server.SUBMIT_PATH, body=self.body())
         self.assertEqual(answer.status, 401)
+
+    def test_duplicate_authorization_headers_are_401(self) -> None:
+        body = self.body()
+        head = (
+            f"POST {rl_server.SUBMIT_PATH} HTTP/1.0\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Authorization: Token {self.token}\r\n"
+            f"Authorization: Token {self.token}\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n"
+        )
+        with socket.create_connection(
+            (fx.LOOPBACK, self.port), timeout=fx.TIMEOUT_S
+        ) as sock:
+            sock.sendall(head.encode("ascii") + body)
+            answer = read_to_end(sock)
+        self.assertIn(b" 401 ", answer.split(b"\r\n")[0])
+
+    def test_http_10_post_closes_connection_after_reading_body(self) -> None:
+        body = self.body()
+        head = (
+            f"POST {rl_server.SUBMIT_PATH} HTTP/1.0\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Authorization: Token {self.token}\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n"
+        )
+        with socket.create_connection(
+            (fx.LOOPBACK, self.port), timeout=fx.TIMEOUT_S
+        ) as sock:
+            sock.sendall(head.encode("ascii") + body)
+            answer = read_to_end(sock)
+        self.assertIn(b" 200 ", answer.split(b"\r\n")[0])
 
     def test_a_body_over_the_listen_size_is_413(self) -> None:
         body = b" " * (contract.MAX_LISTEN_SIZE + 1)
@@ -150,7 +180,13 @@ class PageTest(fx.ServerCase):
         self.assertEqual(answer.headers["cache-control"], "no-cache")
 
     def test_every_static_file_is_served_with_its_type(self) -> None:
-        types = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
+        types = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+        }
         for name in rl_resources.STATIC_FILES:
             with self.subTest(name=name):
                 answer = self.read(f"/live/{name}")
@@ -158,12 +194,23 @@ class PageTest(fx.ServerCase):
                 self.assertEqual(answer.body, (self.live_dir / name).read_bytes())
                 self.assertEqual(
                     answer.headers["content-type"],
-                    types[Path(name).suffix] + "; charset=utf-8",
+                    types[Path(name).suffix],
                 )
+
+    def test_the_icons_are_served_from_the_page_prefix(self) -> None:
+        for path, kind in (
+            ("/live/icon.svg", "image/svg+xml"),
+            ("/live/apple-touch-icon.png", "image/png"),
+        ):
+            with self.subTest(path=path):
+                answer = self.read(path)
+                self.assertEqual(answer.status, 200)
+                self.assertEqual(answer.headers["content-type"], kind)
+                self.assertTrue(answer.body)
 
     def test_nothing_else_under_live_is_reachable(self) -> None:
         for target in ("/live/package.json", "/live/page/test_page.mjs",
-                       "/live/../relay/relay.md", "/live/", "/live/page/%2e%2e/x",
+                       "/live/../relay/relay.md", "/live/icon.png", "/live/", "/live/page/%2e%2e/x",
                        "/index.html", "/nothing"):  # fmt: skip
             with self.subTest(target=target):
                 self.assertEqual(self.read(target).status, 404)
@@ -197,8 +244,12 @@ class PageTest(fx.ServerCase):
         on_disk = {
             path.relative_to(live).as_posix() for path in (live / "page").glob("*.js")
         }
+        # The stylesheets are on disk too: a second one would 404 unseen as well.
+        sheets = {path.name for path in live.glob("*.css")}
+        # The tab's two icons, which icons/ generates, are served too.
+        icons = {"icon.svg", "apple-touch-icon.png"}
         self.assertEqual(
-            set(rl_resources.STATIC_FILES), {"index.html", "live.css"} | on_disk
+            set(rl_resources.STATIC_FILES), {"index.html"} | sheets | on_disk | icons
         )
         self.assertEqual(
             len(rl_resources.STATIC_FILES), len(set(rl_resources.STATIC_FILES))
@@ -310,7 +361,7 @@ class ServeUntilStoppedTest(fx.ServerCase):
 
         def stop_after_a_tick() -> None:
             ticked.wait(fx.TIMEOUT_S)
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
         before = signal.getsignal(signal.SIGTERM)
         out = io.StringIO()

@@ -17,9 +17,6 @@ import rl_art
 import rl_tags
 from rl_types import Art
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip os.mkfifo.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 ARTIST, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")
@@ -110,6 +107,8 @@ class FolderCoverTest(unittest.TestCase):
         self.assertIsNone(rl_art.folder_cover(self.folder))
 
     def test_a_fifo_named_like_a_cover_is_skipped(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes in the file system")
         os.mkfifo(self.folder / "cover.jpg")
         self.put("front.jpg", JPEG.data)
         self.assertEqual(rl_art.folder_cover(self.folder), JPEG)

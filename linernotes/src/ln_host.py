@@ -2,11 +2,12 @@
 
 Every fact a command takes from its process (the home folder, the uid, the interpreter,
 its own script, the clock, launchctl, the subprocess runner for git, the network fetch,
-and the two output streams) arrives through a `Host`, so a test replaces each with a fake
-and nothing under test reaches the machine or the network. `real_host` builds this
-process's. The shape is the store's `store_host.Host`, plus `fetch`; it is its own class,
-not the store's, because that one has no fetcher. git runs under the store's
-`store_config.untranslated`, because the linked-worktree check reads git's message as text.
+the two output streams, and the fstab handed to its agents' environment seam) arrives
+through a `Host`, so a test replaces each with a fake and nothing under test reaches the
+machine or the network. `real_host` builds this process's. The shape is the store's
+`store_host.Host`, plus `fetch`; it is its own class, not the store's, because that one
+has no fetcher. git runs under the store's `store_config.untranslated`, because the
+linked-worktree check reads git's message as text.
 
 Entry point assumptions: imported only, with `src/` on `sys.path`.
 """
@@ -28,13 +29,9 @@ import ln_paths
 from ln_http import Fetcher
 
 import launchd_agent
+import store_agent_env
 import store_config
 from bounded_run import run_bounded
-
-if sys.platform == "win32":
-    # The agents run under launchd only; this arm also lets a win32 type-check pass treat
-    # the POSIX names below as unreachable rather than missing.
-    raise ImportError("listensmith linernotes needs POSIX")
 
 
 @dataclass(frozen=True)
@@ -42,9 +39,11 @@ class Host:
     """Every process-level fact a command reads.
 
     `python` is the interpreter the agents run linernotes under, kept unresolved as
-    `sys.executable` names it; `script` is this checkout's `linernotes.py`, resolved;
+    `sys.executable` names it in the direct form (the launcher form names the virtual
+    environment's `bin/python`, the store's `store_launcher.agent_program`); `script` is this checkout's `linernotes.py`, resolved;
     `now` returns a timezone-aware local time; `run` runs git, bounded; `fetch` is the
-    paced real fetcher, or a fake.
+    paced real fetcher, or a fake; `fstab` is the file handed to the store's
+    `store_agent_env` at install, which reads none when it is None.
     """
 
     home: Path
@@ -57,6 +56,7 @@ class Host:
     fetch: Fetcher
     out: TextIO
     err: TextIO
+    fstab: Path | None
 
 
 def local_now() -> datetime:
@@ -88,6 +88,8 @@ def real_fetch(home: Path) -> Fetcher:  # pragma: no cover - real network seam
 
 def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
     """The Host of this process, whose entry script is `script`."""
+    if sys.platform == "win32":
+        raise RuntimeError("listensmith linernotes needs POSIX")
     # Read once, so the Host's home and the pace file's cannot differ.
     home = Path.home()
     return Host(
@@ -103,4 +105,5 @@ def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
         fetch=real_fetch(home),
         out=sys.stdout,
         err=sys.stderr,
+        fstab=store_agent_env.LIVE_FSTAB,
     )

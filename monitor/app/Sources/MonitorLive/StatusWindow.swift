@@ -3,6 +3,7 @@
 // Excluded from coverage as a real-host seam: it only draws MonitorCore's tested
 // `StatusSection`s, in a window AppKit owns.
 import AppKit
+import MenubarKitViews
 import MonitorCore
 import SwiftUI
 
@@ -73,7 +74,7 @@ private struct SectionView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        LightDot(light: section.light)
+        LightDot(light: section.light.kitLight)
         Text(section.title).font(.title3.bold())
         Text(section.verdict).foregroundStyle(.secondary)
       }

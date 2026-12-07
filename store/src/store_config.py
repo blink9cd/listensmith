@@ -27,10 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
-import stat
 import subprocess
-import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -434,65 +431,8 @@ def write_config(home: Path, config: StoreConfig) -> None:
     )
 
 
-def prepare_export_destination(destination: Path, source: str) -> None:
-    """Make the export folder owner-only when missing; ConfigError when it cannot be one.
-
-    A folder already there keeps its mode, since the user chose it (a cloud drive's
-    folder, say). Anything else holding the name, a dangling link included, is refused
-    and never replaced, and so is a folder that cannot be made, or whose parent is missing
-    (an unmounted drive, a typo), so the export never goes quietly to a local tree. The
-    export refuses a missing destination at run time, so `install` settles it here.
-    """
-    if destination.is_dir():
-        return
-    if destination.exists() or destination.is_symlink():
-        raise _not_a_folder(destination, source)
-    try:
-        _make_leaf_folder(destination, source)
-    except OSError as error:
-        raise ConfigError(
-            f"{source}: export_destination cannot be made "
-            f"({type(error).__name__}): {destination}"
-        ) from None
-
-
-def _not_a_folder(destination: Path, source: str) -> ConfigError:
-    """The refusal of a destination name held by something that is not a folder."""
-    return ConfigError(f"{source}: export_destination is not a folder: {destination}")
-
-
-def _make_leaf_folder(destination: Path, source: str) -> None:
-    """Make `destination` owner-only, never following a link planted meanwhile.
-
-    The mkdir is exclusive and the mode is set through a descriptor that refuses a link,
-    so a link planted before or after the mkdir is refused, its target's mode unchanged.
-    """
-    if sys.platform == "win32":  # the descriptor calls below are POSIX-only
-        raise OSError("an export folder needs POSIX")
-    try:
-        os.mkdir(destination, FOLDER_MODE)
-    except FileNotFoundError:
-        raise ConfigError(
-            f"{source}: export_destination has no parent folder "
-            f"{destination.parent}; mount or make it first: {destination}"
-        ) from None
-    except FileExistsError:
-        # Made meanwhile: a real folder is kept as it is, like one found at the start.
-        if stat.S_ISDIR(os.lstat(destination).st_mode):
-            return
-        raise _not_a_folder(destination, source) from None
-    descriptor = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-    try:  # mkdir's mode passes through the umask
-        os.fchmod(descriptor, FOLDER_MODE)
-    finally:
-        os.close(descriptor)
-
-
 def prepare_state_dir(config: StoreConfig) -> Path:
-    """The state folder, made owner-only; a data folder made here is too.
-
-    A data folder that already exists keeps its mode: the user may have chosen it.
-    """
+    """The state folder, made owner-only; a new data folder is too, existing kept."""
     make_private_folder(config.data_dir, keep_existing=True)
     state = state_dir(config)
     make_private_folder(state)

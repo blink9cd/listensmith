@@ -1,5 +1,10 @@
 import Foundation
 import Testing
+import protocol MenubarKitCore.Cancellable
+import struct MenubarKitCore.Command
+import enum MenubarKitCore.CommandOutcome
+import protocol MenubarKitCore.CommandRunner
+import protocol MenubarKitCore.MenubarClock
 
 @testable import MonitorCore
 
@@ -19,7 +24,7 @@ final class FakeHandle: Cancellable {
 
 /// A clock whose time and timers move only when the test advances it.
 @MainActor
-final class FakeClock: MonitorClock {
+final class FakeClock: MenubarClock {
   /// One scheduled body: its period (nil for a one-shot), next due time, and handle.
   private struct Timer {
     let period: Double?
@@ -213,10 +218,87 @@ final class FakeFetcher: HTTPFetcher {
   }
 }
 
+/// A poster that records each request and holds it until the test answers it.
+@MainActor
+final class FakePoster: HTTPPoster {
+  /// One post: the request, its completion, and its handle.
+  struct Post {
+    let request: PostRequest
+    let done: @MainActor @Sendable (FetchOutcome) -> Void
+    let handle: FakeHandle
+  }
+
+  /// Every post made, in order, answered or not.
+  private(set) var requests: [Post] = []
+
+  func post(
+    _ request: PostRequest, done: @escaping @MainActor @Sendable (FetchOutcome) -> Void
+  ) -> any Cancellable {
+    let handle = FakeHandle()
+    requests.append(Post(request: request, done: done, handle: handle))
+    return handle
+  }
+
+  /// Answer the request at `index`, the newest by default, with `outcome`.
+  func answer(_ outcome: FetchOutcome, at index: Int? = nil) {
+    requests[index ?? requests.count - 1].done(outcome)
+  }
+}
+
+/// A token reader answering what the test sets, counting its reads.
+@MainActor
+final class FakeTokenReader: TokenReader {
+  /// What each read answers.
+  var answer = TokenRead.token(Sample.token)
+  /// How many times the token was read.
+  private(set) var reads = 0
+
+  func readToken() -> TokenRead {
+    reads += 1
+    return answer
+  }
+}
+
+/// A global hotkey registrar recording every registration and letting tests press an action.
+@MainActor
+final class FakeGlobalHotkeyRegistrar: GlobalHotkeyRegistrar {
+  /// One registration: the action, its callback, and its cancel handle.
+  struct Registration {
+    let action: GlobalHotkeyAction
+    let handler: @MainActor @Sendable () -> Void
+    let handle: FakeHandle
+  }
+
+  /// Every registration made, in order.
+  private(set) var registrations: [Registration] = []
+
+  /// The actions currently registered (not yet canceled).
+  var activeActions: Set<GlobalHotkeyAction> {
+    Set(registrations.filter { !$0.handle.canceled }.map(\.action))
+  }
+
+  func register(
+    _ action: GlobalHotkeyAction, handler: @escaping @MainActor @Sendable () -> Void
+  ) -> any Cancellable {
+    let handle = FakeHandle()
+    registrations.append(Registration(action: action, handler: handler, handle: handle))
+    return handle
+  }
+
+  /// Fire the newest active registration for `action`, if one exists.
+  func press(_ action: GlobalHotkeyAction) {
+    registrations.last { $0.action == action && !$0.handle.canceled }?.handler()
+  }
+}
+
 /// Invented sample data, shared by the suites. No real artist, album, or track.
 enum Sample {
   /// An invented name for the Mac, as its Bonjour name.
   static let hostName = "sample-mac.local"
+
+  /// An invented write token in the store's form, 64 lowercase hex characters, built so no
+  /// token-shaped literal sits in the source.
+  static let token = String(repeating: "0f", count: 32)
 
   /// The settings `monitor install` would write, with invented paths.
   static let settings = MonitorSettings(
@@ -271,13 +353,17 @@ enum Sample {
   static let noLyrics = Data(#"{"kind": "none"}"#.utf8)
 
   /// A `now` frame for `key` in `state` at `position`, moving at `rate`, its track
-  /// `duration` seconds long.
+  /// `duration` seconds long, carrying `ended` and `lyrics_offset_ms` when given (an older
+  /// relay sends neither).
   static func frame(
     state: String = "playing", position: Double = 102, rate: Double = 1, key: String = "k-7f3a",
-    duration: Double = 268
+    duration: Double = 268, ended: Bool? = nil, offset: Int? = nil
   ) -> String {
-    "event: now\ndata: {\"state\":\"\(state)\",\"position_seconds\":\(position),"
+    let endedKey = ended.map { ",\"ended\":\($0)" } ?? ""
+    let offsetKey = offset.map { ",\"lyrics_offset_ms\":\($0)" } ?? ""
+    return "event: now\ndata: {\"state\":\"\(state)\",\"position_seconds\":\(position),"
       + "\"rate\":\(rate),\"track\":{\"title\":\"Glass Harbor\","
-      + "\"duration_seconds\":\(duration)},\"key\":\"\(key)\",\"art\":false}\n\n"
+      + "\"duration_seconds\":\(duration)},\"key\":\"\(key)\",\"art\":false"
+      + "\(endedKey)\(offsetKey)}\n\n"
   }
 }

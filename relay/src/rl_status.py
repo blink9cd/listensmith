@@ -67,7 +67,9 @@ class StatusReport(store_report.StatusReport):
     addresses: tuple[str, ...]
 
 
-def not_installed(rows: tuple[store_report.Row, ...], why: str) -> StatusReport:
+def not_installed(
+    rows: tuple[store_report.Row, ...], why: str
+) -> StatusReport:  # pragma: only-on posix
     """The report of a relay with nothing to judge yet."""
     return StatusReport(
         rows,
@@ -76,7 +78,9 @@ def not_installed(rows: tuple[store_report.Row, ...], why: str) -> StatusReport:
     )
 
 
-def page_hosts(config: rl_config.RelayConfig) -> tuple[str, ...]:
+def page_hosts(
+    config: rl_config.RelayConfig,
+) -> tuple[str, ...]:  # pragma: only-on posix
     """The hosts the page answers on, given where the relay listens."""
     if config.bind == rl_config.EVERY_INTERFACE:
         return (config.local_name, LOOPBACK)
@@ -84,17 +88,23 @@ def page_hosts(config: rl_config.RelayConfig) -> tuple[str, ...]:
     return (config.bind,)
 
 
-def page_addresses(config: rl_config.RelayConfig) -> tuple[str, ...]:
+def page_addresses(
+    config: rl_config.RelayConfig,
+) -> tuple[str, ...]:  # pragma: only-on posix
     """The page on the tablet, by the `.local` name, and on the Mac, where each answers."""
     return tuple(f"http://{host}:{config.port}/" for host in page_hosts(config))
 
 
-def bind_row(config: rl_config.RelayConfig) -> store_report.Row:
+def bind_row(
+    config: rl_config.RelayConfig,
+) -> store_report.Row:  # pragma: only-on posix
     """The `bind` row: the one address the relay listens on, or every interface."""
     return ("bind", config.bind or EVERY_INTERFACE_ROW)
 
 
-def check_agent(host: Host) -> tuple[store_report.Row, store_report.Reason | None]:
+def check_agent(
+    host: Host,
+) -> tuple[store_report.Row, store_report.Reason | None]:  # pragma: only-on posix
     """The agent's row; anything but loaded needs attention."""
     state = launchd_agent.agent_state(host.launchctl, rl_agents.LABEL)
     if state is launchd_agent.AgentState.LOADED:
@@ -104,7 +114,7 @@ def check_agent(host: Host) -> tuple[store_report.Row, store_report.Reason | Non
     )
 
 
-def plist_program(plist_path: Path) -> str | None:
+def plist_program(plist_path: Path) -> str | None:  # pragma: only-on posix
     """The first ProgramArguments entry of the plist at `plist_path`, or None for none.
 
     A plist that cannot be read or parsed raises OSError, ValueError, or, for malformed
@@ -118,7 +128,9 @@ def plist_program(plist_path: Path) -> str | None:
     return None
 
 
-def check_app(host: Host) -> tuple[store_report.Row, store_report.Reason | None]:
+def check_app(
+    host: Host,
+) -> tuple[store_report.Row, store_report.Reason | None]:  # pragma: only-on posix
     """The app's row: the agent must run Listensmith Relay.app's executable, installed."""
     executable = rl_app.app_executable(host.home)
     try:
@@ -141,7 +153,7 @@ def check_app(host: Host) -> tuple[store_report.Row, store_report.Reason | None]
     return ("app", "present"), None
 
 
-def check_roots(
+def check_roots(  # pragma: only-on posix
     config: rl_config.RelayConfig, home: Path
 ) -> tuple[list[store_report.Row], store_report.Reason | None]:
     """A row per music root, the home written as `$HOME`; one not a folder needs attention."""
@@ -162,7 +174,9 @@ def check_roots(
     )
 
 
-def check_token(host: Host) -> tuple[store_report.Row, store_report.Reason | None]:
+def check_token(
+    host: Host,
+) -> tuple[store_report.Row, store_report.Reason | None]:  # pragma: only-on posix
     """The token's row; one that cannot be read needs attention, the home redacted."""
     try:
         store_token.read_token(store_token.token_path(host.home), uid=host.uid)
@@ -174,7 +188,9 @@ def check_token(host: Host) -> tuple[store_report.Row, store_report.Reason | Non
     return ("token", "readable"), None
 
 
-def gather(host: Host, *, budget_s: float | None = None) -> StatusReport:
+def gather(
+    host: Host, *, budget_s: float | None = None
+) -> StatusReport:  # pragma: only-on posix
     """Every check, each adding a row and, when wrong, a reason."""
     if not rl_agents.plist_path(host.home).exists():
         return not_installed((("agent", "not installed"),), "no agent plist")
@@ -201,20 +217,22 @@ def gather(host: Host, *, budget_s: float | None = None) -> StatusReport:
     return StatusReport(rows, reasons, page_addresses(config))
 
 
-def format_lines(report: StatusReport) -> list[str]:
+def format_lines(report: StatusReport) -> list[str]:  # pragma: only-on posix
     """What `status` prints: the verdict, each reason, the addresses, then the rows."""
     notes = [f"page: {address}" for address in report.addresses]
     return store_report.format_lines(STEM, report, notes)
 
 
-def report_json(report: StatusReport) -> dict[str, object]:
+def report_json(
+    report: StatusReport,
+) -> dict[str, object]:  # pragma: only-on posix
     """The status JSON object, the page's addresses after the rows as `page` rows."""
     pages = tuple((PAGE_ROW, address) for address in report.addresses)
     framed = store_report.StatusReport((*report.rows, *pages), report.reasons)
     return store_report.report_json(framed, tool=JSON_TOOL)
 
 
-def session_lines(host: Host) -> list[str]:
+def session_lines(host: Host) -> list[str]:  # pragma: only-on posix
     """One line per reason, home redacted; none when not installed; never raises."""
     return store_report.session_lines(
         STEM,

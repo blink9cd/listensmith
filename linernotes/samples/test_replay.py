@@ -26,10 +26,6 @@ import replay  # noqa: E402 - the sample runner, beside this file
 #: The invented MBID of the first of Velvet Orchard's two candidates, as review prints it.
 MBID = "00000000-0000-4000-8000-000000000003"
 
-if sys.platform == "win32":
-    # replay is POSIX only; this arm also lets a win32 type-check pass skip its names.
-    raise unittest.SkipTest("the linernotes sample runs on POSIX only")
-
 
 class SamplesTest(unittest.TestCase):
     def setUp(self) -> None:

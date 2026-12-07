@@ -42,21 +42,23 @@ class ViewJsonSamplesTest(unittest.TestCase):
                 "lyrics": "timed",
                 "art": True,
                 "artist_panel": False,
+                "artist": False,
+                "ended": False,
             },
         )
 
 
 class ViewJsonShapeTest(unittest.TestCase):
-    def test_idle_carries_only_its_state(self) -> None:
-        view = rl_types.View("idle", 30.0, 1.0, _rl_fixtures.now_record(), None)
-        self.assertEqual(rl_types.view_json(view), {"state": "idle"})
+    def test_idle_carries_only_its_state_and_ended(self) -> None:
+        view = rl_types.View("idle", 30.0, 1.0, _rl_fixtures.now_record(), None, False)
+        self.assertEqual(rl_types.view_json(view), {"state": "idle", "ended": False})
 
     def test_none_values_are_omitted_from_the_track(self) -> None:
         record = _rl_fixtures.now_record(album=None, duration_s=None)
-        info = rl_types.TrackInfo("k_000000000001", "none", False, False)
-        track = rl_types.view_json(rl_types.View("paused", 1.0, 1.0, record, info))[
-            "track"
-        ]
+        info = rl_types.TrackInfo("k_000000000001", "none", False, False, False)
+        track = rl_types.view_json(
+            rl_types.View("paused", 1.0, 1.0, record, info, False)
+        )["track"]
         self.assertEqual(
             track,
             {
@@ -87,22 +89,38 @@ class ViewJsonShapeTest(unittest.TestCase):
         self.assertNotIn("favorited", track)
 
     def test_a_view_without_track_info_carries_no_key(self) -> None:
-        view = rl_types.View("stale", 5.0, 1.0, _rl_fixtures.now_record(), None)
+        view = rl_types.View("stale", 5.0, 1.0, _rl_fixtures.now_record(), None, False)
         self.assertEqual(
             set(rl_types.view_json(view)),
-            {"state", "position_seconds", "rate", "track"},
+            {"state", "position_seconds", "rate", "track", "ended"},
         )
 
     def test_a_view_without_a_record_carries_no_track(self) -> None:
-        view = rl_types.View("stale", 5.0, 1.0, None, None)
+        view = rl_types.View("stale", 5.0, 1.0, None, None, False)
         self.assertEqual(
             rl_types.view_json(view),
-            {"state": "stale", "position_seconds": 5.0, "rate": 1.0},
+            {"state": "stale", "position_seconds": 5.0, "rate": 1.0, "ended": False},
         )
+
+    def test_a_saved_nudge_is_carried_and_zero_is_left_out(self) -> None:
+        record = _rl_fixtures.now_record()
+        nudged = rl_types.TrackInfo("k_01", "timed", False, False, False, -250)
+        view = rl_types.View("playing", 1.0, 1.0, record, nudged, False)
+        self.assertEqual(rl_types.view_json(view)["lyrics_offset_ms"], -250)
+        plain = rl_types.TrackInfo("k_01", "timed", False, False, False)
+        view = rl_types.View("playing", 1.0, 1.0, record, plain, False)
+        self.assertNotIn("lyrics_offset_ms", rl_types.view_json(view))
+
+    def test_an_offset_is_clamped_to_the_limit(self) -> None:
+        limit = rl_types.OFFSET_LIMIT_MS
+        self.assertEqual(limit, 60_000)
+        self.assertEqual(rl_types.clamp_offset_ms(limit + 1), limit)
+        self.assertEqual(rl_types.clamp_offset_ms(-limit - 1), -limit)
+        self.assertEqual(rl_types.clamp_offset_ms(-5), -5)
 
     def test_the_rate_is_the_views(self) -> None:
         record = _rl_fixtures.now_record(rate=2.0)
-        view = rl_types.View("playing", 3.0, 2.0, record, None)
+        view = rl_types.View("playing", 3.0, 2.0, record, None, False)
         self.assertEqual(rl_types.view_json(view)["rate"], 2.0)
 
 

@@ -23,6 +23,8 @@ test("with a duration: elapsed / total and the share played", () => {
   assert.deepEqual(timeHeader(61.25, 214), {
     second: 61,
     text: "1:01 / 3:34",
+    elapsed: "1:01",
+    total: "3:34",
     progress: 61.25 / 214,
   });
 });
@@ -31,6 +33,8 @@ test("with no duration: the elapsed time alone and no bar", () => {
   assert.deepEqual(timeHeader(75, undefined), {
     second: 75,
     text: "1:15",
+    elapsed: "1:15",
+    total: "",
     progress: null,
   });
   assert.equal(timeHeader(75, 0).progress, null);

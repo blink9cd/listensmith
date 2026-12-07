@@ -2,9 +2,11 @@
 
 `make_kit` builds a `store_host.Host` whose home is a fresh temporary folder, whose
 `launchctl` is a scripted `FakeLaunchd` and whose `run` is a scripted `FakeGit`, so no
-test reaches the real HOME, `~/Library/LaunchAgents`, launchd or a real repository. The
-interpreter and script paths it names are invented and never run. `serve_on_user_port`
-binds a real store server on 127.0.0.1, on a port the contract's port rule accepts.
+test reaches the real HOME, `~/Library/LaunchAgents`, launchd or a real repository; it
+also moves `store_launcher`'s location off the enclosing checkout layout, so no kit install asks
+the real Listensmith Launcher. The interpreter and script paths it names are invented and
+never run. `serve_on_user_port` binds a real store server on 127.0.0.1, on a port the
+contract's port rule accepts.
 
 Entry point assumptions: imported only, after `_store_fixtures`, which puts the store's
 modules on `sys.path`.
@@ -25,20 +27,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import _store_fixtures  # noqa: F401 - puts the store's modules on sys.path
 import contract  # on sys.path once _store_fixtures is imported
 import launchd_agent  # on sys.path once _store_fixtures is imported
 import store_config  # on sys.path once _store_fixtures is imported
 import store_host  # on sys.path once _store_fixtures is imported
+import store_launcher  # on sys.path once _store_fixtures is imported
 import store_server  # on sys.path once _store_fixtures is imported
 
+#: This process's uid, or an invented one on Windows where launchd never runs.
 if sys.platform == "win32":
-    # POSIX only, as the store is; also lets the win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("the listen store runs on POSIX only")
-
-#: This process's uid: token files the tests write are owned by it.
-UID: int = os.getuid()
+    UID: int = 1000
+else:
+    UID = os.getuid()
 #: A fixed, invented local time with its UTC offset.
 NOW: datetime = datetime(2026, 11, 9, 9, 30, tzinfo=timezone(timedelta(hours=-5)))
 #: An invented interpreter path the plists name; nothing runs it.
@@ -115,7 +118,7 @@ class FakeLaunchd:
         )
 
     def verbs(self) -> list[tuple[str, str]]:
-        """Each bootout and bootstrap made, as (verb, label), in order."""
+        """Each verb but print made, as (verb, label or target), in order."""
         return [
             (call[1], Path(call[3]).stem if call[1] == "bootstrap" else call[2])
             for call in self.calls
@@ -184,6 +187,11 @@ def make_kit(test: unittest.TestCase, now: datetime = NOW) -> Kit:
     home.mkdir()
     launchd, git = FakeLaunchd(), FakeGit()
     out, err = io.StringIO(), io.StringIO()
+    # The launcher seam's location is moved off the enclosing checkout layout, so the kit's
+    # installs build the direct form wherever the suite runs, and never ask the real
+    # launcher CLI; a launcher case plants its own checkout (`_store_launcher_tree`).
+    off_layout = home.parent / "checkout" / "store" / "src" / "store_launcher.py"
+    test.enterContext(mock.patch.object(store_launcher, "_LOCATION", off_layout))
     host = store_host.Host(
         home=home,
         uid=UID,
@@ -194,6 +202,9 @@ def make_kit(test: unittest.TestCase, now: datetime = NOW) -> Kit:
         run=git.run,
         out=out,
         err=err,
+        # Beside the home and absent unless a test writes it: an absent fstab reads as
+        # "no scratch volume", and the real /etc/fstab is never read.
+        fstab=home.parent / "fstab",
     )
     return Kit(host, home, launchd, git, out, err)
 

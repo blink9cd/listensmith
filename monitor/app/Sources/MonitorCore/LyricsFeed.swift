@@ -1,4 +1,5 @@
 import Foundation
+import protocol MenubarKitCore.Cancellable
 
 /// What the Monitor knows of the current track's lyrics.
 public enum LyricsState: Equatable, Sendable {
@@ -9,8 +10,8 @@ public enum LyricsState: Equatable, Sendable {
   case loaded(LyricsDoc)
 }
 
-/// Fetches the lyrics of the track the menu shows, once per track, from the relay's
-/// `/lyrics/<key>`.
+/// Fetches the lyrics of the track the menu shows, once per track and saved nudge, from the
+/// relay's `/lyrics/<key>`.
 @MainActor
 public final class LyricsFeed {
   /// How long a fetch may take before it counts as failed.
@@ -38,18 +39,45 @@ public final class LyricsFeed {
     self.fetcher = fetcher
   }
 
-  /// Follow `key`: a different key drops the fetch in flight and the lyrics held, then
-  /// fetches when it is not nil. The same key does nothing, so a failed fetch is tried
-  /// again only on the next track.
-  public func follow(key: String?) {
-    guard key != self.key else { return }
+  /// The saved lyrics nudge of the key followed, in milliseconds, as the relay last said.
+  public private(set) var offsetMs = 0
+
+  /// Follow `key`, whose saved nudge the relay gives as `offsetMs`: a different key drops
+  /// the fetch in flight and the lyrics held, then fetches when it is not nil. The same key
+  /// with a changed nudge fetches afresh, keeping the lyrics shown until the answer; with the
+  /// same nudge it does nothing, so a failed fetch is tried again only on the next track or
+  /// nudge.
+  public func follow(key: String?, offsetMs: Int = 0) {
+    if key == self.key {
+      guard offsetMs != self.offsetMs else { return }
+      self.offsetMs = offsetMs
+      fetch()
+      return
+    }
     forget()
     self.key = key
+    self.offsetMs = offsetMs
     if state != .unknown {
       state = .unknown
       onChange?()
     }
+    fetch()
+  }
+
+  /// The relay saved `offsetMs` as the nudge of the track `key` names: when that is the key
+  /// followed, keep it and fetch its lyrics afresh, so the next frame's same nudge fetches
+  /// nothing more. Another key's answer, the track having changed, does nothing.
+  public func saved(offsetMs: Int, forKey key: String) {
+    guard key == self.key else { return }
+    self.offsetMs = offsetMs
+    fetch()
+  }
+
+  /// Fetch the key followed, dropping any fetch in flight; nothing with no key. The lyrics
+  /// held stay until a decodable answer replaces them.
+  private func fetch() {
     guard let key else { return }
+    forget()
     let current = generation
     handle = fetcher.fetch(
       settings.lyricsURL(key: key), timeoutSeconds: Self.timeoutSeconds, maxBytes: Self.maxBytes
@@ -64,6 +92,7 @@ public final class LyricsFeed {
   public func stop() {
     forget()
     key = nil
+    offsetMs = 0
     state = .unknown
   }
 

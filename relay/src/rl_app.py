@@ -32,22 +32,27 @@ libraries on `sys.path`, as `rl_libs` arranges.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Final
 
 import rl_libs  # noqa: F401 - puts signed_app, the store and linernotes on sys.path
 import app_bundle
+import app_icon
 import app_host
 import ln_paths
 from app_install import make_private, swap_in, sweep_stale_work
 from rl_host import Host, Interpreter
 
+#: The app's icon drawings, committed beside the entry script.
+ICON_DIR: Final = Path(__file__).resolve().parents[1] / "icon"
 #: The agent's whole PATH: launchd's own is minimal, and the relay needs nothing more.
 AGENT_PATH: Final = "/usr/bin:/bin"
 #: The relay's folder inside the store's data folder; it holds the app and `logs/`.
@@ -116,12 +121,16 @@ def python_path(interpreter: Interpreter) -> str:
 
 
 def agent_environment(interpreter: Interpreter) -> dict[str, str]:
-    """What the agent's plist sets beside PATH."""
+    """What the agent's plist sets beside PATH for the app itself.
+
+    `rl_agents` merges the store's `store_agent_env` beside it; the confirm run, which
+    only checks the app starts, does without that.
+    """
     return {"PYTHONPATH": python_path(interpreter)}
 
 
 def confirm_environment(interpreter: Interpreter) -> dict[str, str]:
-    """The confirm run's whole environment: exactly what the agent's plist sets."""
+    """The confirm run's whole environment: PATH and what the app itself needs."""
     return {"PATH": AGENT_PATH, **agent_environment(interpreter)}
 
 
@@ -157,6 +166,7 @@ def app_host_of(host: Host) -> app_host.Host:
         run=host.run_tool,
         out=host.out,
         err=host.err,
+        fstab=host.fstab,
     )
 
 
@@ -192,7 +202,7 @@ def _run(
         ) from None
 
 
-def relink(host: Host, executable: Path) -> None:
+def relink(host: Host, executable: Path) -> None:  # pragma: only-on posix
     """Point the copy at the build's stable framework path instead of the stamped one."""
     stable = host.interpreter.base_prefix / FRAMEWORK_LIBRARY
     if not stable.exists():
@@ -213,13 +223,13 @@ def relink(host: Host, executable: Path) -> None:
         )
 
 
-def _last_line(text: str) -> str:
+def _last_line(text: str) -> str:  # pragma: only-on posix
     """The last line of `text`, or "no output"."""
     lines = text.strip().splitlines()
     return lines[-1] if lines else "no output"
 
 
-def confirm(host: Host, executable: Path, cwd: Path) -> None:
+def confirm(host: Host, executable: Path, cwd: Path) -> None:  # pragma: only-on posix
     """Run the staged copy as the agent will, importing `CONFIRM_MODULES`; InstallError if not.
 
     It runs in `cwd`, the private staging folder, since `-c` puts the working folder on
@@ -244,17 +254,31 @@ def confirm(host: Host, executable: Path, cwd: Path) -> None:
         )
 
 
-def stage_app(host: Host, out_dir: Path, identity: str) -> Path:
+def stage_app(
+    host: Host, out_dir: Path, identity: str
+) -> Path:  # pragma: only-on posix
     """Assemble, relink, sign, verify and confirm the app in `out_dir`; return the bundle.
 
     `out_dir` must exist and hold no app yet. signed_app's refusals and failures are
     InstallError, with their safe messages.
     """
     source = require_launcher(host.interpreter)
-    plist = app_bundle.info_plist(APP)
+    plist = app_bundle.info_plist(
+        APP,
+        extra=MappingProxyType({"CFBundleIconFile": app_icon.ICON_FILE_KEY}),
+    )
     adapted = app_host_of(host)
     try:
-        bundle = app_bundle.assemble(APP, out_dir, source, plist)
+        with _private_icon_folder(host, out_dir.parent) as scratch:
+            icns = app_icon.build_icns(
+                ICON_DIR / "app-icon.svg",
+                scratch,
+                run=adapted.run,
+                small_svg=ICON_DIR / "app-icon-small.svg",
+            )
+            bundle = app_bundle.assemble(
+                APP, out_dir, source, plist, resources={app_icon.ICNS_NAME: icns}
+            )
         executable = app_bundle.bundle_executable(bundle, APP)
         executable.chmod(EXECUTABLE_MODE)
         relink(host, executable)
@@ -265,7 +289,41 @@ def stage_app(host: Host, out_dir: Path, identity: str) -> Path:
     return bundle
 
 
-def _read_identity(host: Host) -> str:
+def icon_scratch(parent: Path, pid: int) -> Path:
+    """The folder in `parent` where install `pid` builds the icon.
+
+    Its name is one `sweep_stale_work` removes once its pid is gone, so an install killed
+    mid-build leaves nothing a later install would not clear.
+    """
+    return parent / f".old-{pid}-icon"
+
+
+@contextlib.contextmanager
+def _private_icon_folder(
+    host: Host, parent: Path
+) -> Iterator[Path]:  # pragma: only-on posix
+    """A private, emptied-on-exit icon folder in `parent`; its failures are InstallError."""
+    folder = icon_scratch(parent, host.pid)
+    try:
+        make_private(folder)
+    except app_bundle.Refused as error:
+        raise InstallError(str(error)) from None
+    except OSError as error:
+        raise InstallError(
+            f"could not make the icon folder {folder} ({type(error).__name__})"
+        ) from None
+    try:
+        yield folder
+    finally:
+        try:
+            shutil.rmtree(folder)
+        except OSError as error:
+            raise InstallError(
+                f"could not remove the icon folder {folder} ({type(error).__name__})"
+            ) from None
+
+
+def _read_identity(host: Host) -> str:  # pragma: only-on posix
     """The signing setting's identity; its refusals are InstallError."""
     try:
         return app_bundle.read_identity(app_host_of(host), signing_config(host.home))
@@ -273,7 +331,7 @@ def _read_identity(host: Host) -> str:
         raise InstallError(str(error)) from None
 
 
-def _make_private(folder: Path) -> None:
+def _make_private(folder: Path) -> None:  # pragma: only-on posix
     """signed_app's `make_private`, its refusals (a link, another user's) InstallError."""
     try:
         make_private(folder)
@@ -281,7 +339,7 @@ def _make_private(folder: Path) -> None:
         raise InstallError(str(error)) from None
 
 
-def _fresh_staging(host: Host, folder: Path) -> Path:
+def _fresh_staging(host: Host, folder: Path) -> Path:  # pragma: only-on posix
     """This process's staging folder in `folder`, emptied and private.
 
     A link where it should be is refused, never followed or removed: only an install
@@ -304,7 +362,7 @@ def _fresh_staging(host: Host, folder: Path) -> Path:
     return staging
 
 
-def _swap(host: Host, staged: Path) -> None:
+def _swap(host: Host, staged: Path) -> None:  # pragma: only-on posix
     """Swap the staged app in, in one step, then remove the staging folder.
 
     After an upgrade the staging folder holds the old app, so removing it removes that
@@ -328,7 +386,7 @@ def _swap(host: Host, staged: Path) -> None:
         )
 
 
-def install_app(host: Host) -> Path:
+def install_app(host: Host) -> Path:  # pragma: only-on posix
     """Build the app and put it in place; return it.
 
     A failure before the swap leaves any installed app as it was.
@@ -351,7 +409,7 @@ def install_app(host: Host) -> Path:
     return app_path(host.home)
 
 
-def remove_app(home: Path) -> bool:
+def remove_app(home: Path) -> bool:  # pragma: only-on posix
     """Remove the installed app; whether there was one. A link is removed, never followed."""
     final = app_path(home)
     try:

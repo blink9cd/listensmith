@@ -12,5 +12,7 @@
   "key": "k_3f2b8c1e9a4d",
   "lyrics": "timed",
   "art": true,
-  "artist_panel": false
+  "artist_panel": false,
+  "artist": false,
+  "ended": false
 }

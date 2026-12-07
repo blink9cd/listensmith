@@ -193,6 +193,13 @@ def album_cover_key(artist: str, album: str) -> str:
     return _album_hash_key(name_key(artist), name_key(album))
 
 
+def song_key(artist: str, title: str, album: str | None) -> str:
+    """`song-<hash>` of the artist's, the title's and the album's keys ("" for no album)."""
+    keys = (name_key(artist), name_key(title), name_key(album) if album else "")
+    text = _FIELD_SEPARATOR.join(keys)
+    return "song-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:_HASH_DIGITS]
+
+
 def _schema_1_name(text: str) -> str:
     """A name as key schema 1 read it: qualifiers dropped, ASCII letters and digits only.
 

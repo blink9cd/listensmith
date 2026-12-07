@@ -11,7 +11,7 @@ import Testing
   let json =
     try JSONSerialization.jsonObject(with: Data(contentsOf: layoutURL)) as? [String: String]
   let layout = try #require(json)
-  #expect(layout.count == 10)
+  #expect(layout.count == 11)
   #expect(layout["version"] == Layout.version)
   #expect(layout["bundle_id"] == Layout.bundleID)
   #expect(layout["launchd_label"] == Layout.launchdLabel)
@@ -22,6 +22,7 @@ import Testing
   #expect(layout["settings_file"] == Layout.settingsFile)
   #expect(layout["signing_config"] == Layout.signingConfig)
   #expect(layout["launch_agents_dir"] == Layout.launchAgentsDir)
+  #expect(layout["token_file"] == Layout.tokenFile)
 }
 
 @Test func everyPathSitsUnderTheGivenHome() {

@@ -20,7 +20,7 @@ README's *Install* says) as `python` and a free port from 1024 to 49151 (not the
 make a scratch folder for the library, then run:
 
 ```bash
-SCRATCH="$(mktemp -d)"
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/relay.XXXXXX")"
 python relay/samples/make_library.py --out "$SCRATCH/lib"
 python relay/samples/relay_replay.py --library "$SCRATCH/lib" --port 47961
 ```

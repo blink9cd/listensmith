@@ -51,7 +51,6 @@ import base64
 import binascii
 import errno
 import os
-import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,11 +73,6 @@ from mutagen.mp4 import MP4Tags
 from mutagen._vorbis import VCommentDict
 from rl_capped import BoundedZlib, CappedReader
 from rl_types import Art, Line, TimedLyrics
-
-if sys.platform == "win32":
-    # The relay runs on macOS only. A backstop: `rl_files`, imported above, refuses
-    # win32 first, since `open_regular` uses POSIX open flags.
-    raise ImportError("listensmith relay needs POSIX")
 
 #: The most bytes of lyrics read from one tag, SYLT and unsynced alike.
 MAX_TAG_LYRICS_BYTES: Final = 1024 * 1024

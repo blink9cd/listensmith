@@ -129,6 +129,15 @@ class ParserTest(unittest.TestCase):
 
 
 class BulkTest(CliCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # The artist's album is looked up once it is sure; it has no release groups.
+        groups = (
+            f"{ln_musicbrainz.BASE}/release-group?artist={MBID_1}&fmt=json"
+            f"&limit={ln_musicbrainz.GROUP_PAGE}&offset=0"
+        )
+        self.answer(groups, json.dumps({"release-groups": []}).encode())
+
     def test_no_albums_folder_anywhere_is_2(self) -> None:
         self.assertEqual(self.main("bulk"), 2)
         self.assertIn("ERROR: no albums folder", self.err())

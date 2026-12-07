@@ -120,3 +120,81 @@ private final class Rig {
   fetcher.answer(.fetched(Sample.timedLyrics))
   #expect(feed == nil)
 }
+
+// MARK: the saved nudge
+
+@MainActor
+@Test func aNewKeyTakesItsOffsetWithoutAnExtraFetch() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-7f3a", offsetMs: 500)
+  #expect(rig.feed.offsetMs == 500)
+  #expect(rig.fetcher.requests.count == 1)
+  rig.feed.follow(key: "k-8b1c")
+  #expect(rig.feed.offsetMs == 0)
+}
+
+@MainActor
+@Test func theSameKeyWithAChangedOffsetRefetchesKeepingTheLyricsShown() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-7f3a")
+  rig.fetcher.answer(.fetched(Sample.timedLyrics))
+  rig.feed.follow(key: "k-7f3a", offsetMs: -250)
+  #expect(rig.fetcher.requests.count == 2)
+  #expect(rig.fetcher.requests[1].url.lastPathComponent == "k-7f3a")
+  #expect(rig.feed.offsetMs == -250)
+  #expect(rig.feed.state == .loaded(.timed(Sample.timedLines)))
+  rig.feed.follow(key: "k-7f3a", offsetMs: -250)
+  #expect(rig.fetcher.requests.count == 2)
+}
+
+@MainActor
+@Test func aRefetchCancelsTheOneBeforeAndItsAnswerReplacesTheLyrics() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-7f3a")
+  rig.feed.follow(key: "k-7f3a", offsetMs: 250)
+  #expect(rig.fetcher.requests[0].handle.canceled)
+  rig.fetcher.answer(.fetched(Sample.timedLyrics), at: 0)
+  #expect(rig.feed.state == .unknown)
+  rig.fetcher.answer(.fetched(Sample.untimedLyrics), at: 1)
+  #expect(rig.feed.state == .loaded(.untimed("salt on the window")))
+}
+
+@MainActor
+@Test func aFailedRefetchLeavesTheLyricsAsTheyAre() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-7f3a")
+  rig.fetcher.answer(.fetched(Sample.timedLyrics))
+  rig.feed.follow(key: "k-7f3a", offsetMs: 750)
+  rig.fetcher.answer(.failed("the relay answered HTTP 500"))
+  #expect(rig.feed.state == .loaded(.timed(Sample.timedLines)))
+  #expect(rig.changes == 1)
+}
+
+@MainActor
+@Test func aSavedNudgeForTheKeyFollowedRefetchesAndIsKept() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-7f3a")
+  rig.fetcher.answer(.fetched(Sample.timedLyrics))
+  rig.feed.saved(offsetMs: 250, forKey: "k-7f3a")
+  #expect(rig.feed.offsetMs == 250)
+  #expect(rig.fetcher.requests.count == 2)
+  // The frame the relay republishes carries the same offset, so it fetches nothing more.
+  rig.feed.follow(key: "k-7f3a", offsetMs: 250)
+  #expect(rig.fetcher.requests.count == 2)
+}
+
+@MainActor
+@Test func aSavedNudgeForAnotherKeyDoesNothing() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-8b1c")
+  rig.feed.saved(offsetMs: 250, forKey: "k-7f3a")
+  #expect(rig.feed.offsetMs == 0)
+  #expect(rig.fetcher.requests.count == 1)
+}
+
+@MainActor
+@Test func anOffsetWithNoKeyFetchesNothing() {
+  let rig = Rig()
+  rig.feed.follow(key: nil, offsetMs: 250)
+  #expect(rig.fetcher.requests.isEmpty)
+}

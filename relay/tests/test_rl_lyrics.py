@@ -14,9 +14,6 @@ import rl_lyrics
 import rl_tags
 from rl_types import Line, TimedLyrics, UntimedLyrics
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip os.mkfifo.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 #: An invented timed `.lrc` and the lyrics it parses to.
 LRC_TIMED = "[00:12.00]Lanterns low\n[00:15.50]over the harbor\n"
@@ -126,6 +123,8 @@ class UnreadableSidecarTest(LyricsCase):
         self.assertEqual(self.problems, ["txt_unreadable"])
 
     def test_a_fifo_sidecar_is_refused_without_blocking(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes in the file system")
         os.mkfifo(self.audio.with_suffix(".lrc"))
         self.assertIsNone(self.lyrics(EMPTY))
         self.assertEqual(self.problems, ["lrc_unreadable"])

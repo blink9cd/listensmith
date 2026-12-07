@@ -1,10 +1,52 @@
 // The page's static panes, built once each and replaced only when their own
 // inputs change: the art, the caption under it, and the artist panel. DOM
-// construction only; render.js decides when each is rebuilt, and
-// lyrics_pane.js owns the lyrics pane, which changes every frame.
+// construction only, and `rebuilt`, the signature check every caller uses to
+// decide when a pane is built again; lyrics_pane.js owns the lyrics pane,
+// which changes every frame.
 
 /** @typedef {import("./steps.js").View} View */
 /** @typedef {import("./steps.js").Track} Track */
+
+/**
+ * One pane and the signature of the inputs it was built from, compared
+ * field by field.
+ * @typedef {object} Built
+ * @property {HTMLElement} node
+ * @property {unknown[]} signature
+ */
+
+/**
+ * Whether two signatures hold the same fields, in order.
+ * @param {unknown[]} a
+ * @param {unknown[]} b
+ * @returns {boolean}
+ */
+export function sameSignature(a, b) {
+  return a.length === b.length && a.every((field, i) => field === b[i]);
+}
+
+/**
+ * `built` when its signature matches `signature`, else a new pane from
+ * `make` put in its place (or appended to `parent` when there was none).
+ * Raw fields, so a frame neither formats nor serializes anything to compare.
+ * @param {HTMLElement} parent
+ * @param {Built | null} built
+ * @param {unknown[]} signature
+ * @param {() => HTMLElement} make
+ * @returns {Built}
+ */
+export function rebuilt(parent, built, signature, make) {
+  if (built && sameSignature(built.signature, signature)) {
+    return built;
+  }
+  const node = make();
+  if (built) {
+    built.node.replaceWith(node);
+  } else {
+    parent.append(node);
+  }
+  return { node, signature };
+}
 
 /**
  * A photo's credit, as /artist/<key> answers it.
@@ -46,6 +88,43 @@ export function element(doc, tag, className, text) {
     node.textContent = text;
   }
   return node;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+/**
+ * The end mark's final barline (the shape of U+1D102, drawn because many
+ * fonts lack the character): a thin bar, a gap, a thick bar, in a box this
+ * wide and tall. views.css sizes the box with the text around it.
+ */
+const BARLINE_BOX = { width: 8, height: 16 };
+const BARLINE_BARS = [
+  { x: 0, width: 1.5 },
+  { x: 4, width: 4 },
+];
+
+/**
+ * The end mark's final barline: an inline SVG of two bars in currentColor,
+ * so it takes the color of the text around it, hidden from assistive
+ * technology. The timed list, untimed text, and the caption all draw this one.
+ * @param {Document} doc
+ * @returns {SVGElement}
+ */
+export function barline(doc) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "barline");
+  svg.setAttribute("viewBox", `0 0 ${BARLINE_BOX.width} ${BARLINE_BOX.height}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  for (const bar of BARLINE_BARS) {
+    const rect = doc.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(bar.x));
+    rect.setAttribute("y", "0");
+    rect.setAttribute("width", String(bar.width));
+    rect.setAttribute("height", String(BARLINE_BOX.height));
+    rect.setAttribute("fill", "currentColor");
+    svg.append(rect);
+  }
+  return svg;
 }
 
 /**
@@ -105,26 +184,31 @@ function metaLine(track) {
  * when one of these changes. Raw fields, so a frame neither formats nor
  * serializes anything to compare them.
  * @param {Track} track
+ * @param {boolean} endMark  whether the caption carries the end mark
  * @returns {unknown[]}
  */
-export function captionSignature(track) {
+export function captionSignature(track, endMark) {
   return [
     track.title,
     track.favorited === true,
     track.artist,
     track.album,
     track.year,
+    endMark,
   ];
 }
 
 /**
  * The caption under the art: the title, with a heart only when favorited;
- * the artist; and `album · year` dimmed, left out when neither is known.
+ * the artist, followed by the end mark's barline when `endMark`; and
+ * `album · year` dimmed, left out when neither is known.
  * @param {Document} doc
  * @param {Track} track
+ * @param {boolean} endMark  true once a track with no lyric slot has ended
+ *   (render.js decides): the caption is then where the end shows
  * @returns {HTMLElement}
  */
-export function caption(doc, track) {
+export function caption(doc, track, endMark) {
   const block = element(doc, "div", "caption");
   // The song's title is the page's one heading, styled as the caption.
   const title = element(doc, "h1", "caption-title", track.title);
@@ -134,7 +218,20 @@ export function caption(doc, track) {
     heart.setAttribute("aria-label", "Favorited");
     title.append(" ", heart);
   }
-  block.append(title, element(doc, "p", "caption-artist", track.artist));
+  // The name has its own span, ended or not, so the mark can hang off it.
+  const name = element(doc, "span", "caption-artist-name", track.artist);
+  if (endMark) {
+    // In the name's span, which the CSS positions it off: out of flow, just
+    // past the name's right edge, so the centered line neither shifts nor
+    // wraps and the art keeps its size when the track ends.
+    const mark = element(doc, "span", "caption-end");
+    mark.setAttribute("aria-hidden", "true");
+    mark.append(barline(doc));
+    name.append(mark);
+  }
+  const artist = element(doc, "p", "caption-artist");
+  artist.append(name);
+  block.append(title, artist);
   const meta = metaLine(track);
   if (meta) {
     block.append(element(doc, "p", "caption-meta", meta));
@@ -147,7 +244,7 @@ export function caption(doc, track) {
  * @param {string | null} raw
  * @returns {URL | null}
  */
-function linkUrl(raw) {
+export function linkUrl(raw) {
   try {
     const url = new URL(String(raw));
     return LINK_PROTOCOLS.has(url.protocol) ? url : null;
@@ -163,7 +260,7 @@ function linkUrl(raw) {
  * @param {string} className
  * @param {string} text
  */
-function link(doc, url, className, text) {
+export function link(doc, url, className, text) {
   const anchor = /** @type {HTMLAnchorElement} */ (
     element(doc, "a", className, text)
   );

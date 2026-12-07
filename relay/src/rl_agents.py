@@ -2,7 +2,8 @@
 
 `plist_bytes` runs `relay.py serve` from the checkout `install` runs from, under
 Listensmith Relay.app's executable (`rl_app`), a signed copy of the interpreter, with the
-installing environment's site-packages as its PYTHONPATH; launchd starts it at load and
+installing environment's site-packages as its PYTHONPATH, and beside it the store's
+`store_agent_env` environment; launchd starts it at load and
 restarts it whenever it exits. Its output goes to `<data_dir>/relay/logs`, beside the
 app, in the store's data folder, which `install` makes because launchd does not.
 
@@ -33,12 +34,14 @@ import rl_libs  # noqa: F401 - puts the store, linernotes and the libraries on s
 import ln_paths
 import rl_app
 import rl_config
+import rl_credits
 from rl_app import InstallError
 from rl_host import Host
 
 import contract
 import launchd_agent
 import os_schedule_gen
+import store_agent_env
 import store_config
 import store_token
 
@@ -78,10 +81,14 @@ def plist_bytes(host: Host) -> bytes:
         working_directory=str(host.script.parent),
         log_paths=(str(logs / "relay.out.log"), str(logs / "relay.err.log")),
         path_value=PATH_VALUE,
-        environment=rl_app.agent_environment(host.interpreter),
+        environment={
+            **rl_app.agent_environment(host.interpreter),
+            **store_agent_env.agent_environment(host.home, host.fstab),
+        },
         # The live page and the Monitor wait on it; a Background job is throttled under
         # load until it misses them.
         process_type=launchd_agent.PROCESS_TYPE_STANDARD,
+        apps=(rl_app.APP.bundle_id,),
     )
 
 
@@ -110,6 +117,16 @@ def music_roots(host: Host, roots: Sequence[Path]) -> tuple[Path, ...]:
     return chosen
 
 
+def scrobbler_file(host: Host, named: Path | None) -> Path | None:
+    """`named`, made absolute, once it is a file; None when nothing is named."""
+    if named is None:
+        return None
+    chosen = absolute_root(host, named)
+    if not chosen.is_file():
+        raise InstallError(f"--scrobbler is not a file: {chosen}")
+    return chosen
+
+
 def mac_local_name(host: Host) -> str:
     """The Mac's `LocalHostName`, lower-cased, with `.local`: the name a tablet reaches."""
     hint = "give --local-name NAME"
@@ -128,13 +145,16 @@ def mac_local_name(host: Host) -> str:
     return name.lower() + LOCAL_SUFFIX
 
 
-def kept_settings(home: Path) -> tuple[int, int, str]:
-    """The port, idle window, and bind of the config already in `home`, else the defaults.
+def kept_settings(
+    home: Path,
+) -> tuple[int, int, str, tuple[str, ...]]:
+    """The settings a reinstall keeps from the config in `home`, else the defaults.
 
-    So a reinstall (new roots, say) keeps a hand-set port, and keeps a relay bound to this
-    Mac bound there: `status` tells a reader to install again, which must not open the relay
-    to the network. A config that cannot be read is refused rather than replaced: it says
-    what is wrong with it.
+    The port, idle window, bind, and credit-line patterns. So a reinstall (new roots, say)
+    keeps a hand-set port and the credit-line patterns written by hand, and keeps a relay
+    bound to this Mac bound there: `status` tells a reader to install again, which must not
+    open the relay to the network. A config that cannot be read is refused rather than
+    replaced: it says what is wrong with it.
     """
     document = rl_config.read_document(rl_config.config_path(home))
     if document is None:
@@ -142,9 +162,15 @@ def kept_settings(home: Path) -> tuple[int, int, str]:
             contract.load_defaults().relay_port,
             rl_config.DEFAULT_IDLE_AFTER_S,
             rl_config.EVERY_INTERFACE,
+            rl_credits.DEFAULT_PATTERNS,
         )
     config = rl_config.parse_document(document)
-    return config.port, config.idle_after_s, config.bind
+    return (
+        config.port,
+        config.idle_after_s,
+        config.bind,
+        config.hide_lyric_lines,
+    )
 
 
 def require_store_token(host: Host) -> None:
@@ -162,25 +188,10 @@ def require_store_token(host: Host) -> None:
         ) from None
 
 
-def install(
-    host: Host,
-    *,
-    roots: Sequence[Path],
-    local_name: str | None,
-    bind: str | None = None,
-) -> None:
-    """Build the app, write the config, make the log folder, and load the agent, confirmed.
-
-    `bind` None keeps the bind an earlier install recorded (every interface on a first
-    install); "" is every interface.
-    """
-    store_config.refuse_linked_worktree(host.script, host.run, InstallError)
-    chosen = music_roots(host, roots)
-    name = mac_local_name(host) if local_name is None else local_name.lower()
-    port, idle_after_s, kept_bind = kept_settings(host.home)
-    chosen_bind = kept_bind if bind is None else bind
-    config = rl_config.RelayConfig(port, chosen, name, idle_after_s, chosen_bind)
-    require_store_token(host)
+def _finish_install(
+    host: Host, config: rl_config.RelayConfig
+) -> None:  # pragma: only-on posix
+    """Build the macOS app bundle, write config and logs, and load the launchd agent."""
     rl_app.install_app(host)
     rl_config.write_config(host.home, config, host.run)
     store_config.make_private_folder(logs_dir(host.home).parent)
@@ -193,7 +204,40 @@ def install(
     )
 
 
-def uninstall(host: Host) -> bool:
+def install(
+    host: Host,
+    *,
+    roots: Sequence[Path],
+    local_name: str | None,
+    bind: str | None = None,
+    scrobbler: Path | None = None,
+) -> None:
+    """Build the app, write the config, make the log folder, and load the agent, confirmed.
+
+    `bind` None keeps the bind an earlier install recorded (every interface on a first
+    install); "" is every interface. `scrobbler` None omits it from the config (`install`
+    never searches upward for one).
+    """
+    store_config.refuse_linked_worktree(host.script, host.run, InstallError)
+    chosen = music_roots(host, roots)
+    chosen_scrobbler = scrobbler_file(host, scrobbler)
+    name = mac_local_name(host) if local_name is None else local_name.lower()
+    port, idle_after_s, kept_bind, hide = kept_settings(host.home)
+    chosen_bind = kept_bind if bind is None else bind
+    config = rl_config.RelayConfig(
+        port,
+        chosen,
+        name,
+        idle_after_s,
+        chosen_bind,
+        hide_lyric_lines=hide,
+        scrobbler=chosen_scrobbler,
+    )
+    require_store_token(host)
+    _finish_install(host, config)  # pragma: only-on posix
+
+
+def uninstall(host: Host) -> bool:  # pragma: only-on posix
     """Unload the agent, remove its plist, then the app; whether there was an app.
 
     The config stays.

@@ -140,22 +140,36 @@ def _add_run_commands(commands: _Commands) -> None:
 def _add_owner_commands(commands: _Commands) -> None:
     """review, override, and show."""
     _subparser(
-        commands, "review", "list the unsure artists and missed covers, with answers",
+        commands, "review",
+        "list the unsure artists, albums and songs, and missed covers, with answers",
         ln_cli.run_review, refusal=ln_cli.EXIT_CANNOT,
         exits="0 listed (an empty list included); 2 could not run.",
     )  # fmt: skip
     override = _subparser(
-        commands, "override", "record your own answer for an artist or a cover",
+        commands, "override",
+        "record your own answer for an artist, album, song or cover",
         ln_cli_override.run_override, refusal=ln_cli.EXIT_REFUSED,
         exits="0 saved; 1 refused (a bad value, file, or overrides file); 2 usage.",
     )  # fmt: skip
     override.add_argument("--artist", metavar="NAME", help="the artist ruled on")
+    override.add_argument(
+        "--album",
+        metavar="NAME",
+        help="the album ruled on (with --artist, or with --artist and --title)",
+    )
+    override.add_argument(
+        "--title", metavar="NAME", help="the song title ruled on (with --artist)"
+    )
     answers = override.add_mutually_exclusive_group()
     answers.add_argument(
-        "--mbid", metavar="ID", help="this MusicBrainz ID is the artist"
+        "--mbid",
+        metavar="ID",
+        help="this MusicBrainz ID is the artist, release group, or recording",
     )
     answers.add_argument(
-        "--no-match", action="store_true", help="no MusicBrainz artist is this one"
+        "--no-match",
+        action="store_true",
+        help="no MusicBrainz artist, release group, or recording is this one",
     )
     answers.add_argument(
         "--summary-file",
@@ -250,7 +264,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
 def check_override_forms(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    """Exit 2 unless the options make exactly one artist ruling or one cover ruling."""
+    """Exit 2 unless the options make one artist, album, song, or cover ruling."""
     answered = (
         args.mbid is not None
         or args.no_match
@@ -259,13 +273,19 @@ def check_override_forms(
     )
     if (args.artist is None) == (args.cover_key is None):
         parser.error("override: give --artist NAME or --cover-key KEY, not both")
-    if args.cover_key is not None and answered:
+    if args.cover_key is not None and (
+        answered or args.album is not None or args.title is not None
+    ):
         parser.error(
-            "override: --cover-key goes only with --image, never with an artist answer"
+            "override: --cover-key goes only with --image, never with another answer"
         )
     if args.artist is not None and not answered:
         parser.error(
             "override: --artist needs one of --mbid, --no-match, --summary-file, --photo"
+        )
+    if (args.album is not None or args.title is not None) and args.photo is not None:
+        parser.error(
+            "override: --photo applies only to an artist, not an album or song"
         )
     if args.photo_credit is not None and args.photo is None:
         parser.error("override: --photo-credit goes only with --photo")

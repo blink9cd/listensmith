@@ -2,7 +2,9 @@
   "release-group-count": 1,
   "release-groups": [
     {
+      "id": "00000000-0000-4000-8000-000000000012",
       "title": "Night Transit",
+      "primary-type": "Album",
       "first-release-date": "2021-03-05"
     }
   ]

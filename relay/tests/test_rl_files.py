@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import sys
 import unittest
 from pathlib import Path
@@ -14,10 +15,6 @@ import _rl_fixtures
 import rl_files
 from hypothesis import given
 from hypothesis import strategies as st
-
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip os.mkfifo.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 JPEG = _rl_fixtures.tiny_jpeg()
 PNG = _rl_fixtures.tiny_png()
@@ -78,6 +75,7 @@ class ReadRegularCappedTest(unittest.TestCase):
     def test_a_missing_file_is_none(self) -> None:
         self.assertIsNone(self.read(self.folder / "absent.txt"))
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW")
     def test_a_symlink_is_refused_unless_followed(self) -> None:
         link = self.folder / "link.txt"
         link.symlink_to(self.path)
@@ -85,6 +83,8 @@ class ReadRegularCappedTest(unittest.TestCase):
         self.assertEqual(self.read(link, follow_symlinks=True), DATA)
 
     def test_a_fifo_is_none_without_blocking(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes in the file system")
         fifo = self.folder / "fifo.txt"
         os.mkfifo(fifo)
         self.assertIsNone(self.read(fifo))
@@ -122,6 +122,7 @@ class OpenRegularTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             rl_files.open_regular(self.folder / "absent.txt")
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW")
     def test_a_symlink_is_refused_unless_followed(self) -> None:
         link = self.folder / "link.txt"
         link.symlink_to(self.path)
@@ -132,6 +133,8 @@ class OpenRegularTest(unittest.TestCase):
         os.close(descriptor)
 
     def test_a_fifo_or_directory_is_not_regular_and_is_closed(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes and refuses os.open on folders")
         fifo = self.folder / "fifo.txt"
         os.mkfifo(fifo)
         for path in (fifo, self.folder):
@@ -141,9 +144,38 @@ class OpenRegularTest(unittest.TestCase):
                         rl_files.open_regular(path)
                 close.assert_called_once()
 
+    def test_a_folder_refused_with_permission_error_is_not_regular(self) -> None:
+        # Windows refuses os.open on a folder with PermissionError rather than opening it.
+        with (
+            mock.patch.object(
+                rl_files.os, "open", side_effect=PermissionError("denied")
+            ),
+            self.assertRaises(rl_files.NotRegularFileError),
+        ):
+            rl_files.open_regular(self.folder)
+
+    def test_a_regular_file_refused_with_permission_error_raises(self) -> None:
+        with (
+            mock.patch.object(
+                rl_files.os, "open", side_effect=PermissionError("denied")
+            ),
+            self.assertRaises(PermissionError),
+        ):
+            rl_files.open_regular(self.path)
+
     def test_not_regular_is_no_os_error(self) -> None:
         # A caller tells "not a regular file" from an I/O failure by the exception's type.
         self.assertFalse(issubclass(rl_files.NotRegularFileError, OSError))
+
+    def test_a_non_regular_fstat_is_refused_and_closed(self) -> None:
+        fake_stat = mock.Mock(st_mode=stat.S_IFIFO | 0o600)
+        with (
+            mock.patch.object(rl_files.os, "fstat", return_value=fake_stat),
+            mock.patch.object(rl_files.os, "close", wraps=os.close) as close,
+        ):
+            with self.assertRaises(rl_files.NotRegularFileError):
+                rl_files.open_regular(self.path)
+        close.assert_called_once()
 
     def test_a_stat_failure_closes_the_descriptor_and_propagates(self) -> None:
         for error in (OSError(errno.EIO, "io"), MemoryError()):

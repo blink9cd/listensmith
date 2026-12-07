@@ -22,12 +22,14 @@ from unittest import mock
 
 import _rl_fixtures  # the tripwire, src/ on sys.path, and a temporary folder
 import _rl_host_fixtures
+import atomic_write
 import contract
 import rl_agents
 import rl_app
 import rl_cli
 import rl_config
 import rl_fetch
+import rl_health
 import rl_relay
 import rl_resources
 import rl_server
@@ -72,12 +74,10 @@ class CliTestCase(unittest.TestCase):
         return relay.main(list(argv), prog="listensmith relay", host=self.host)
 
     def install(self) -> None:
-        self.assertEqual(
-            self.main(
-                "install", "--music-root", str(self.music), "--local-name", LOCAL
-            ),
-            0,
+        code = self.main(
+            "install", "--music-root", str(self.music), "--local-name", LOCAL
         )
+        self.assertEqual(code, 0)
 
     def make_token(self) -> str:
         token, _ = store_token.ensure_token(
@@ -102,7 +102,10 @@ class ParserTest(unittest.TestCase):
                 text = self.help_of(command)
                 self.assertIn("Prerequisites:", text)
                 self.assertIn("Exit codes:", text)
-        self.assertIn("--music-root", self.help_of("install"))
+        install_help = self.help_of("install")
+        for needle in ("--music-root", "--scrobbler", "Inkscape", "sips", "iconutil"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, install_help)
         self.assertIn("`python listensmith.py store install` runs first", top)
         self.assertIn("nothing when healthy or not installed", self.help_of("status"))
         self.assertIn("--no-fetch", self.help_of("serve"))
@@ -129,6 +132,7 @@ class ParserTest(unittest.TestCase):
             self.assertEqual(stop.exception.code, 2)
 
 
+@unittest.skipIf(sys.platform == "win32", "relay CLI install needs POSIX make_private")
 class InstallCommandTest(CliTestCase):
     def test_install_says_what_it_loaded_and_where_the_page_is(self) -> None:
         self.install()
@@ -237,6 +241,7 @@ class InstallCommandTest(CliTestCase):
         self.assertNotIn("removed:", self.kit.out.getvalue())
 
 
+@unittest.skipIf(sys.platform == "win32", "relay CLI status needs POSIX make_private")
 class StatusCommandTest(CliTestCase):
     def test_a_status_that_cannot_judge_says_so_and_exits_2(self) -> None:
         self.assertEqual(self.main("status"), 2)
@@ -301,6 +306,7 @@ class StatusCommandTest(CliTestCase):
         self.assertEqual(self.kit.out.getvalue(), "")
 
 
+@unittest.skipIf(sys.platform == "win32", "relay CLI serve fixture installs macOS app")
 class ServeTest(CliTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -317,10 +323,12 @@ class ServeTest(CliTestCase):
         local_name: str,
         static: dict[str, tuple[bytes, str]],
         log: TextIO,
+        health: rl_health.StatusBoard,
     ) -> rl_server.RelayServer:
         self.built.append(
             {"port": port, "bind": bind, "token": token, "relay": relay}
             | {"local_name": local_name, "static": static, "log": log}
+            | {"health": health}
         )
         return cast(rl_server.RelayServer, SERVER)
 
@@ -356,6 +364,10 @@ class ServeTest(CliTestCase):
 
     def test_serve_builds_the_server_from_the_config_dual_stack(self) -> None:
         self.install()
+        path = rl_config.config_path(self.home)
+        # Own credit-line patterns, which the config reader must accept beside the rest.
+        hide = 'hide_lyric_lines = ["^x"]\n'
+        atomic_write.replace_text(path, path.read_text(encoding="utf-8") + hide)
         token = self.make_token()
         self.assertEqual(self.serve(), 0)
         (kwargs,) = self.built
@@ -367,9 +379,13 @@ class ServeTest(CliTestCase):
         self.assertEqual(kwargs["static"]["index.html"][0], index)
         self.assertEqual(set(kwargs["static"]), set(rl_resources.STATIC_FILES))
         self.assertIs(kwargs["log"], self.host.err)
+        board = kwargs["health"]  # each piece asked through this interpreter
+        self.assertEqual(board.commands, rl_health.status_commands(sys.executable))
+        self.assertEqual((board.clock, board.running), (self.host.clock, False))
         ((server, relay_),) = self.looped
         self.assertIs(server, SERVER)
         self.assertIsInstance(relay_, rl_relay.Relay)
+        self.assertEqual([p.pattern for p in relay_.tracks.hide], ["^x"])
 
     def test_the_relay_holds_a_recent_table_over_the_home_s_store(self) -> None:
         self.install()
@@ -463,16 +479,11 @@ class ServeTest(CliTestCase):
 
     def serve_bound(self, bind: str | None) -> str:
         """The address `serve` binds, given `bind`, over a config binding loopback."""
-        self.assertEqual(self.main("install", "--music-root", str(self.music),
-                                   "--local-name", LOCAL, "--bind", "127.0.0.1"), 0)  # fmt: skip
+        self.assertEqual(self.main("install", "--music-root", str(self.music), "--local-name", LOCAL, "--bind", "127.0.0.1"), 0)  # fmt: skip
         self.make_token()
-        self.assertEqual(
-            rl_cli.serve(self.host, bind=bind, fetch=None, build=self.build,
-                         loop=self.loop, has_ipv6=True),
-            0,
-        )  # fmt: skip
-        (kwargs,) = self.built
-        return str(kwargs["bind"])
+        code = rl_cli.serve(self.host, bind=bind, fetch=None, build=self.build, loop=self.loop, has_ipv6=True)  # fmt: skip
+        self.assertEqual(code, 0)
+        return str(self.built[0]["bind"])
 
     def test_serve_with_no_bind_takes_the_config_s(self) -> None:
         self.assertEqual(self.serve_bound(None), "127.0.0.1")

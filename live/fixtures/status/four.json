@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "pieces": [
+    {
+      "tool": "scrobbler",
+      "name": "Scrobbler",
+      "verdict": "healthy",
+      "summary": "healthy",
+      "rows": [
+        ["agent", "loaded"],
+        ["last listen", "2 min ago"]
+      ]
+    },
+    {
+      "tool": "relay",
+      "name": "Relay",
+      "verdict": "healthy",
+      "summary": "healthy",
+      "rows": [["page", "http://sample-mac.local:8765/"]]
+    },
+    {
+      "tool": "store",
+      "name": "Store",
+      "verdict": "needs attention",
+      "summary": "an invented reason the store needs a look",
+      "rows": [
+        ["listens", "4812"],
+        ["tracks", "1206"]
+      ]
+    },
+    {
+      "tool": "linernotes",
+      "name": "Liner notes",
+      "verdict": "cannot judge",
+      "summary": "an invented reason linernotes cannot judge",
+      "rows": []
+    }
+  ]
+}

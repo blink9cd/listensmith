@@ -2,7 +2,7 @@
   "name": "listensmith-live",
   "private": true,
   "type": "module",
-  "description": "The live page the listensmith relay serves: the art beside the song's lyrics, on a landscape tablet.",
+  "description": "The live page the listensmith relay serves: the art beside the song's lyrics, on a tablet.",
   "scripts": {
     "check": "prettier --check . && html-validate \"*.html\" && stylelint \"*.css\" && eslint .",
     "test": "node --experimental-test-coverage --test-coverage-include=\"page/**/*.js\" --test-coverage-include-all --test-coverage-exclude=\"page/main.js\" --test-coverage-exclude=\"page/stream.js\" --test-coverage-exclude=\"page/**/test_*.mjs\" --test-coverage-exclude=\"page/**/*_test_helpers.mjs\" --test-coverage-branches=100 --test-coverage-lines=100 --test-coverage-functions=100 --test \"page/test_*.mjs\""

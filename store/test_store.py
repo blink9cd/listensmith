@@ -3,7 +3,8 @@
 The real suites live in the sibling `tests/` folder, each named for the module under
 `src/` it is about (`test_store_agents.py`, `test_store_config.py`,
 `test_store_correct.py`, `test_store_count.py`, `test_store_db.py`,
-`test_store_deadline.py`, `test_store_export.py`, `test_store_generation.py`,
+`test_store_deadline.py`, `test_store_destination.py`, `test_store_export.py`,
+`test_store_generation.py`,
 `test_store_import.py`, `test_store_ingest.py`, `test_store_libs.py`,
 `test_store_report.py`, `test_store_serving.py`, `test_store_status.py`,
 `test_store_token.py`, `test_store_server.py`, `test_store_server_hardening.py` for
@@ -15,10 +16,13 @@ hostile request shapes, and
 is, and as the command line's is: `test_store_cli.py` for the data commands and
 `test_store_cli_admin.py` for install, uninstall, status and the parser, and as the
 export's is, with `test_store_export_state.py` for the record a run must be able to
-write. These suites are named for a behavior rather than a module:
+write, and as the agents' is, with `test_store_agent_env.py` for the environment the
+agents carry beyond PATH. These suites are named for a behavior rather than a module:
 `test_store_baseline_files.py`, a baseline at the read cap, exported and restored,
 `test_store_config_shared.py`, the config folder, reader and modes every writer shares,
-and `test_store_listens_decode.py`, an imported listens file decoded once. Each imports
+`test_store_listens_decode.py`, an imported listens file decoded once, and
+`test_store_soak.py`, the server held at its cap for minutes on demand, with the tests of
+the soak support (`tests/_store_soak.py`) the relay's soak shares. Each imports
 `tests/_store_fixtures.py` first. Every stem carries the `store_` prefix because one
 mypy batch over every folder's tests reports two same-named modules as a
 `Duplicate module named` error. `load_tests` runs them all under this module, so one
@@ -44,14 +48,16 @@ import store  # noqa: E402 - the subject; its import is the bootstrap under test
 #: The number of test methods each grouped file under tests/ must yield. FLOORS,
 #: restated rather than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_store_agents.py": 6,
+    "test_store_agents.py": 7,
+    "test_store_agent_env.py": 4,
     "test_store_baseline_files.py": 7,
     "test_store_cli.py": 33,
     "test_store_cli_admin.py": 28,
     "test_store_config.py": 42,
-    "test_store_config_shared.py": 15,
+    "test_store_config_shared.py": 12,
     "test_store_correct.py": 23,
     "test_store_deadline.py": 10,
+    "test_store_destination.py": 10,
     "test_store_count.py": 11,
     "test_store_db.py": 19,
     "test_store_export.py": 33,
@@ -60,6 +66,7 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_store_import.py": 19,
     "test_store_import_links.py": 7,
     "test_store_ingest.py": 38,
+    "test_store_launcher.py": 19,
     "test_store_libs.py": 7,
     "test_store_listens_decode.py": 2,
     "test_store_server.py": 34,
@@ -70,6 +77,7 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_store_status.py": 33,
     "test_store_probe.py": 8,
     "test_store_token.py": 21,
+    "test_store_soak.py": 20,
 }
 
 

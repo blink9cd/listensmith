@@ -37,10 +37,6 @@ from mutagen.flac import FLAC, Picture  # noqa: E402 - a pinned project dependen
 from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, USLT  # noqa: E402 - same
 from mutagen.mp4 import MP4, MP4Cover  # noqa: E402 - same
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip POSIX names.
-    raise unittest.SkipTest("the relay runs on POSIX only")
-
 #: The listensmith project folder, two levels above this one.
 PROJECT: Final[Path] = Path(__file__).resolve().parents[2]
 #: The contract's sample records.
@@ -64,7 +60,7 @@ _REAL_CONNECT_EX = socket.socket.connect_ex
 
 def refuse_unless_loopback(sock: socket.socket, address: Any) -> None:
     """Raise AssertionError unless `address` is loopback or `sock` is a Unix socket."""
-    if sock.family == socket.AF_UNIX:
+    if sock.family == getattr(socket, "AF_UNIX", -1):
         return
     if address[0] not in _LOOPBACK:
         raise AssertionError(_NETWORK_MESSAGE)
@@ -311,7 +307,7 @@ def _view(
     track: rl_types.TrackInfo,
 ) -> rl_types.View:
     """A shown view of `record`, its rate taken from the record."""
-    return rl_types.View(state, position_s, record.rate, record, track)
+    return rl_types.View(state, position_s, record.rate, record, track, False)
 
 
 def fixture_views() -> dict[str, rl_types.View]:
@@ -332,19 +328,40 @@ def fixture_views() -> dict[str, rl_types.View]:
             "playing",
             61.25,
             now_record(year=2019, favorited=True),
-            info("k_3f2b8c1e9a4d", "timed", True, False),
+            info("k_3f2b8c1e9a4d", "timed", True, False, False),
         ),
         "paused-untimed": _view(
-            "paused", 95.5, ferry, info("k_9c0d7e6f5a4b", "untimed", False, False)
+            "paused",
+            95.5,
+            ferry,
+            info("k_9c0d7e6f5a4b", "untimed", False, False, False),
         ),
         "stale": _view(
-            "stale", 140.0, now_record(), info("k_3f2b8c1e9a4d", "timed", True, False)
+            "stale",
+            140.0,
+            now_record(),
+            info("k_3f2b8c1e9a4d", "timed", True, False, False),
         ),
         "artist-panel": _view(
-            "playing", 12.0, now_record(), info("k_5e4d3c2b1a09", "none", False, True)
+            "playing",
+            12.0,
+            now_record(),
+            info("k_5e4d3c2b1a09", "none", False, True, True),
         ),
         "art-only": _view(
-            "playing", 600.75, podcast, info("k_a1b2c3d4e5f6", "none", True, False)
+            "playing",
+            600.75,
+            podcast,
+            info("k_a1b2c3d4e5f6", "none", True, False, False),
         ),
-        "idle": rl_types.View("idle", 0.0, 1.0, None, None),
+        "idle": rl_types.View("idle", 0.0, 1.0, None, None, False),
+        # A playing track within the end tolerance of its 214-second duration.
+        "ended": rl_types.View(
+            "playing",
+            213.5,
+            1.0,
+            now_record(),
+            info("k_3f2b8c1e9a4d", "timed", True, False, False),
+            True,
+        ),
     }

@@ -77,7 +77,9 @@ class EventsTest(StreamCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
-        self.assertEqual(self.view_of(self.next_frame(response)), {"state": "idle"})
+        self.assertEqual(
+            self.view_of(self.next_frame(response)), {"state": "idle", "ended": False}
+        )
 
     def test_a_now_event_arrives_after_a_submit(self) -> None:
         response = self.open_stream()
@@ -288,10 +290,23 @@ class ArtistTest(fx.ServerCase):
         key = self.shown_key(self.track(lrc=False))
         self.assertEqual(self.read(f"/artist-photo/{key}").status, 404)
 
-    def test_a_track_with_lyrics_or_no_panel_has_no_artist(self) -> None:
-        self.hold_artist(summary=SUMMARY)
+    def test_a_track_with_lyrics_still_has_its_artist(self) -> None:
+        self.hold_artist(photo=JPEG.data, summary=SUMMARY)
         key = self.shown_key(self.track())
+        track = self.relay.current_view().track
+        assert track is not None
+        self.assertEqual((track.artist, track.artist_panel), (True, False))
+        self.assertEqual(self.read(f"/artist/{key}").json()["summary"], SUMMARY)
+        photo = self.read(f"/artist-photo/{key}")
+        self.assertEqual((photo.status, photo.body), (200, JPEG.data))
+
+    def test_a_track_with_no_artist_record_has_no_artist(self) -> None:
+        key = self.shown_key(self.track())
+        track = self.relay.current_view().track
+        assert track is not None
+        self.assertFalse(track.artist)
         self.assertEqual(self.read(f"/artist/{key}").status, 404)
+        self.assertEqual(self.read(f"/artist-photo/{key}").status, 404)
 
 
 def recent(index: int, **changes: object) -> RecentAlbum:
@@ -393,6 +408,7 @@ class RecentTest(fx.ServerCase):
         self.relay = rl_relay.Relay(
             feed=rl_feed.Feed(stale_after_s=75.0, idle_after_s=300.0),
             tracks=self.tracks, hub=self.hub, worker=None, clock=self.clock,
+            end_tolerance_s=1.0,
         )  # fmt: skip
         self.server = self.start()
         answer = self.read("/recent")  # the temporary home holds no store yet
@@ -403,6 +419,13 @@ class RecentTest(fx.ServerCase):
         for target in ("/recent", "/cover/k_0000000000000001"):
             with self.subTest(target=target):
                 self.assertEqual(self.read(target, peer=fx.OUTSIDE_PEER).status, 403)
+
+
+class RetiredLayoutsTest(fx.ServerCase):
+    def test_layouts_answers_404_like_any_unknown_path(self) -> None:
+        answer = self.read("/layouts")
+        self.assertEqual(answer.status, 404)
+        self.assertEqual(self.log.getvalue().splitlines(), ["GET <other> 404"])
 
 
 class NoLeakTest(StreamCase):

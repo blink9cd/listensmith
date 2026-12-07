@@ -125,7 +125,9 @@ class ServeTests(unittest.TestCase):
             holder.listen()
             ran = self.serve()
         self.assertEqual(ran.code, 2)
-        self.assertIn("ERROR: the store cannot start (OSError", ran.err)
+        self.assertRegex(
+            ran.err, r"ERROR: the store cannot start \((OS|Permission)Error"
+        )
         self.assertEqual(self.bound, [])
 
 
@@ -163,7 +165,9 @@ class ImportTests(unittest.TestCase):
     def test_the_path_is_required(self) -> None:
         self.assertEqual(cli.run_cli(self.kit, "import").code, 2)
 
-    @unittest.skipIf(AS_ROOT, "root writes through a read-only folder")
+    @unittest.skipIf(
+        AS_ROOT or sys.platform == "win32", "POSIX read-only folder enforcement"
+    )
     def test_an_unwritable_data_folder_is_one_error_line(self) -> None:
         # The data folder's parent refuses the mkdir, an OSError the store raised.
         parent = store_config.default_data_dir(self.kit.home).parent
@@ -205,7 +209,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(generations), 1)
         self.assertIn(f"export written: {generations[0]}", ran.out)
         state = store_config.state_dir(config)
-        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
         again = cli.run_cli(self.kit, "export", "--if-due")
         self.assertEqual(again.code, 0)
         self.assertIn("export skipped: one was already written today", again.out)
@@ -216,7 +221,8 @@ class ExportTests(unittest.TestCase):
         state.mkdir(parents=True)
         state.chmod(0o755)
         self.assertEqual(cli.run_cli(self.kit, "export").code, 0)
-        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
 
     def test_a_held_lock_exits_1(self) -> None:
         config = self.configure()
@@ -383,7 +389,9 @@ class CorrectTests(unittest.TestCase):
         self.assertEqual(listed.code, 0, listed.err)
         self.assertIn("made out of range  undone out of range", listed.out)
 
-    @unittest.skipIf(AS_ROOT, "root writes through a read-only folder")
+    @unittest.skipIf(
+        AS_ROOT or sys.platform == "win32", "POSIX read-only folder enforcement"
+    )
     def test_list_with_an_unwritable_data_folder_is_one_error_line(self) -> None:
         # The database exists, but sqlite cannot open it for writing: an sqlite3.Error.
         make_read_only(self, self.config.data_dir)

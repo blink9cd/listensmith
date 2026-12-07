@@ -18,25 +18,23 @@ Entry point assumptions: imported only; a leaf that imports no other relay modul
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
-import sys
 from pathlib import Path
 from typing import Final
 
 from rl_types import ContentType
-
-if sys.platform == "win32":
-    # The relay runs on macOS only; this arm also lets a win32 type-check pass treat the
-    # POSIX open flags below as unreachable rather than missing.
-    raise ImportError("listensmith relay needs POSIX")
 
 #: JPEG's start-of-image marker and the first byte of its next marker.
 JPEG_MAGIC: Final = b"\xff\xd8\xff"
 #: PNG's eight-byte signature.
 PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
 #: Every read is read-only and never waits on a FIFO's writer.
-BASE_FLAGS: Final = os.O_RDONLY | os.O_NONBLOCK
+BASE_FLAGS: Final = (
+    os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+)
+_NOFOLLOW: Final = getattr(os, "O_NOFOLLOW", 0)
 
 
 def sniff(data: bytes) -> ContentType | None:
@@ -76,8 +74,16 @@ def open_regular(path: Path, *, follow_symlinks: bool = False) -> int:
     symlink, an I/O error), or `NotRegularFileError`; on any raise the descriptor is
     already closed.
     """
-    flags = BASE_FLAGS | (0 if follow_symlinks else os.O_NOFOLLOW)
-    descriptor = os.open(path, flags)
+    if not follow_symlinks and path.is_symlink():
+        raise OSError(errno.ELOOP, "symbolic link not followed", str(path))
+    flags = BASE_FLAGS | (0 if follow_symlinks else _NOFOLLOW)
+    try:
+        descriptor = os.open(path, flags)
+    except PermissionError:
+        # Windows refuses os.open on a folder with EACCES rather than opening it.
+        if path.is_dir():
+            raise NotRegularFileError from None
+        raise
     try:
         regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
     except BaseException:

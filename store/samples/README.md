@@ -11,7 +11,7 @@ below, so one line removes them all at the end:
 
 ```bash
 PY=python
-SAMPLE="$(mktemp -d)"
+SAMPLE="$(mktemp -d "${TMPDIR:-/tmp}/store.XXXXXX")"
 HOME="$(mktemp -d "$SAMPLE/home.XXXXXX")" "$PY" listensmith.py store import --path contract/samples/valid
 ```
 

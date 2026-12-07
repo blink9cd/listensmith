@@ -3,7 +3,8 @@
 Every tool is a fake from `_mon_fixtures`, every path is under a temporary root, and the
 signing identity is an invented one that must appear in no output. The generic steps'
 own failures (a failed compile, codesign, an unwritable bundle, a refused setting, a
-private folder) are tested in signed_app's suites, beside the code that holds them.
+private folder) are tested in the kit's and signed_app's suites, beside the code that
+holds them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _mon_fixtures as fx  # noqa: E402 - import follows the sys.path bootstrap above
+import app_icon  # noqa: E402 - on sys.path once _mon_fixtures is imported
+import mk_bundle  # noqa: E402 - on sys.path once _mon_fixtures is imported
 import mon_bundle  # noqa: E402 - on sys.path once _mon_fixtures is imported
 
 #: The Info.plist bytes the shipped layout builds, checked in so any change is seen.
@@ -58,6 +61,7 @@ class InfoPlistTest(BundleCase):
         self.assertEqual(
             plistlib.loads(mon_bundle.info_plist(layout)),
             {
+                "CFBundleIconFile": "AppIcon",
                 "CFBundleIdentifier": "local.listensmith.monitor",
                 "CFBundleName": "Listensmith Monitor",
                 "CFBundleDisplayName": "Listensmith Monitor",
@@ -90,6 +94,7 @@ class InfoPlistTest(BundleCase):
         self.assertNotIn("NSAllowsArbitraryLoads", str(info))
 
 
+@unittest.skipIf(sys.platform == "win32", "monitor build needs POSIX make_private")
 class BuildTest(BundleCase):
     """`build` compiles outside the checkout and assembles the bundle exactly."""
 
@@ -116,18 +121,16 @@ class BuildTest(BundleCase):
         swift = self.kit.tools.calls[0]
         scratch = Path(swift[swift.index("--scratch-path") + 1])
         self.assertEqual(
-            scratch, mon_bundle.scratch_path(self.kit.host, self.kit.layout)
+            scratch,
+            mk_bundle.scratch_path(
+                self.kit.host, self.kit.layout, mon_bundle.app_package(self.kit.host)
+            ),
         )
         self.assertEqual(scratch.parent, self.kit.paths.data_dir / ".scratch")
-        for folder in (scratch.parent.parent, scratch.parent, scratch):
-            with self.subTest(folder=folder):
-                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
-
-    def test_two_checkouts_scratch_apart(self) -> None:
-        other = fx.make_kit(self)
-        mine = mon_bundle.scratch_path(self.kit.host, self.kit.layout)
-        theirs = mon_bundle.scratch_path(other.host, self.kit.layout)
-        self.assertNotEqual(mine.name, theirs.name)
+        if sys.platform != "win32":
+            for folder in (scratch.parent.parent, scratch.parent, scratch):
+                with self.subTest(folder=folder):
+                    self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
 
     def test_sign_signs_verifies_and_never_prints_the_identity(self) -> None:
         self.kit.write_identity()
@@ -136,10 +139,70 @@ class BuildTest(BundleCase):
         self.assertIn("signed and verified", self.kit.out.getvalue())
         self.assert_identity_hidden()
 
-    def test_sign_without_a_setting_is_refused_before_building(self) -> None:
-        with self.assertRaises(mon_bundle.Refused):
-            self.build(sign=True)
-        self.assertEqual(self.kit.log, [])
+    def test_sign_enables_hardened_runtime(self) -> None:
+        self.kit.write_identity()
+        self.assertEqual(self.build(sign=True), 0)
+        sign_calls = [
+            argv
+            for argv in self.kit.tools.calls
+            if Path(argv[0]).name == "codesign" and "--sign" in argv
+        ]
+        self.assertEqual(len(sign_calls), 1)
+        self.assertIn("--options", sign_calls[0])
+        self.assertEqual(sign_calls[0][sign_calls[0].index("--options") + 1], "runtime")
+
+
+@unittest.skipIf(sys.platform == "win32", "monitor build needs POSIX make_private")
+class IconTest(BundleCase):
+    """The bundle carries the app icon, built from the committed drawings."""
+
+    def test_the_bundle_carries_the_app_icon(self) -> None:
+        self.build()
+        bundle = self.out_dir / _APP
+        plist = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(app_icon.ICON_FILE_KEY, plist["CFBundleIconFile"])
+        icns = bundle / "Contents" / "Resources" / app_icon.ICNS_NAME
+        self.assertTrue(icns.is_file())
+
+    def test_the_icon_is_built_from_the_committed_drawings(self) -> None:
+        self.build()
+        renders = [
+            argv
+            for argv in self.kit.icon_tools.calls
+            if Path(argv[0]).name == "inkscape"
+        ]
+        self.assertEqual(
+            ["app-icon.svg", "app-icon-small.svg"],
+            [Path(argv[1]).name for argv in renders],
+        )
+        for argv in renders:
+            self.assertEqual(mon_bundle.ICON_DIR, Path(argv[1]).parent)
+
+    def test_the_icon_is_built_in_the_private_scratch_folder_not_the_output(
+        self,
+    ) -> None:
+        self.build()
+        scratch = mk_bundle.scratch_path(
+            self.kit.host, self.kit.layout, mon_bundle.app_package(self.kit.host)
+        )
+        (pack,) = [
+            argv
+            for argv in self.kit.icon_tools.calls
+            if Path(argv[0]).name == "iconutil"
+        ]
+        self.assertEqual(str(scratch / app_icon.ICNS_NAME), pack[-1])
+        self.assertEqual([_APP], [p.name for p in self.out_dir.iterdir()])
+
+    def test_a_failed_icon_tool_fails_the_build_naming_it_and_leaves_no_app(
+        self,
+    ) -> None:
+        for tool in ("inkscape", "sips", "iconutil"):
+            with self.subTest(tool=tool):
+                self.kit.icon_tools.fail(tool)
+                with self.assertRaises(mon_bundle.BuildFailed) as caught:
+                    self.build()
+                self.assertIn(tool, str(caught.exception))
+                self.assertEqual([], list(self.out_dir.iterdir()))
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

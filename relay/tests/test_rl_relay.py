@@ -31,6 +31,8 @@ LRC = "[00:12.00]Lanterns low\n"
 SUMMARY = "An invented band from an invented harbor town."
 #: The contract's default stale window, and the relay's default idle window.
 STALE_S, IDLE_S = 75.0, 300.0
+#: The contract's `end_tolerance_seconds`.
+TOLERANCE_S = 1.0
 OTHER_PLAYER = PlayerKey("scrobbler", "Invented Player")
 #: How long a blocked read may hold the test, and how quickly a view must answer meanwhile.
 WAIT_S, QUICK_S = 5.0, 1.0
@@ -76,6 +78,7 @@ class RelayCase(unittest.TestCase):
             hub=self.hub,
             worker=worker,
             clock=self.clock,
+            end_tolerance_s=TOLERANCE_S,
         )
 
     def mint(self) -> str:
@@ -179,7 +182,7 @@ class SubmitTest(RelayCase):
         self.relay.submit(self.record(audio))
         self.pushed()
         self.relay.submit(self.record(audio, state="stopped"))
-        self.assertEqual(self.pushed(), [{"state": "idle"}])
+        self.assertEqual(self.pushed(), [{"state": "idle", "ended": False}])
 
     def test_a_new_track_is_resolved_under_a_new_key(self) -> None:
         self.relay.submit(self.record(self.track()))
@@ -253,6 +256,7 @@ class PublishOrderTest(RelayCase):
             hub=hub,
             worker=None,
             clock=self.clock,
+            end_tolerance_s=TOLERANCE_S,
         )
         audio = self.track()
         stop = self.record(audio, state="stopped")
@@ -282,7 +286,7 @@ class TickTest(RelayCase):
         self.assertEqual(self.pushed(), [])
         self.clock.advance(IDLE_S)
         self.relay.tick()
-        self.assertEqual(self.pushed(), [{"state": "idle"}])
+        self.assertEqual(self.pushed(), [{"state": "idle", "ended": False}])
 
     def test_the_current_view_alone_never_pushes(self) -> None:
         self.relay.submit(self.record(self.track()))
@@ -351,6 +355,15 @@ class ArtistHeldTest(RelayCase):
         self.assertTrue(after["artist_panel"])
         self.assertEqual(after["key"], before["key"])
 
+    def test_a_held_artist_of_a_lyrics_track_pushes_its_record(self) -> None:
+        self.relay.submit(self.record(self.track()))
+        (before,) = self.pushed()
+        self.hold_artist(summary=SUMMARY)
+        self.relay.on_artist_held(ARTIST)
+        (after,) = self.pushed()
+        self.assertEqual((before["artist"], after["artist"]), (False, True))
+        self.assertFalse(after["artist_panel"])
+
     def test_another_artist_pushes_nothing(self) -> None:
         self.relay.submit(self.record(self.track(lrc=False)))
         self.pushed()
@@ -386,6 +399,7 @@ class LockTest(RelayCase):
             hub=self.hub,
             worker=None,
             clock=self.clock,
+            end_tolerance_s=TOLERANCE_S,
         )
         record = self.record(self.track())
         submitter = threading.Thread(target=relay.submit, args=(record,), daemon=True)
@@ -439,6 +453,7 @@ class StartRelayTest(RelayCase):
                 tracks=self.tracks,
                 hub=self.hub,
                 clock=self.clock,
+                end_tolerance_s=TOLERANCE_S,
                 home=self.home,
                 fetch=cast(Any, fetch),
                 on_problem=problems.append,

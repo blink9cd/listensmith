@@ -1,9 +1,10 @@
-// The current line and word of timed lyrics for a position in milliseconds.
+// The current line and word of timed lyrics for a position in milliseconds,
+// and when the outro gap mark after the last sung line starts.
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { timedLyrics } from "./live_test_helpers.mjs";
-import { END_MARK_FALLBACK_MS, currentLine, endMarkMs } from "./lyrics.js";
+import { OUTRO_GAP_FALLBACK_MS, currentLine, outroGapMs } from "./lyrics.js";
 
 const { lines } = timedLyrics();
 
@@ -40,19 +41,34 @@ test("a line whose first word starts after the line is wordless until it", () =>
   assert.deepEqual(currentLine(late, 1200), { line: 0, word: -1 });
 });
 
-test("the end mark follows the last line by the median gap", () => {
+test("the outro gap mark follows the last line by the median gap", () => {
   // Gaps of 18, 30, and 30 seconds: the median is 30.
-  assert.equal(endMarkMs(lines), 90000 + 30000);
+  assert.equal(outroGapMs(lines), 90000 + 30000);
 });
 
 test("an even count of gaps takes the middle two's mean", () => {
   const even = [0, 1000, 4000, 9000, 10000].map((ms) => ({ ms, text: "x" }));
   // Gaps 1000, 3000, 5000, 1000: sorted, the middle two are 1000 and 3000.
-  assert.equal(endMarkMs(even), 10000 + 2000);
+  assert.equal(outroGapMs(even), 10000 + 2000);
 });
 
-test("fewer than two lines fall back to END_MARK_FALLBACK_MS", () => {
-  assert.equal(END_MARK_FALLBACK_MS, 4000);
-  assert.equal(endMarkMs([{ ms: 5000, text: "x" }]), 9000);
-  assert.equal(endMarkMs([]), 4000);
+test("fewer than two lines fall back to OUTRO_GAP_FALLBACK_MS", () => {
+  assert.equal(OUTRO_GAP_FALLBACK_MS, 4000);
+  assert.equal(outroGapMs([{ ms: 5000, text: "x" }]), 9000);
+  assert.equal(outroGapMs([]), 4000);
+});
+
+test("a median gap of 0 or less falls back to OUTRO_GAP_FALLBACK_MS", () => {
+  // Duplicate stamps: every gap is 0, so the last line would never be current.
+  const same = [
+    { ms: 5000, text: "x" },
+    { ms: 5000, text: "y" },
+  ];
+  assert.equal(outroGapMs(same), 5000 + OUTRO_GAP_FALLBACK_MS);
+  // Stamps out of order: a negative median.
+  const back = [
+    { ms: 9000, text: "x" },
+    { ms: 5000, text: "y" },
+  ];
+  assert.equal(outroGapMs(back), 5000 + OUTRO_GAP_FALLBACK_MS);
 });

@@ -1,14 +1,17 @@
 """The relay's HTTP server: the scrobbler's write, the live page, its stream, and its reads.
 
 One port, bound to every interface in real life, with the routes `rl_routes`
-names; `relay.md` lists what each answers. The write checks run in this order: the peer
-is loopback (403), the `Host` is the relay's own loopback origin (403), the token
-matches in constant time (401), the body is at most the contract's `MAX_LISTEN_SIZE`
-(413), and the contract accepts it (400, with the findings). A Host or token refusal
-first reads a body within the cap, so the client receives its answer rather than a
-reset; a peer refusal reads nothing. A read `rl_net` refuses is 403. At most
+names; `relay.md` lists what each answers. Both writes, the scrobbler's listen and the
+Monitor's lyrics nudge, pass `guarded_body`'s checks in this order: the peer is loopback
+(403), the `Host` is the relay's own loopback origin (403), the token matches in constant
+time (401), and the body is at most the route's cap (413): the contract's
+`MAX_LISTEN_SIZE` for a listen, `rl_offsets.MAX_REQUEST_BYTES` for a nudge. Then the
+contract accepts the listen (400, with the findings), or `rl_offsets.parse_request` the
+nudge (400) and `Relay.nudge_lyrics` takes it (404, 409, or 500 when it cannot be
+saved). A Host or token refusal first reads a body within the cap, so the client
+receives its answer rather than a reset; a peer refusal reads nothing. A read `rl_net` refuses is 403. At most
 `MAX_CONNECTIONS` connections are handled at once, off this Mac only a live stream keeps
-its connection, and HTTP/0.9 is refused.
+its connection, and HTTP/0.9 is refused. An allowed read is answered by `rl_reads`.
 
 Every answer carries `X-Content-Type-Options: nosniff` and `rl_resources.CSP`. The log
 line is the method class, the route class, and the status, as the store's is, plus an
@@ -33,48 +36,42 @@ from typing import Final, TextIO, cast
 
 import rl_libs  # noqa: F401 - puts the contract, linernotes and the store on sys.path
 import contract
-import rl_art
-import rl_events
+import rl_facts
+import rl_health
 import rl_net
-import rl_recent
+import rl_offsets
+import rl_reads
 import rl_record
-import rl_relay
 import rl_serving
 import store_deadline
 import store_serving
-from rl_resources import CSP, artist_json, build_frame
-from rl_relay import Relay
-from rl_routes import (
-    COVER_ROUTE,
-    KEYED_ROUTES,
-    LIVE_PREFIX,
-    OTHER,
-    PAGE_FILE,
-    SUBMIT_PATH,
-    route_class,
-)
-from rl_tracks import Resolved
-from rl_types import view_json
+from rl_reads import EVENT_STREAM, JSON_TYPE
+from rl_resources import CSP, build_frame
+from rl_relay import NOT_NUDGEABLE, NOT_SAVED, TABLE_FULL, UNKNOWN_KEY, Relay
+from rl_routes import LYRICS_OFFSET_PATH, OTHER, SUBMIT_PATH, WRITE_PATHS, route_class
 
-#: An image names one track or one album, so a page may keep it for a day.
-IMAGE_CACHE: Final = "private, max-age=86400"
 #: The most connections handled at once; one more is closed unanswered. Read when
 #: a server is built, so a test can lower it.
 MAX_CONNECTIONS: Final = 64
 #: How often the tick thread settles the feed, in seconds; read at call time.
 TICK_S: Final = 1.0
 REQUEST_TIMEOUT_S: Final = 30.0
-_JSON: Final = "application/json"
 _HTTP_0_9: Final = "HTTP/0.9"
 _HTTP_1_0: Final = "HTTP/1.0"
 _HTTP_0_9_WORDS: Final = 2  # an HTTP/0.9 request line: a method and a target
-_EVENT_STREAM: Final = "text/event-stream"
 #: The scheme word before the token in `Authorization`, as the store has it.
 _TOKEN_PREFIX: Final = "Token "
 #: A `Content-Length` value: ASCII digits only, as the store requires.
 _LENGTH: Final = re.compile(r"[0-9]+")
 _MAX_LENGTH_DIGITS: Final = len(str(contract.MAX_LISTEN_SIZE))
 _LOGGED_METHODS: Final = frozenset({"GET", "POST"})
+#: The answer to each reason `Relay.nudge_lyrics` refuses a nudge.
+_NUDGE_REFUSALS: Final = {
+    UNKNOWN_KEY: (HTTPStatus.NOT_FOUND, "nothing held for this key"),
+    NOT_NUDGEABLE: (HTTPStatus.CONFLICT, "this track has no timed lyrics in a file"),
+    TABLE_FULL: (HTTPStatus.CONFLICT, "the lyrics offset table is full"),
+    NOT_SAVED: (HTTPStatus.INTERNAL_SERVER_ERROR, "the lyrics offset was not saved"),
+}
 _POLL_INTERVAL_S: Final = 0.2
 
 
@@ -93,8 +90,14 @@ class RelayServer(rl_serving.BoundedServer):
         local_name: str,
         static: dict[str, tuple[bytes, str]],
         log: TextIO,
+        health: rl_health.StatusBoard | None = None,
     ) -> None:
         """Bind `address` (port 0 picks a free one) and hold what every request shares.
+
+        `health` is the `/status` board, which
+        `serve_until_stopped` starts and closes; with none, a board asking nothing. The
+        track facts table reads the store linernotes' paths in the relay's track table
+        name, naming problems as the table does.
 
         Raises ValueError for an empty or non-ASCII token, which no client could match.
         """
@@ -105,6 +108,10 @@ class RelayServer(rl_serving.BoundedServer):
         self.local_name = local_name
         self.static = static
         self.build_frame = build_frame(static)
+        self.health = rl_health.StatusBoard() if health is None else health
+        self.facts = rl_facts.FactsTable.for_store(
+            relay.tracks.ln_paths, on_problem=relay.tracks.on_problem
+        )
         self.log = log
         super().__init__(address, RelayHandler, max_connections=MAX_CONNECTIONS)
 
@@ -165,7 +172,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", CSP)
-        if content_type != _EVENT_STREAM and not rl_net.peer_is_loopback(self.peer()):
+        if content_type != EVENT_STREAM and not rl_net.peer_is_loopback(self.peer()):
             self.send_header("Connection", "close")  # no peer keeps an idle slot
 
     def send_bytes(
@@ -181,7 +188,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
     def send_json(self, status: int, payload: object) -> None:
         """Answer `status` with `payload` as JSON, never cached."""
         data = json.dumps(payload).encode("utf-8")
-        self.send_bytes(status, data, _JSON, "no-store")
+        self.send_bytes(status, data, JSON_TYPE, "no-store")
 
     def answer_error(self, status: HTTPStatus, error: str) -> None:
         """A store-style error body: the code and a fixed message."""
@@ -232,18 +239,20 @@ class RelayHandler(store_deadline.DeadlineHandler):
         if not self.is_origin_form():
             return
         path = self.route()
-        if path == SUBMIT_PATH:
+        if path in WRITE_PATHS:
             self.answer_error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
         elif self.read_is_allowed():
             self.serve_read(path)
 
     def do_POST(self) -> None:  # noqa: N802 - the base class's dispatch name
-        """POST: the one write."""
+        """POST: a listen or a lyrics nudge."""
         if not self.is_origin_form():
             return
         path = self.route()
         if path == SUBMIT_PATH:
             self.submit_listen()
+        elif path == LYRICS_OFFSET_PATH:
+            self.save_lyrics_offset()
         elif route_class(path) == OTHER:
             self.answer_error(HTTPStatus.NOT_FOUND, "no such path")
         else:
@@ -273,22 +282,26 @@ class RelayHandler(store_deadline.DeadlineHandler):
         return int(lengths[0])
 
     def refuse_write(
-        self, status: HTTPStatus, error: str, *, drain: bool = True
+        self, status: HTTPStatus, error: str, *, cap: int | None = None
     ) -> None:
-        """Refuse; with `drain`, read a body within the cap first, so the client sees it.
+        """Refuse; with a `cap`, read a body within it first, so the client sees it.
 
-        The peer refusal does not drain: a peer off loopback gets no read of its
+        The peer refusal passes no cap: a peer off loopback gets no read of its
         bytes, so it cannot hold a thread by promising a body it never sends.
         """
-        size = self.content_length() if drain else None
-        if size is not None and size <= contract.MAX_LISTEN_SIZE:
-            self.rfile.read(size)
+        if cap is not None:
+            size = self.content_length()
+            if size is not None and size <= cap:
+                self.rfile.read(size)
         self.close_connection = True
         self.answer_error(status, error)
 
     def token_is_valid(self) -> bool:
-        """True when `Authorization` carries the token, compared in constant time."""
-        header = self.headers.get("Authorization", "")
+        """True when a single `Authorization` carries the token, compared in constant time."""
+        headers = self.headers.get_all("Authorization") or []
+        if len(headers) != 1:
+            return False
+        header = headers[0]
         if not header.startswith(_TOKEN_PREFIX):
             return False
         given = header[len(_TOKEN_PREFIX) :].strip()
@@ -296,8 +309,9 @@ class RelayHandler(store_deadline.DeadlineHandler):
         # takes bytes because it raises on a non-ASCII str.
         return hmac.compare_digest(given.encode("latin-1"), self.relay_server().token)
 
-    def read_capped_body(self) -> bytes | None:
-        """The body, or None after answering a length that is missing, bad, short or over."""
+    def read_capped_body(self, cap: int) -> bytes | None:
+        """The body, or None after answering a length that is missing, bad, short or over `cap`."""
+        was_close = self.close_connection
         self.close_connection = True  # a refused body must never parse as a request
         size = self.content_length()
         if size is None:
@@ -305,7 +319,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
                 HTTPStatus.BAD_REQUEST, "a numeric Content-Length is required"
             )
             return None
-        if size > contract.MAX_LISTEN_SIZE:
+        if size > cap:
             self.answer_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body too large")
             return None
         body = self.rfile.read(size)
@@ -314,29 +328,35 @@ class RelayHandler(store_deadline.DeadlineHandler):
                 HTTPStatus.BAD_REQUEST, "body shorter than its Content-Length"
             )
             return None
-        self.close_connection = False
+        self.close_connection = was_close
         return body
 
-    def submit_listen(self) -> None:
-        """The write checks in the module's stated order, then hand the record on."""
-        server = self.relay_server()
+    def guarded_body(self, cap: int) -> bytes | None:
+        """A write's body after the module's checks in its stated order; None once refused."""
         if not rl_net.peer_is_loopback(self.peer()):
-            self.refuse_write(
-                HTTPStatus.FORBIDDEN, "writes come from this Mac only", drain=False
-            )
-            return
+            self.refuse_write(HTTPStatus.FORBIDDEN, "writes come from this Mac only")
+            return None
         hosts = self.headers.get_all("Host") or []  # exactly one, as a read must carry
         if len(hosts) != 1 or not rl_net.host_is_loopback_origin(
-            str(hosts[0]), port=server.port
+            str(hosts[0]), port=self.relay_server().port
         ):
             self.refuse_write(
-                HTTPStatus.FORBIDDEN, "host is not this relay's loopback origin"
+                HTTPStatus.FORBIDDEN,
+                "host is not this relay's loopback origin",
+                cap=cap,
             )
-            return
+            return None
         if not self.token_is_valid():
-            self.refuse_write(HTTPStatus.UNAUTHORIZED, "missing or invalid token")
-            return
-        body = self.read_capped_body()
+            self.refuse_write(
+                HTTPStatus.UNAUTHORIZED, "missing or invalid token", cap=cap
+            )
+            return None
+        return self.read_capped_body(cap)
+
+    def submit_listen(self) -> None:
+        """The write checks, the contract's, then hand the record on."""
+        server = self.relay_server()
+        body = self.guarded_body(contract.MAX_LISTEN_SIZE)
         if body is None:
             return
         record, findings = rl_record.parse_body(body)
@@ -348,6 +368,21 @@ class RelayHandler(store_deadline.DeadlineHandler):
             return
         server.relay.submit(record)
         self.send_json(HTTPStatus.OK, {"status": "ok"})
+
+    def save_lyrics_offset(self) -> None:
+        """The write checks, then step the named track's lyrics nudge (item 46)."""
+        body = self.guarded_body(rl_offsets.MAX_REQUEST_BYTES)
+        if body is None:
+            return
+        request = rl_offsets.parse_request(body)
+        if request is None:
+            self.answer_error(HTTPStatus.BAD_REQUEST, "invalid lyrics offset request")
+            return
+        outcome = self.relay_server().relay.nudge_lyrics(*request)
+        if isinstance(outcome, int):
+            self.send_json(HTTPStatus.OK, {"lyrics_offset_ms": outcome})
+            return
+        self.answer_error(*_NUDGE_REFUSALS[outcome])
 
     # --- The reads -----------------------------------------------------------------
 
@@ -363,102 +398,8 @@ class RelayHandler(store_deadline.DeadlineHandler):
         return False
 
     def serve_read(self, path: str) -> None:
-        """Answer the read route `path` names; 404 for any other path."""
-        kind = route_class(path)
-        if kind == "page":
-            self.serve_static(PAGE_FILE)
-        elif kind == "live":
-            self.serve_static(path[len(LIVE_PREFIX) :])
-        elif kind == "events":
-            self.stream_events()
-        elif kind == "recent":
-            self.send_json(HTTPStatus.OK, self.relay_server().relay.recent.answer())
-        elif kind == COVER_ROUTE:
-            self.serve_cover(path[len(COVER_ROUTE) + 2 :])
-        elif kind in KEYED_ROUTES:
-            self.serve_keyed(kind, path[len(kind) + 2 :])
-        else:
-            self.answer_error(HTTPStatus.NOT_FOUND, "no such path")
-
-    def serve_static(self, name: str) -> None:
-        """One of the page's files from memory, revalidated on every load."""
-        held = self.relay_server().static.get(name)
-        if held is None:
-            self.answer_error(HTTPStatus.NOT_FOUND, "no such path")
-            return
-        data, content_type = held
-        self.send_bytes(HTTPStatus.OK, data, content_type, "no-cache")
-
-    def serve_keyed(self, kind: str, key: str) -> None:
-        """A shown track's lyrics, art, artist or artist photo; 404 when it has none."""
-        resolved = self.relay_server().relay.tracks.get(key)
-        answered = resolved is not None and self.answer_resource(kind, resolved)
-        if not answered:
-            self.answer_error(HTTPStatus.NOT_FOUND, "nothing held for this key")
-
-    def serve_cover(self, key: str) -> None:
-        """A listed album's art, read now; 404 when unknown or none, 503 when reads are busy."""
-        try:
-            art = self.relay_server().relay.recent.cover(key, peer=self.peer())
-        except rl_recent.CoversBusy:  # shed as a stream past MAX_CLIENTS is: try later
-            return self.answer_error(HTTPStatus.SERVICE_UNAVAILABLE, "covers busy")
-        if art is None:
-            self.answer_error(HTTPStatus.NOT_FOUND, "nothing held for this key")
-            return
-        self.send_bytes(HTTPStatus.OK, art.data, art.content_type, IMAGE_CACHE)
-
-    def answer_resource(self, kind: str, resolved: Resolved) -> bool:
-        """Answer `kind` for `resolved`; False when the track has none to answer."""
-        tracks = self.relay_server().relay.tracks
-        if kind == "lyrics":
-            body = tracks.lyrics_body(resolved)
-            self.send_bytes(HTTPStatus.OK, body, _JSON, "no-store")
-            return True
-        if kind == "art":
-            art = resolved.art
-        else:
-            info = resolved.artist
-            panel = tracks.info(resolved).artist_panel
-            if info is None or not panel:
-                return False
-            if kind == "artist":
-                self.send_json(HTTPStatus.OK, artist_json(info))
-                return True
-            # linernotes wrote the photo or the listener named it, so a symlink is followed.
-            if info.photo is None:
-                return False
-            art = rl_art.read_image(info.photo, follow_symlinks=True)
-        if art is None:
-            return False
-        self.send_bytes(HTTPStatus.OK, art.data, art.content_type, IMAGE_CACHE)
-        return True
-
-    def stream_events(self) -> None:
-        """The stream: the page files' build id, the current view, each newer frame."""
-        relay = self.relay_server().relay
-        # Subscribe before reading the view on purpose: a duplicate frame is harmless,
-        # while the reverse order would lose an update published in between.
-        subscription = relay.hub.subscribe()
-        if subscription is None:
-            self.answer_error(HTTPStatus.SERVICE_UNAVAILABLE, "too many live pages")
-            return
-        try:
-            self.start_answer(HTTPStatus.OK, _EVENT_STREAM, "no-store")
-            self.end_headers()
-            now = rl_events.frame_event(
-                rl_relay.NOW_EVENT, view_json(relay.current_view())
-            )
-            self.wfile.write(self.relay_server().build_frame + now)
-            while True:
-                frame = subscription.next_frame(rl_events.KEEPALIVE_S)
-                if subscription.closed:
-                    return
-                self.wfile.write(rl_events.KEEPALIVE_FRAME if frame is None else frame)
-        except OSError:
-            # The page went (a reset, a broken pipe, a write timeout): its stream ends here.
-            return
-        finally:
-            subscription.close()
+        """Answer the read route `path` names, through `rl_reads`; 404 for any other path."""
+        rl_reads.serve_read(self, path)
 
 
 def make_server(
@@ -470,6 +411,7 @@ def make_server(
     local_name: str,
     static: dict[str, tuple[bytes, str]],
     log: TextIO,
+    health: rl_health.StatusBoard | None = None,
 ) -> RelayServer:
     """Bind `bind` on `port`, as `open_server` chose it, serving the page's `static`."""
     return RelayServer(
@@ -479,14 +421,19 @@ def make_server(
         local_name=local_name,
         static=static,
         log=log,
+        health=health,
     )
 
 
 def serve_until_stopped(server: RelayServer, relay: Relay, *, out: TextIO) -> int:
-    """Serve, ticking once a second, until SIGTERM or SIGINT; then end every stream."""
+    """Serve, ticking once a second, until SIGTERM or SIGINT; then end every stream.
+
+    The `/status` board's refresher runs while the server does, and is closed with it.
+    """
     with store_serving.stopped_by_signals(server):
         stop = threading.Event()
         ticks = rl_serving.start_ticks(relay, stop, server.log, interval_s=TICK_S)
+        server.health.start()
         try:
             out.write(f"listensmith relay: listening on port {server.port}\n")
             out.flush()
@@ -494,6 +441,7 @@ def serve_until_stopped(server: RelayServer, relay: Relay, *, out: TextIO) -> in
         finally:
             stop.set()
             relay.close()
+            server.health.close()
             server.server_close()
             ticks.join(timeout=TICK_S + REQUEST_TIMEOUT_S)
     return 0

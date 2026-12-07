@@ -24,11 +24,13 @@ function gapPage(seconds, gap) {
     { ms: 30000, ...gap },
     { ms: 60000, text: "Noon light on the water" },
   ];
+  // One document for every redraw, as the page holds one per fetch.
+  const lyrics = { kind: "timed", lines };
   const redraw = (at) =>
     draw(root, "timed", "playing", {
       view: TIMED,
       positionSeconds: at,
-      lyrics: { kind: "timed", lines },
+      lyrics,
     });
   redraw(seconds);
   const items = root.querySelectorAll(".lyrics-timed > li");
@@ -84,11 +86,13 @@ function introPage(seconds, opening) {
     { ms: 12000, text: "Lanterns low" },
     { ms: 30000, text: "" },
   ];
+  // One document for every redraw, as the page holds one per fetch.
+  const lyrics = { kind: "timed", lines };
   const redraw = (at) =>
     draw(root, "timed", "playing", {
       view: TIMED,
       positionSeconds: at,
-      lyrics: { kind: "timed", lines },
+      lyrics,
     });
   redraw(seconds);
   return { root, redraw, items: root.querySelectorAll(".lyrics-timed > li") };

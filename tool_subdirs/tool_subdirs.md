@@ -16,7 +16,9 @@ conventions.
 
 `tests/` is **public**: a runner reaches its contents through the aggregator. `lib/` and
 `src/` are **private**: their contents serve only the tool whose folder they sit in, and
-nothing outside it imports or sources them.
+nothing outside it imports or sources them. One exception: a library's `src/` may be
+reached by another tool through the library's front module (`signed_app` reaches
+`swift_gate`'s signing modules this way).
 
 Every name predicate matches the **whole** name and is case-sensitive, so
 `integration_tests`, `libexec`, `src_gen`, and `Src` are left alone. Since other languages

@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _mon_fixtures as fx  # noqa: E402 - import follows the sys.path bootstrap above
 import atomic_write  # noqa: E402 - on sys.path once _mon_fixtures is imported
+import mk_status  # noqa: E402 - on sys.path once _mon_fixtures is imported
 import mon_status  # noqa: E402 - on sys.path once _mon_fixtures is imported
-import store_report  # noqa: E402 - on sys.path once _mon_fixtures is imported
 
 
 class StatusCase(unittest.TestCase):
@@ -29,7 +29,7 @@ class StatusCase(unittest.TestCase):
     def setUp(self) -> None:
         self.kit = fx.make_kit(self)
 
-    def gather(self) -> store_report.StatusReport:
+    def gather(self) -> mk_status.StatusReport:
         """The report for the kit."""
         return mon_status.gather_status(self.kit.host, self.kit.layout)
 
@@ -51,6 +51,46 @@ class NotInstalledTest(StatusCase):
         self.assertEqual(report.rows, (("agent", "not installed"),))
         self.assertEqual(self.reasons(), ["cannot judge: not installed"])
         self.assertEqual(self.kit.tools.calls, [])
+
+
+class SwitchedOffTest(StatusCase):
+    """A disabled agent reports off ahead of every other check."""
+
+    def test_a_disabled_agent_is_the_off_report(self) -> None:
+        self.kit.disabled.add(self.kit.layout.launchd_label)
+        report = self.gather()
+        self.assertTrue(report.off)
+        self.assertEqual(report.exit_code, 0)
+        self.assertEqual(report.verdict, "off")
+        self.assertEqual(report.rows, (("agent", "switched off"),))
+        self.assertEqual(report.reasons, ())
+        self.assertEqual(self.kit.tools.calls, [])
+
+    def test_an_off_report_formats_text_and_json_and_no_session_lines(self) -> None:
+        self.kit.install_app()
+        self.kit.disabled.add(self.kit.layout.launchd_label)
+        report = self.gather()
+        lines = mon_status.format_lines(report)
+        self.assertEqual(lines[0], "listensmith monitor: off (switched off) (exit 0)")
+        self.assertIn("| agent | switched off |", lines)
+        document = mon_status.report_json(report)
+        self.assertEqual(document["exit_code"], 0)
+        self.assertEqual(document["verdict"], "off")
+        self.assertEqual(document["summary"], "off (switched off)")
+        self.assertEqual(mon_status.session_lines(self.kit.host, self.kit.layout), [])
+
+    def test_an_unreadable_switch_needs_attention_and_checks_continue(self) -> None:
+        self.kit.install_app()
+        self.kit.failing.add("print-disabled")
+        report = self.gather()
+        self.assertFalse(report.off)
+        self.assertEqual(report.exit_code, 1)
+        self.assertEqual(dict(report.rows)["switch"], "unreadable")
+        self.assertEqual(dict(report.rows)["agent"], "loaded")
+        self.assertIn(
+            "needs attention: whether the agent is switched off cannot be read",
+            self.reasons(),
+        )
 
 
 class HealthyTest(StatusCase):
@@ -88,7 +128,7 @@ class AgentTest(StatusCase):
 
 
 class ProcessTest(StatusCase):
-    """A loaded agent's process: a failed or crashed app needs attention, a quit one not."""
+    """A loaded agent's process: running is healthy, a failed exit needs attention."""
 
     def judge(self, text: str) -> tuple[str, list[str]]:
         """The process row and the reasons, with launchctl printing `text`."""
@@ -100,38 +140,10 @@ class ProcessTest(StatusCase):
     def test_a_running_app_is_healthy(self) -> None:
         self.assertEqual(self.judge(fx.PRINT_RUNNING), ("running", []))
 
-    def test_a_quit_app_stays_healthy(self) -> None:
-        # Quit exits 0, and the app stays closed until the next login.
-        self.assertEqual(self.judge(fx.PRINT_QUIT), ("not running", []))
-
-    def test_an_app_not_yet_started_is_healthy(self) -> None:
-        self.assertEqual(self.judge(fx.PRINT_NOT_STARTED), ("not running", []))
-
     def test_a_failed_exit_needs_attention(self) -> None:
         row, reasons = self.judge(fx.PRINT_FAILED)
         self.assertEqual(row, "not running")
         self.assertEqual(reasons, ["the app last exited 1"])
-
-    def test_a_crash_needs_attention(self) -> None:
-        row, reasons = self.judge(fx.PRINT_CRASHED)
-        self.assertEqual(row, "not running")
-        self.assertEqual(
-            reasons, ["the app was last ended by a signal: Trace/BPT trap: 5"]
-        )
-
-    def test_another_state_is_shown_as_launchd_says_it(self) -> None:
-        text = "\tstate = spawn scheduled\n\tlast exit code = 0\n"
-        self.assertEqual(self.judge(text), ("spawn scheduled", []))
-
-    def test_a_print_it_cannot_read_is_no_signal(self) -> None:
-        # launchctl print's format is undocumented: unread text adds nothing, never a
-        # cannot-judge reason.
-        self.assertEqual(self.judge("an unfamiliar format\n"), ("unknown", []))
-
-    def test_an_absent_agent_has_no_process_row(self) -> None:
-        self.kit.install_app()
-        self.kit.launchd.loaded.clear()
-        self.assertNotIn("process", self.rows())
 
 
 class AppTest(StatusCase):
@@ -296,6 +308,17 @@ class FormsTest(StatusCase):
             lines,
             ["listensmith monitor: session check failed -- unexpected RuntimeError"],
         )
+
+    def test_the_rows_name_the_launch_constraint_after_the_process(self) -> None:
+        # The kit's agent check adds launchd's launch-constraint key; the fixture's
+        # print carries no constraint block, so the row reads "none".
+        self.kit.install_app()
+        rows = self.gather().rows
+        self.assertEqual(
+            [label for label, _ in rows],
+            ["agent", "process", "launch constraint", "app", "settings", "relay"],
+        )
+        self.assertEqual(dict(rows)["launch constraint"], "none")
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

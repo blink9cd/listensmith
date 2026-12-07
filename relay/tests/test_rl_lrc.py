@@ -18,9 +18,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from rl_types import Line, TimedLyrics, UntimedLyrics, Word
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip os.mkfifo.
-    raise unittest.SkipTest("the relay runs on POSIX only")
 
 #: Milliseconds per second and per minute, for the stamp formatter below.
 _MS_PER_SECOND = 1000
@@ -86,9 +83,11 @@ class LineStampTest(unittest.TestCase):
             lyrics, TimedLyrics((plain(1000, "first"), plain(1000, "second")))
         )
 
-    def test_tags_offset_and_unstamped_lines_are_skipped(self) -> None:
+    def test_tags_offset_and_unstamped_lines_are_never_lines(self) -> None:
         text = "[ar:The Paper Lanterns]\n[offset:+500]\nno stamp\n\n[00:01.00]sung\n"
-        self.assertEqual(rl_lrc.parse_lrc(text), TimedLyrics((plain(1000, "sung"),)))
+        self.assertEqual(
+            rl_lrc.parse_lrc(text), TimedLyrics((plain(1000, "sung"),), tag_ms=500)
+        )
 
     def test_out_of_range_stamps_are_not_stamps(self) -> None:
         text = "[00:60.00]late\n[1234567890:00]long\n[00:01.1234]wide\n"
@@ -362,10 +361,13 @@ class ReadLrcTest(unittest.TestCase):
         self.assertIsNone(rl_lrc.read_lrc(path))
 
     def test_a_fifo_is_none_without_blocking(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes in the file system")
         fifo = self.home / "fifo.lrc"
         os.mkfifo(fifo)
         self.assertIsNone(rl_lrc.read_lrc(fifo))
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW")
     def test_a_symlink_is_not_followed(self) -> None:
         link = self.home / "link.lrc"
         link.symlink_to(self.write(b"[00:01.00]Harbor lights\n"))

@@ -144,8 +144,9 @@ class PaceFileTest(unittest.TestCase):
     def test_a_write_reads_back_owner_only(self) -> None:
         self.record.write("1234.5")
         self.assertEqual(self.record.read(), "1234.5")
-        mode = stat.S_IMODE(self.paths.pace.stat().st_mode)
-        self.assertEqual(mode, store_config.FILE_MODE)
+        if os.name == "posix":
+            mode = stat.S_IMODE(self.paths.pace.stat().st_mode)
+            self.assertEqual(mode, store_config.FILE_MODE)
 
     def test_a_folder_at_the_path_reads_as_malformed(self) -> None:
         self.paths.pace.mkdir()

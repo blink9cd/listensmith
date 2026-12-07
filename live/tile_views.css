@@ -1,0 +1,355 @@
+/* Round two's views, each drawn in its tile (tile_views.js): Track facts,
+   Album, Song, Artist and album, Status, Lyrics over cover, and Recent wall.
+   Each fills whatever tile it is given: a tile is a size container
+   (live.css), so these views size their text and images from it (cqmin,
+   cqw, cqh) rather than from the screen, and one stylesheet serves every
+   tile size. index.html links this file after views.css, whose custom
+   properties and lyrics pane it builds on. */
+
+/* Track facts: the cover beside the track's name and its counts; stacked
+   in a tile taller than wide. */
+.facts-panel {
+  display: flex;
+  gap: clamp(0.75rem, 4cqmin, 2rem);
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.facts-cover {
+  flex: none;
+  width: min(45cqw, 70cqh);
+  aspect-ratio: 1;
+  border-radius: clamp(0.25rem, 1.5cqmin, 0.75rem);
+  object-fit: cover;
+}
+
+.facts-body {
+  min-width: 0;
+}
+
+.facts-title {
+  margin: 0;
+  font-size: clamp(1.1rem, 6cqmin, 2.4rem);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.facts-artist {
+  margin: 0.2em 0 0.8em;
+  color: var(--ink-dim);
+  font-size: clamp(0.95rem, 4cqmin, 1.6rem);
+}
+
+.facts-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.facts-line {
+  font-size: clamp(1rem, 5cqmin, 2rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+/* No counts came for the track: one quiet line where the counts go. */
+.facts-none {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(1rem, 5cqmin, 2rem);
+  line-height: 1.45;
+}
+
+@container (aspect-ratio < 1) {
+  .facts-panel {
+    flex-direction: column;
+  }
+}
+
+/* Album and Song: a heading, then a summary that is the one part giving up
+   room (as the artist panel's does), and Album's track list, which keeps
+   the playing track in view (tile_views.js scrolls it there). */
+.album-panel,
+.song-panel {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.5rem, 2.5cqmin, 1.25rem);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.album-head {
+  display: flex;
+  flex: none;
+  gap: clamp(0.5rem, 3cqmin, 1.5rem);
+  align-items: center;
+}
+
+.album-cover {
+  flex: none;
+  width: clamp(3.5rem, 26cqmin, 12rem);
+  aspect-ratio: 1;
+  border-radius: clamp(0.25rem, 1.5cqmin, 0.75rem);
+  object-fit: cover;
+}
+
+.album-titles {
+  min-width: 0;
+}
+
+.album-title,
+.song-title {
+  margin: 0;
+  font-size: clamp(1.1rem, 6cqmin, 2.2rem);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.album-meta,
+.song-artist {
+  flex: none;
+  margin: 0.2em 0 0;
+  color: var(--ink-dim);
+  font-size: clamp(0.9rem, 3.8cqmin, 1.5rem);
+}
+
+.album-summary,
+.song-summary {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: clamp(0.9rem, 3.6cqmin, 1.4rem);
+  line-height: 1.45;
+}
+
+.album-more,
+.song-more {
+  flex: none;
+  color: var(--accent);
+  font-size: clamp(0.85rem, 3cqmin, 1.2rem);
+}
+
+.album-tracks {
+  flex: 1 1 0;
+  min-height: 3em;
+  margin: 0;
+  padding-inline-start: 1.6em;
+  overflow: hidden;
+  color: var(--ink-dim);
+  font-size: clamp(0.9rem, 3.6cqmin, 1.4rem);
+  line-height: 1.45;
+}
+
+.album-track.is-playing {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.song-credits {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: clamp(0.95rem, 4cqmin, 1.6rem);
+  line-height: 1.45;
+}
+
+/* Artist and album: the two halves side by side, or stacked in a tile
+   taller than wide; with one half held it takes the whole tile. */
+.artist-album {
+  display: flex;
+  flex-direction: row;
+  gap: clamp(0.75rem, 3cqmin, 2rem);
+  min-height: 0;
+}
+
+.artist-album > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+@container (aspect-ratio < 1) {
+  .artist-album {
+    flex-direction: column;
+  }
+}
+
+/* Status: each piece's name, its verdict, and its rows as given, in as
+   many columns as the tile has room for. */
+.status-panel {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.status-pieces {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: clamp(0.75rem, 3cqmin, 1.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.status-name {
+  margin: 0;
+  font-size: clamp(1rem, 4.5cqmin, 1.6rem);
+  font-weight: 600;
+}
+
+.status-verdict {
+  margin: 0.15em 0 0.4em;
+  font-size: clamp(0.9rem, 3.6cqmin, 1.3rem);
+}
+
+.verdict-healthy {
+  color: var(--ink);
+}
+
+.verdict-attention {
+  color: var(--accent);
+}
+
+.verdict-unknown {
+  color: var(--ink-dim);
+}
+
+.status-rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.15em 0.8em;
+  margin: 0;
+  font-size: clamp(0.8rem, 3cqmin, 1.1rem);
+}
+
+.status-rows dt {
+  color: var(--ink-dim);
+}
+
+.status-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.status-empty {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(1rem, 4.5cqmin, 1.6rem);
+}
+
+/* Lyrics over cover: the cover fills the tile, blurred and dimmed so the
+   lines read over any art, scaled a little so the blur's soft edge falls
+   outside the tile; the lyrics pane sits over it, inset from the edges.
+   The values were chosen for contrast with the lines' colors, and wait on
+   the served check by eye at phone and desktop widths. */
+.lyrics-over {
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: clamp(0.25rem, 0.8vw, 0.75rem);
+  background: var(--tile);
+}
+
+.lyrics-over-backdrop {
+  position: absolute;
+  inset: 0;
+}
+
+.lyrics-over-backdrop > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(28px) brightness(0.42);
+  transform: scale(1.15);
+}
+
+/* With no lyrics, the cover alone: sharp and whole, as the
+   Cover view draws it. */
+.lyrics-over.is-bare .lyrics-over-backdrop > img {
+  object-fit: contain;
+  filter: none;
+  transform: none;
+}
+
+.lyrics-over > .lyrics-pane {
+  position: relative;
+  flex: 1 1 0;
+  margin: clamp(0.75rem, 4cqmin, 2rem);
+}
+
+/* --ink-dim is tuned for the solid ground; over the dimmed art the other
+   lines use a translucent --ink, with a soft shadow for the brightest. */
+.lyrics-over .line,
+.lyrics-over .end-mark {
+  color: rgb(244 239 230 / 62%);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 50%);
+}
+
+.lyrics-over .line.is-current {
+  color: var(--ink);
+}
+
+/* Recent wall in a tile: the covers fill it (wall_tile.js sizes them from
+   the tile), and the now-playing card sits over their foot on a scrim, as
+   idle's caption does. */
+.wall-view {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wall-card {
+  display: flex;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  gap: clamp(0.5rem, 2.5cqmin, 1rem);
+  align-items: center;
+  padding: clamp(1rem, 6cqmin, 3rem) clamp(0.5rem, 3cqmin, 1.25rem)
+    clamp(0.5rem, 3cqmin, 1.25rem);
+  background: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 60%) 35%,
+    rgb(0 0 0 / 85%)
+  );
+  text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+}
+
+.wall-card-cover {
+  flex: none;
+  width: clamp(2.5rem, 12cqmin, 5rem);
+  aspect-ratio: 1;
+  border-radius: clamp(0.2rem, 1cqmin, 0.5rem);
+  object-fit: cover;
+}
+
+.wall-card-words {
+  min-width: 0;
+}
+
+.wall-card-words > * {
+  margin: 0;
+  overflow: hidden;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wall-card-title {
+  font-size: clamp(0.95rem, 4cqmin, 1.5rem);
+  font-weight: 600;
+}
+
+.wall-card-artist {
+  color: rgb(244 239 230 / 72%);
+  font-size: clamp(0.85rem, 3.2cqmin, 1.2rem);
+}

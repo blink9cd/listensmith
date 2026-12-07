@@ -20,6 +20,9 @@ import { COVER_RETRY_MS } from "./wall_pane.js";
 
 const views = loadViews();
 const recent = loadRecent();
+// The artist step drawn beside the cover: the default Lyrics cell has no
+// lyrics to show here, and never shows Artist in their place.
+const ARTIST = ["cover", "artist"];
 
 /** Draw fixture `name` on a fresh root; return the root. */
 function drawView(name, extra) {
@@ -40,14 +43,16 @@ test("timed: art left, lyrics right, and the current line and word marked", () =
   const root = drawView("playing-timed", { lyrics: timedLyrics() });
   assert.deepEqual(classes(root), [
     "layout-split",
+    "shape-two",
     "state-playing",
     "step-timed",
   ]);
   const img = root.querySelector(".art-pane img.art");
   assert.equal(img.getAttribute("src"), `/art/${view.key}`);
-  // The sung lines, after the intro mark the late first line brings.
+  // The sung lines, after the intro mark the late first line brings and
+  // before the outro gap mark.
   const lines = root.querySelectorAll(
-    ".lyrics-pane .lyrics-timed .line:not(.intro-mark)",
+    ".lyrics-pane .lyrics-timed .line:not(.intro-mark, .gap-mark)",
   );
   assert.equal(lines.length, 4);
   assert.equal(
@@ -116,22 +121,26 @@ test("stale dims through its state class and keeps the lyrics drawn", () => {
   const root = drawView("stale", { lyrics: timedLyrics() });
   assert.deepEqual(classes(root), [
     "layout-split",
+    "shape-two",
     "state-stale",
     "step-timed",
   ]);
-  // 140 s is past the end mark's start (120 s), so the mark is current.
-  assert.ok(root.querySelector(".is-current").classList.contains("end-mark"));
+  // 140 s is past the outro gap's start (120 s), so the gap mark is current;
+  // the end mark waits for the view's `ended`.
+  assert.ok(root.querySelector(".is-current").classList.contains("gap-mark"));
 });
 
 test("untimed: the text beside a placeholder, its shift written", () => {
   const root = drawView("paused-untimed", { lyrics: untimedLyrics() });
   assert.deepEqual(classes(root), [
     "layout-split",
+    "shape-two",
     "state-paused",
     "step-untimed",
   ]);
   const block = root.querySelector(".lyrics-pane .lyrics-untimed");
-  assert.equal(block.textContent, untimedLyrics().text);
+  const words = block.querySelector(".untimed-text");
+  assert.equal(words.textContent, untimedLyrics().text);
   // jsdom has no layout, so every size is 0 and the shift with it.
   assert.equal(block.style.getPropertyValue("--lyrics-shift"), "0px");
   // The view says no art, so the tile is the placeholder, with no text.
@@ -154,9 +163,10 @@ test("untimed: lyrics answered as another kind leave the pane empty", () => {
 test("artist: photo, summary, credit line, and Read more", () => {
   const view = views["artist-panel"];
   const info = artistInfo();
-  const root = drawView("artist-panel", { artist: info });
+  const root = drawView("artist-panel", { cells: ARTIST, artist: info });
   assert.deepEqual(classes(root), [
     "layout-split",
+    "shape-two",
     "state-playing",
     "step-artist",
   ]);
@@ -182,7 +192,10 @@ test("artist: photo, summary, credit line, and Read more", () => {
 
 test("artist: a credit with no license drops the parentheses", () => {
   const credit = { ...artistInfo().credit, license: "" };
-  const root = drawView("artist-panel", { artist: artistInfo({ credit }) });
+  const root = drawView("artist-panel", {
+    cells: ARTIST,
+    artist: artistInfo({ credit }),
+  });
   assert.equal(
     text(root.querySelector(".artist-credit")),
     "Photo by Invented Photographer, via commons.wikimedia.org.",
@@ -192,7 +205,10 @@ test("artist: a credit with no license drops the parentheses", () => {
 test("artist: a credit with no usable source names none", () => {
   for (const source_url of ["", "javascript:alert(1)", "not a url"]) {
     const credit = { ...artistInfo().credit, source_url };
-    const root = drawView("artist-panel", { artist: artistInfo({ credit }) });
+    const root = drawView("artist-panel", {
+      cells: ARTIST,
+      artist: artistInfo({ credit }),
+    });
     const line = root.querySelector(".artist-credit");
     assert.equal(text(line), "Photo by Invented Photographer (CC BY-SA 4.0).");
     assert.equal(line.querySelector("a"), null);
@@ -206,7 +222,7 @@ test("artist: nothing optional held draws only the panel's frame", () => {
     photo: false,
     credit: null,
   });
-  const root = drawView("artist-panel", { artist });
+  const root = drawView("artist-panel", { cells: ARTIST, artist });
   const panel = root.querySelector(".artist-panel");
   assert.ok(panel);
   for (const selector of [
@@ -221,26 +237,29 @@ test("artist: nothing optional held draws only the panel's frame", () => {
 
 test("artist: an unsafe page link is not drawn", () => {
   const root = drawView("artist-panel", {
+    cells: ARTIST,
     artist: artistInfo({ page_url: "javascript:void 0" }),
   });
   assert.equal(root.querySelector("a.artist-more"), null);
 });
 
-test("artist: no record fetched falls back to large art", () => {
+test("artist: no record fetched draws the art step, no panel", () => {
   const root = drawView("artist-panel");
   assert.deepEqual(classes(root), [
     "layout-split",
+    "shape-two",
     "state-playing",
     "step-art",
   ]);
   assert.equal(root.querySelector(".artist-panel"), null);
 });
 
-test("art: the art centered large, its alt the title when no album", () => {
+test("art: the art drawn, its alt the title when no album", () => {
   const view = views["art-only"];
   const root = drawView("art-only");
   assert.deepEqual(classes(root), [
     "layout-split",
+    "shape-two",
     "state-playing",
     "step-art",
   ]);
@@ -284,6 +303,7 @@ test("artist: a failed photo load removes the photo", () => {
     view,
     positionSeconds: 0,
     artist: artistInfo(),
+    cells: ARTIST,
   });
   const photo = root.querySelector("img.artist-photo");
   assert.ok(root.querySelector(".artist-credit"));
@@ -297,6 +317,7 @@ test("artist: a failed photo load removes the photo", () => {
 
 test("artist: a credit with no photo draws no credit line", () => {
   const root = drawView("artist-panel", {
+    cells: ARTIST,
     artist: artistInfo({ photo: false }),
   });
   const panel = root.querySelector(".artist-panel");

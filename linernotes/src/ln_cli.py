@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Final
 
 import ln_agents
+import ln_album_cache
 import ln_cache
 import ln_host
 import ln_libs  # noqa: F401 - puts stdio_utf8 and the store on sys.path
@@ -194,8 +195,64 @@ def _answered(overrides: Overrides, row: sqlite3.Row) -> bool:
     return override is not None and (override.mbid is not None or override.no_match)
 
 
+def _album_answered(overrides: Overrides, row: sqlite3.Row) -> bool:
+    """Whether the listener already answered this album with an MBID or a no-match."""
+    override = overrides.albums.get(str(row["key"]))
+    return override is not None and (override.mbid is not None or override.no_match)
+
+
+def _song_answered(overrides: Overrides, row: sqlite3.Row) -> bool:
+    """Whether the listener already answered this song with an MBID or a no-match."""
+    override = overrides.songs.get(str(row["key"]))
+    return override is not None and (override.mbid is not None or override.no_match)
+
+
+def _note_candidates(row: sqlite3.Row) -> tuple[tuple[str, str], ...]:
+    """Candidate (mbid, label) pairs stored on an album or song row, or empty."""
+    raw = row["candidates"] if "candidates" in row.keys() else None
+    return ln_album_cache.candidates_of(raw)
+
+
+def _album_lines(prog: str, row: sqlite3.Row) -> list[str]:
+    """One album under review, its candidates and the commands that answer it."""
+    artist, album = str(row["artist"]), str(row["album"])
+    command = (
+        f"{prog} override {option('artist', answer_name(artist))} "
+        f"{option('album', answer_name(album))}"
+    )
+    candidates = _note_candidates(row)
+    lines = [f"album: {artist} / {album} ({row['reason']})"]
+    lines += [f"  {mbid}  {label}" for mbid, label in candidates]
+    lines.append("  answer with one of:")
+    lines += [f"    {command} {option('mbid', mbid)}" for mbid, _ in candidates]
+    lines.append(f"    {command} --no-match")
+    return lines
+
+
+def _song_lines(prog: str, row: sqlite3.Row) -> list[str]:
+    """One song under review, its candidates and the commands that answer it."""
+    artist, title = str(row["artist"]), str(row["title"])
+    album = None if row["album"] is None else str(row["album"])
+    parts = [
+        f"{prog} override",
+        option("artist", answer_name(artist)),
+        option("title", answer_name(title)),
+    ]
+    if album is not None:
+        parts.append(option("album", answer_name(album)))
+    command = " ".join(parts)
+    candidates = _note_candidates(row)
+    header = f"{artist} / {title}" + (f" [{album}]" if album else "")
+    lines = [f"song: {header} ({row['reason']})"]
+    lines += [f"  {mbid}  {label}" for mbid, label in candidates]
+    lines.append("  answer with one of:")
+    lines += [f"    {command} {option('mbid', mbid)}" for mbid, _ in candidates]
+    lines.append(f"    {command} --no-match")
+    return lines
+
+
 def run_review(host: Host, args: argparse.Namespace) -> int:
-    """List the unsure artists with their candidates, and the missed covers.
+    """List unsure artists, albums and songs with candidates, and missed covers.
 
     An entry the listener has already answered (an MBID, a no-match or a cover image) is left
     out, though its row waits until the next fetch rewrites it.
@@ -206,7 +263,7 @@ def run_review(host: Host, args: argparse.Namespace) -> int:
     lines: list[str] = []
     if conn is not None:
         try:
-            artists, covers = ln_cache.review_rows(conn)
+            artists, covers, albums, songs = ln_cache.review_rows(conn)
             for row in artists:
                 if not _answered(overrides, row):
                     lines += _artist_lines(args.prog, row, conn)
@@ -215,6 +272,12 @@ def run_review(host: Host, args: argparse.Namespace) -> int:
                     overrides.covers, str(row["key"]), row["artist"], row["album"]
                 ):
                     lines += _cover_lines(args.prog, row)
+            for row in albums:
+                if not _album_answered(overrides, row):
+                    lines += _album_lines(args.prog, row)
+            for row in songs:
+                if not _song_answered(overrides, row):
+                    lines += _song_lines(args.prog, row)
         finally:
             conn.close()
     for line in lines or [NOTHING_TO_REVIEW]:

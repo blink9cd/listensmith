@@ -37,6 +37,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 from collections.abc import Callable
+from email.message import Message
 from pathlib import Path
 from typing import Final, Protocol
 
@@ -69,6 +70,15 @@ REFUSAL_STATUSES: Final = frozenset({403, 429, 503})
 _REFUSING_SUFFIXES: Final = (".wikimedia.org", ".wikipedia.org")
 _REFUSING_HOSTS: Final = frozenset({MUSICBRAINZ_HOST, "www.wikidata.org"})
 _CONTACT_HINT: Final = "it may need a contact in the User-Agent"
+#: The statuses MusicBrainz answers when it is busy or its rate limit is hit: tried again
+#: in place (`paced`), and reported as busy rather than as an L4 refusal.
+BUSY_STATUSES: Final = frozenset({429, 503})
+#: The waits before each try again of a busy MusicBrainz request, growing, since a busy
+#: spell lasts from a second to some seconds; the last busy answer then fails the item.
+BUSY_RETRY_WAITS_S: Final = (2.0, 4.0, 8.0)
+#: The longest wait a `Retry-After` header may set, so one answer cannot stall a pass.
+RETRY_AFTER_MAX_S: Final = 30.0
+BUSY_HINT: Final = "busy or rate limited; tried again later"
 _IMAGE_ACCEPT: Final = "application/json,image/*"
 #: Magic numbers of the three image formats the role keeps.
 _JPEG_MAGIC: Final = b"\xff\xd8\xff"
@@ -150,8 +160,13 @@ class PaceFile:
         Anything but a regular file at the path (a symlink, a folder, a FIFO) cannot be read.
         """
         try:
-            with os.fdopen(os.open(self._locate(), _PACE_OPEN_FLAGS), "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            path = self._locate()
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                return UNREADABLE_RECORD
+            with os.fdopen(os.open(path, _PACE_OPEN_FLAGS), "rb") as handle:
+                if not stat.S_ISREG(
+                    os.fstat(handle.fileno()).st_mode
+                ):  # pragma: no cover - TOCTOU guard
                     return UNREADABLE_RECORD
                 data = handle.read(PACE_MAX_BYTES + 1)
             if len(data) > PACE_MAX_BYTES:
@@ -208,22 +223,54 @@ def paced(
     send time is recorded before the request goes out, so a run killed mid-request still
     leaves it for the next. This process's own last send is kept too, so it stays paced
     when the record cannot be written.
+
+    A MusicBrainz answer in `BUSY_STATUSES` is tried again after each of
+    `BUSY_RETRY_WAITS_S` (or the answer's `Retry-After`, see `busy_wait`), each try again
+    paced like any request; the last busy answer is raised as it came.
     """
     mine: list[float | None] = [None]
 
-    def paced_fetch(url: str, timeout: float) -> bytes:
-        if _is_musicbrainz(url):
-            now = clock()
-            wait = pace_wait(last_sent.read(), now)
-            if mine[0] is not None:
-                wait = max(wait, _wait_since(mine[0], now))
-            if wait > 0:
-                sleep(wait)
-            mine[0] = clock()
-            last_sent.write(repr(mine[0]))
+    def send(url: str, timeout: float) -> bytes:
+        now = clock()
+        wait = pace_wait(last_sent.read(), now)
+        if mine[0] is not None:
+            wait = max(wait, _wait_since(mine[0], now))
+        if wait > 0:
+            sleep(wait)
+        mine[0] = clock()
+        last_sent.write(repr(mine[0]))
         return fetch(url, timeout)
 
+    def paced_fetch(url: str, timeout: float) -> bytes:
+        if not _is_musicbrainz(url):
+            return fetch(url, timeout)
+        for scheduled in BUSY_RETRY_WAITS_S:
+            try:
+                return send(url, timeout)
+            except urllib.error.HTTPError as error:
+                if error.code not in BUSY_STATUSES:
+                    raise
+                pause = busy_wait(error.headers, scheduled)
+                error.close()  # the busy answer's body is never read, so free its socket
+            # Outside the handler, so the busy answer is not chained into the next try.
+            if pause > 0:
+                sleep(pause)
+        return send(url, timeout)
+
     return paced_fetch
+
+
+def busy_wait(headers: Message | None, scheduled: float) -> float:
+    """The wait before trying a busy answer again.
+
+    That is its `Retry-After` in whole seconds, capped at `RETRY_AFTER_MAX_S`, else
+    `scheduled` (for an HTTP date, a negative number, or anything else).
+    """
+    value = (headers.get("Retry-After") if headers is not None else None) or ""
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        return min(float(value), RETRY_AFTER_MAX_S)
+    return scheduled
 
 
 def printable(text: str, limit: int = REASON_MAX) -> str:
@@ -283,8 +330,12 @@ def _may_refuse(host: str | None) -> bool:
 
 def _http_failure(url: str, status: int) -> FetchFailed:
     host = urllib.parse.urlsplit(url).hostname
-    refused = status in REFUSAL_STATUSES and _may_refuse(host)
     reason = f"{_where(url)} answered HTTP {status}"
+    if host == MUSICBRAINZ_HOST and status in BUSY_STATUSES:
+        # MusicBrainz's rate limiter and its busy spells answer these; neither is about
+        # the User-Agent, so the L4 hint would send the reader the wrong way.
+        return FetchFailed(f"{reason}; {BUSY_HINT}", status=status, refused=False)
+    refused = status in REFUSAL_STATUSES and _may_refuse(host)
     if refused:
         reason = f"{reason}; {_CONTACT_HINT}"
     return FetchFailed(reason, status=status, refused=refused)
@@ -295,6 +346,7 @@ def get_bytes(fetch: Fetcher, url: str) -> bytes:
     try:
         return fetch(url, TIMEOUT_S)
     except urllib.error.HTTPError as error:
+        error.close()  # only the status is kept, so free the answer's socket now
         raise _http_failure(url, error.code) from None
     except urllib.error.URLError:
         raise FetchFailed(

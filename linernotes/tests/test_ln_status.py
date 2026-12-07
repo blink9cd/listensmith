@@ -88,7 +88,9 @@ class HealthyTest(StatusCase):
         rows = dict(report.rows)
         self.assertEqual(rows["artists"], "1 sure, 1 review, 1 no match, 0 failed")
         self.assertEqual(rows["covers"], "1 held, 1 review, 0 failed")
-        self.assertEqual(rows["waiting for a ruling"], "1 artist, 1 cover")
+        self.assertEqual(
+            rows["waiting for a ruling"], "1 artist, 1 cover, 0 albums, 0 songs"
+        )
 
     def test_a_failure_not_yet_due_stays_0(self) -> None:
         self.install()
@@ -300,7 +302,7 @@ class CappedReasonTest(StatusCase):
         self.install()
         mbid = _ln_fixtures.MBID_1
         url = f"https://musicbrainz.org/ws/2/artist/{mbid}?inc=url-rels&fmt=json"
-        error = urllib.error.HTTPError(url, 503, "busy", Message(), None)
+        error = urllib.error.HTTPError(url, 403, "forbidden", Message(), None)
         self.addCleanup(error.close)
 
         def refusing(url: str, timeout: float) -> bytes:
@@ -314,7 +316,7 @@ class CappedReasonTest(StatusCase):
             self.cache(), key="k", reason=reason, now=NOW_EPOCH - 3 * 86_400
         )
         (line,) = ln_status.session_lines(self.kit.host)
-        self.assertIn(f"ws/2/artist/{mbid} answered HTTP 503", line)
+        self.assertIn(f"ws/2/artist/{mbid} answered HTTP 403", line)
         self.assertIn("it may need a contact in the User-Agent", line)
 
     def assert_capped_in_session_line(self) -> str:

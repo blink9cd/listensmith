@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import plistlib
 import subprocess
+import sys
 import unittest
 from collections.abc import Sequence
 from unittest import mock
@@ -21,6 +22,7 @@ import store_report
 import store_token
 
 
+@unittest.skipIf(sys.platform == "win32", "relay status fixture installs macOS app")
 class StatusTestCase(unittest.TestCase):
     """A fake host holding a config, a token and a loaded agent: healthy until changed."""
 

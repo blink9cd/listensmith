@@ -10,10 +10,6 @@ from pathlib import Path
 import _rl_fixtures
 import rl_roots
 
-if sys.platform == "win32":
-    # POSIX only, as the relay is; also lets a win32 type-check pass skip os.mkfifo.
-    raise unittest.SkipTest("the relay runs on POSIX only")
-
 
 class ResolveInsideTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -78,7 +74,7 @@ class ResolveInsideTest(unittest.TestCase):
         self.assertIsNone(self.resolve(str(self.outside), alias))
 
     def test_a_relative_path_refuses(self) -> None:
-        relative = os.path.relpath(self.track)
+        relative = os.path.relpath(self.track, self.home)
         self.assertIsNone(self.resolve(relative))
 
     def test_an_empty_or_nul_path_refuses(self) -> None:
@@ -89,6 +85,8 @@ class ResolveInsideTest(unittest.TestCase):
         self.assertIsNone(rl_roots.resolve_inside(str(self.track), ()))
 
     def test_a_fifo_inside_the_root_refuses(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("Windows has no named pipes in the file system")
         fifo = self.root / "pipe.mp3"
         os.mkfifo(fifo)
         self.assertIsNone(self.resolve(str(fifo)))

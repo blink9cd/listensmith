@@ -34,11 +34,13 @@ CSP: Final = (
     "default-src 'self'; img-src 'self'; connect-src 'self'; "
     "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
-#: Each page file's type, by suffix.
+#: Each page file's type, by suffix. Text types state their charset; images do not.
 CONTENT_TYPES: Final = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
 }
 
 
@@ -46,6 +48,12 @@ CONTENT_TYPES: Final = {
 STATIC_FILES: Final = (
     "index.html",
     "live.css",
+    "views.css",
+    "tile_views.css",
+    "picker.css",
+    # The tab's icon and the home-screen icon from icons/'s outputs.
+    "icon.svg",
+    "apple-touch-icon.png",
     "page/position.js",
     "page/lyrics.js",
     "page/steps.js",
@@ -57,11 +65,34 @@ STATIC_FILES: Final = (
     "page/manual_scroll.js",
     "page/panes.js",
     "page/timed_list.js",
+    "page/lyrics_header.js",
+    "page/timer.js",
+    "page/art_hold.js",
+    "page/cover_view.js",
+    "page/lyrics_chrome.js",
     "page/lyrics_pane.js",
+    "page/tiles.js",
     "page/render.js",
     "page/wall.js",
     "page/wall_pane.js",
     "page/idle_wall.js",
+    "page/layouts.js",
+    "page/checks.js",
+    "page/facts.js",
+    "page/album.js",
+    "page/album_view.js",
+    "page/song.js",
+    "page/status.js",
+    "page/answer_keepers.js",
+    "page/lyrics_slot.js",
+    "page/lyrics_over.js",
+    "page/wall_tile.js",
+    "page/tile_views.js",
+    "page/picker_names.js",
+    "page/picker_drawings.js",
+    "page/setup_store.js",
+    "page/copy_link.js",
+    "page/picker.js",
     "page/build.js",
     "page/stream.js",
     "page/main.js",

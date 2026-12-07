@@ -20,6 +20,8 @@ from rl_types import NowRecord, PlayerKey, ShownState
 SCRUB_TOLERANCE_S: Final = 1.5
 #: The states whose position runs forward with time; both show as playing.
 _RUNNING: Final = frozenset({"playing", "buffering"})
+#: The record state that ends a track wherever its position stands.
+STOPPED: Final = "stopped"
 #: The most players the feed holds; past it the oldest by event order is dropped,
 #: never the followed one. Read at call time, so a test can change it.
 MAX_PLAYERS: Final = 16
@@ -37,6 +39,36 @@ def position_at(record: NowRecord, now: float) -> float:
     if record.duration_s is None:
         return position
     return min(position, record.duration_s)
+
+
+def is_ended(record: NowRecord, position_s: float, tolerance_s: float) -> bool:
+    """Whether `record`'s track has ended with its play at `position_s`.
+
+    Only the player decides: its state is `stopped`, or the duration is known and the
+    position has come within `tolerance_s` of it. Lyrics never take part.
+    """
+    # A stopped track is over by the player's word. The feed shows a stopped record as idle,
+    # so the relay serves no track to mark; the branch keeps the rule whole for any caller.
+    if record.state == STOPPED:
+        return True
+    if record.duration_s is None:
+        return False
+    return position_s >= record.duration_s - tolerance_s
+
+
+def seconds_to_end(
+    record: NowRecord, position_s: float, tolerance_s: float
+) -> float | None:
+    """How long, on the record's clock, until `is_ended` turns true from `position_s`.
+
+    None when it already holds, when the duration is unknown, or when the position does
+    not run (paused or stopped), since then it never turns true by itself.
+    """
+    if record.state not in _RUNNING or record.duration_s is None:
+        return None
+    if is_ended(record, position_s, tolerance_s):
+        return None
+    return (record.duration_s - tolerance_s - position_s) / record.rate
 
 
 def is_event(previous: NowRecord | None, record: NowRecord) -> bool:

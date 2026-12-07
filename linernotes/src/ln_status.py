@@ -35,12 +35,14 @@ from pathlib import Path
 from typing import Final
 
 import ln_agents
+import ln_album_cache
 import ln_cache
 import ln_libs  # noqa: F401 - puts the store and the shared libraries on sys.path
 import ln_overrides
 import ln_paths
 import ln_read
 import ln_run
+import ln_song_cache
 import ln_store_read
 from ln_host import Host
 from ln_types import Paths
@@ -109,12 +111,23 @@ def _plural(count: int, noun: str) -> str:
 
 
 def check_counts(found: _Found, conn: sqlite3.Connection) -> None:
-    """The artist and cover counts, and the review backlog: rows only, never a reason."""
+    """The artist, cover, album and song counts, and the review backlog: rows only."""
     artists, covers = _counts(conn, "artists"), _counts(conn, "covers")
+    albums = ln_album_cache.state_counts(conn)
+    songs = ln_song_cache.state_counts(conn)
     found.row("artists", _count_text(artists, _ARTIST_STATES))
     found.row("covers", _count_text(covers, _COVER_STATES))
-    waiting = f"{_plural(artists.get('review', 0), 'artist')}, " + _plural(
-        covers.get("review", 0), "cover"
+    # Album and song notes share the artists' four states; a cache from before them
+    # counts none.
+    found.row("albums", _count_text(albums, _ARTIST_STATES))
+    found.row("songs", _count_text(songs, _ARTIST_STATES))
+    waiting = ", ".join(
+        (
+            _plural(artists.get("review", 0), "artist"),
+            _plural(covers.get("review", 0), "cover"),
+            _plural(albums.get("review", 0), "album"),
+            _plural(songs.get("review", 0), "song"),
+        )
     )
     found.row("waiting for a ruling", waiting)
 
@@ -165,6 +178,8 @@ def check_failures(
     that no later redaction matches.
     """
     due = conn.execute(ln_cache.DUE_FAILURES, {"now": now}).fetchall()
+    due += ln_album_cache.due_rows(conn, now)
+    due += ln_song_cache.due_rows(conn, now)
     found.row("failures past their retry time", str(len(due)))
     folder_only = _folder_only(store_db, due, budget)
     rest = [r for r in due if not (r["kind"] == "artist" and r["key"] in folder_only)]
@@ -281,7 +296,12 @@ def check_overrides(found: _Found, host: Host) -> None:
         problem = f"the overrides file is refused: {_quoted(refusal)}"
         found.row("overrides", "refused", problem)
         return
-    count = len(overrides.artists) + len(overrides.covers)
+    count = (
+        len(overrides.artists)
+        + len(overrides.covers)
+        + len(overrides.albums)
+        + len(overrides.songs)
+    )
     found.row("overrides", _plural(count, "ruling"))
 
 

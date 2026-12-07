@@ -3,11 +3,15 @@
 `watch_plist` runs `linernotes.py watch`, which launchd starts at load and restarts whenever
 it exits; `daily_plist` runs `linernotes.py bulk` every day at `DAILY_TIME`. Both log
 into `<data_dir>/linernotes/logs`, which `install` makes because launchd does not, and both
-name the interpreter and script of the checkout `install` runs from.
+name the interpreter and script of the checkout `install` runs from, in the one form the
+store's `store_launcher.agent_program` chose for both after one `locate` (through
+Listensmith Launcher when it is present and healthy, else directly). Both carry the store's
+`store_agent_env` environment beside PATH.
 
 `install` describes the wanted state: it refuses a script in a linked git worktree, through
 the store's `store_config.refuse_linked_worktree` (git can remove such a checkout while the
-agents still run from it, leaving them nothing to run), writes the albums folder to
+agents still run from it, leaving them nothing to run), checks the albums folder, chooses
+the program (a launcher present but not healthy is refused here), writes the albums folder to
 `linernotes.toml` when one is given, loads the watch agent, and loads the daily agent with
 `daily` or removes one left from an earlier install without it.
 Each load is confirmed by `launchd_agent.install_agent`'s read-back. `uninstall` removes
@@ -29,10 +33,15 @@ from ln_types import Paths
 
 import launchd_agent
 import os_schedule_gen
+import store_agent_env
 import store_config
+import store_launcher
 
 WATCH_LABEL: Final = "local.listensmith.linernotes.watch"
 DAILY_LABEL: Final = "local.listensmith.linernotes.daily"
+#: The app this agent belongs to: System Settings' Login Items lists the agent under its
+#: row (toolkit item 314). Restated from that app's layout.json, which a test pins.
+APP_BUNDLE_ID: Final = "local.listensmith.monitor"
 #: When the daily bulk runs, 24-hour local time.
 DAILY_TIME: Final = "05:30"
 #: Each agent's whole PATH: launchd's own is minimal, and linernotes needs nothing more.
@@ -61,31 +70,42 @@ def plist_path(home: Path, label: str) -> Path:
     return os_schedule_gen.launchd_plist_path(home, label)
 
 
-def watch_plist(host: Host, paths: Paths) -> bytes:
-    """The watch agent's plist: `linernotes.py watch`, kept alive."""
+def watch_plist(
+    host: Host, paths: Paths, program: store_launcher.AgentProgram
+) -> bytes:
+    """The watch agent's plist: `linernotes.py watch` as `program`, kept alive."""
     return launchd_agent.build_keepalive_plist(
         label=WATCH_LABEL,
-        program_arguments=[host.python, str(host.script), "watch"],
+        program_arguments=program.arguments("watch"),
         working_directory=str(host.script.parent),
         log_paths=log_paths(paths, "watch"),
         path_value=PATH_VALUE,
+        environment=store_agent_env.agent_environment(host.home, host.fstab),
+        apps=(APP_BUNDLE_ID,),
     )
 
 
-def daily_plist(host: Host, paths: Paths) -> bytes:
-    """The daily agent's plist: `linernotes.py bulk` at `DAILY_TIME`."""
+def daily_plist(
+    host: Host, paths: Paths, program: store_launcher.AgentProgram
+) -> bytes:
+    """The daily agent's plist: `linernotes.py bulk` as `program` at `DAILY_TIME`."""
     schedule = os_schedule_gen.parse_daily_time(DAILY_TIME)
     assert schedule is not None  # a constant above, pinned by a test
+    # The whole vector rides in `args` with no `script`: the working directory is given,
+    # so the plist is the same bytes in the direct form and right in the launcher form.
+    first, *rest = program.arguments("bulk")
     return os_schedule_gen.build_launchd_plist(
         schedule,
-        host.python,
-        str(host.script),
+        first,
+        None,
         None,
         PATH_VALUE,
         label=DAILY_LABEL,
-        args=("bulk",),
+        args=tuple(rest),
         working_directory=str(host.script.parent),
         log_paths=log_paths(paths, "daily"),
+        environment=store_agent_env.agent_environment(host.home, host.fstab),
+        apps=(APP_BUNDLE_ID,),
     )
 
 
@@ -133,14 +153,17 @@ def install(host: Host, *, albums: Path | None, daily: bool) -> None:
     if albums is not None:
         albums = absolute_albums(host, albums)
     _check_albums(host, albums, daily=daily)
+    program = store_launcher.agent_program(
+        host.python, host.script, host.run, InstallError
+    )
     if albums is not None:
         ln_paths.write_albums_dir(host.home, albums)
     paths = ln_paths.paths_for(host.home)
     store_config.make_private_folder(paths.root)
     store_config.make_private_folder(logs_dir(paths))
-    _load(host, WATCH_LABEL, watch_plist(host, paths))
+    _load(host, WATCH_LABEL, watch_plist(host, paths, program))
     if daily:
-        _load(host, DAILY_LABEL, daily_plist(host, paths))
+        _load(host, DAILY_LABEL, daily_plist(host, paths, program))
     elif plist_path(host.home, DAILY_LABEL).exists():
         _unload(host, DAILY_LABEL)
 

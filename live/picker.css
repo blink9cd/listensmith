@@ -1,0 +1,184 @@
+/* The picker (picker.js): the Layout button a tap shows in the top right
+   corner for a few seconds, and the panel it opens beside it. Both sit over
+   the tiles in fixed positions, so the tiles, and the lyrics' anchor a third
+   down, never move for them. The panel holds the four layout buttons, each
+   its drawing over its name; a drawing of the current layout whose cells are
+   buttons, laid out by live.css's own shape-* rules; an open cell's list of
+   views; and Copy link. Linked after views.css; it uses live.css's colors
+   and gap. */
+
+.picker-button {
+  position: fixed;
+  inset-block-start: var(--gap);
+  inset-inline-end: var(--gap);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: clamp(2.75rem, 5vw, 3.5rem);
+  height: clamp(2.75rem, 5vw, 3.5rem);
+  padding: 0;
+  border: 1px solid var(--ink-dim);
+  border-radius: 0.75rem;
+  background: var(--tile);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+/* A hidden button stays hidden whatever its display rule says. */
+.picker-button[hidden] {
+  display: none;
+}
+
+.picker-button svg {
+  width: 60%;
+  height: 60%;
+  fill: currentcolor;
+}
+
+.picker {
+  position: fixed;
+  inset-block-start: var(--gap);
+  inset-inline-end: var(--gap);
+  z-index: 3;
+  box-sizing: border-box;
+  width: min(24rem, calc(100vw - 2 * var(--gap)));
+  max-height: calc(100vh - 2 * var(--gap));
+  overflow-y: auto;
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+  border: 1px solid var(--ink-dim);
+  border-radius: 1rem;
+  background: var(--tile);
+  font-size: clamp(1rem, 1.6vw, 1.2rem);
+}
+
+.picker-title {
+  margin: 0 0 0.75em;
+  color: var(--accent);
+  font-size: 1.2em;
+  font-weight: 600;
+}
+
+/* The four layouts in a row, each drawing over its name. */
+.picker-layouts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5em;
+  margin: 0 0 1em;
+  padding: 0;
+  list-style: none;
+}
+
+.picker-layout,
+.picker-cell,
+.picker-view,
+.picker-copy-button {
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  border: 1px solid var(--ink-dim);
+  border-radius: 0.5rem;
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.picker-layout {
+  display: grid;
+  justify-items: center;
+  gap: 0.3em;
+  width: 100%;
+  padding: 0.4em 0.25em;
+  font-size: 0.85em;
+}
+
+.layout-drawing {
+  width: 100%;
+  max-height: 3.5em;
+  fill: var(--ink-dim);
+}
+
+/* The drawing that matches the screen's orientation, as the page's own
+   layout follows it; a turned screen swaps them with no redraw. */
+@media (orientation: landscape) {
+  .drawing-tall {
+    display: none;
+  }
+}
+
+@media (orientation: portrait) {
+  .drawing-wide {
+    display: none;
+  }
+}
+
+/* The layout shown, and a cell's own view: drawn in the accent, as the
+   lyrics header is. */
+.picker-layout[aria-current="true"],
+.picker-view[aria-current="true"],
+.picker-cell[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.picker-layout[aria-current="true"] .layout-drawing {
+  fill: var(--accent);
+}
+
+/* The current layout drawn as its cells, wide or upright as the screen
+   is; live.css's shape-* rules place the cells. */
+.picker-cells {
+  display: grid;
+  gap: 0.4em;
+  aspect-ratio: 8 / 5;
+  margin: 0 0 1em;
+}
+
+@media (orientation: portrait) {
+  .picker-cells {
+    width: 60%;
+    aspect-ratio: 5 / 8;
+    margin-inline: auto;
+  }
+}
+
+.picker-cell {
+  min-width: 0;
+  min-height: 0;
+  padding: 0.25em;
+  overflow: hidden;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.picker-views {
+  display: grid;
+  gap: 0.4em;
+  margin: 0 0 1em;
+  padding: 0;
+  list-style: none;
+}
+
+.picker-view,
+.picker-copy-button {
+  width: 100%;
+  padding: 0.5em 0.75em;
+  text-align: start;
+}
+
+.picker-copy {
+  display: grid;
+  gap: 0.5em;
+}
+
+/* Where the clipboard is refused: the address, selected, to copy by hand. */
+.picker-address {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5em;
+  border: 1px solid var(--ink-dim);
+  border-radius: 0.5rem;
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85em;
+}

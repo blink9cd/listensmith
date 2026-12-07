@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 
+import enum MenubarKitCore.CommandOutcome
+
 @testable import MonitorCore
 
 /// The controller's fakes, kept together so one test can drive all three.
@@ -16,7 +18,8 @@ private struct Rig {
   func controller(_ settings: SettingsLoad = .loaded(Sample.settings)) -> MonitorController {
     MonitorController(
       settings: settings, runner: runner, source: source, clock: clock, fetcher: fetcher,
-      preferences: store, hostName: Sample.hostName)
+      poster: FakePoster(), tokens: FakeTokenReader(), preferences: store,
+      hostName: Sample.hostName)
   }
 }
 
@@ -25,7 +28,8 @@ private struct Rig {
   let rig = Rig()
   let controller = rig.controller()
   controller.start()
-  #expect(rig.runner.commands.count == 4)
+  // Four health status commands plus launchd's print-disabled for Start at login.
+  #expect(rig.runner.commands.count == 5)
   #expect(rig.source.connections.count == 1)
 }
 
@@ -36,10 +40,10 @@ private struct Rig {
   controller.start()
   rig.runner.answerAll { _ in .timedOut }
   controller.menuOpened()
-  #expect(rig.runner.commands.count == 8)
+  #expect(rig.runner.commands.count == 10)
   rig.runner.answerAll { _ in .timedOut }
   controller.refreshHealth()
-  #expect(rig.runner.commands.count == 12)
+  #expect(rig.runner.commands.count == 14)
 }
 
 @MainActor
@@ -66,14 +70,15 @@ private struct Rig {
 }
 
 @MainActor
-@Test func missingSettingsGiveAOneRowMenuAndRunNothing() {
+@Test func missingSettingsGiveAOneRowMenuAndRunNoHealthOrStream() {
   let rig = Rig()
   let controller = rig.controller(.failed(.missing))
   controller.start()
   controller.menuOpened()
   controller.refreshHealth()
   controller.stop()
-  #expect(rig.runner.commands.isEmpty)
+  // Only the read-only launchctl print-disabled for Start at login runs without settings.
+  #expect(rig.runner.commands.allSatisfy { $0.arguments.first == "print-disabled" })
   #expect(rig.source.connections.isEmpty)
   #expect(controller.menu() == MenuModel.unconfigured(.missing))
   #expect(controller.statusSections().isEmpty)
@@ -97,6 +102,23 @@ private struct Rig {
   controller.onLightChange = { lit.append($0.tool) }
   controller.start()
   rig.runner.answer(
-    containing: "store", with: .exited(code: 0, output: Sample.status("store", exit: 0)))
+    containing: "store",
+    with: .exited(code: 0, output: Sample.status("store", exit: 0), errorTail: ""))
   #expect(lit == [.store])
+}
+
+/// Opening the menu asks the tools afresh and reads nothing from the relay: the tablet item
+/// is one plain address, with no arrangements to fetch.
+@MainActor
+@Test func openingTheMenuReadsNothingFromTheRelayAndOffersThePlainAddress() {
+  let rig = Rig()
+  let controller = rig.controller()
+  controller.start()
+  controller.menuOpened()
+  #expect(rig.fetcher.requests.isEmpty)
+  guard case .ready(let ready) = controller.menu().content else {
+    Issue.record("the menu is not ready")
+    return
+  }
+  #expect(ready.tabletAddress == "http://sample-mac.local:47832/")
 }

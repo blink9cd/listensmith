@@ -41,6 +41,27 @@ func anythingElseIsNoView(text: String) {
   #expect(RelayView.decode(text) == nil)
 }
 
+// MARK: ended, the relay's end signal
+
+@Test func endedDecodesWhenTheRelaySendsIt() throws {
+  let ended = try #require(RelayView.decode("{\"state\": \"paused\", \"ended\": true}"))
+  #expect(ended.ended)
+  #expect(ended == RelayView(state: .paused, ended: true))
+  let going = try #require(RelayView.decode("{\"state\": \"playing\", \"ended\": false}"))
+  #expect(!going.ended)
+}
+
+/// An older relay sends no `ended`: it reads as false, so the views never end on their own.
+@Test func aMissingEndedReadsAsFalse() throws {
+  let view = try #require(RelayView.decode(playingPayload))
+  #expect(!view.ended)
+  #expect(!RelayView(state: .playing).ended)
+}
+
+@Test func anEndedThatIsNotABooleanIsNoView() {
+  #expect(RelayView.decode("{\"state\": \"playing\", \"ended\": \"yes\"}") == nil)
+}
+
 @Test func elapsedCountsOnFromArrivalWhilePlaying() {
   let arrived = ArrivedView(
     view: RelayView(state: .playing, positionSeconds: 100, rate: 1), arrivedAt: 50)

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final
 
 import rl_files
-from rl_types import Line, TimedLyrics, UntimedLyrics, Word
+from rl_types import Line, TimedLyrics, UntimedLyrics, Word, clamp_offset_ms
 
 #: The most minute digits a stamp may carry: lyricsmith's bound, matched by test.
 MAX_STAMP_MINUTE_DIGITS: Final = 9
@@ -57,6 +57,11 @@ _WORD_STAMP: Final = re.compile(rf"<{_TIME}>")
 #: One word stamp opening a line ahead of its first line stamp, with the whitespace
 #: before it; lyricsmith skips these, and so does the relay.
 _LEADING_WORD_STAMP: Final = re.compile(rf"\s*<{_TIME}>")
+#: An `[offset:N]` tag line: the name in any ASCII letter case, `N` an optional sign then
+#: 1 to 6 ASCII digits, whitespace around it and around the tag allowed, nothing else on
+#: the line (item 46). The name's case-insensitive match is scoped ASCII (`(?ai:...)`),
+#: so a Unicode case fold (the long s U+017F as `s`) never spells it.
+_OFFSET_TAG: Final = re.compile(r"\s*\[(?ai:offset):\s*([+-]?[0-9]{1,6})\s*\]\s*")
 #: Milliseconds per fraction digit, by the fraction's width.
 _FRACTION_SCALE: Final = {0: 0, 1: 100, 2: 10, 3: 1}
 #: The byte order mark an editor may leave at the start of the text.
@@ -155,6 +160,18 @@ def collect_lines(raws: list[str]) -> list[Line]:
     return lines
 
 
+def offset_tag_ms(raws: list[str]) -> int:
+    """The first well-formed `[offset:]` tag's milliseconds in `raws`, clamped; else 0.
+
+    A malformed tag is passed over, as if it were absent.
+    """
+    for raw in raws:
+        match = _OFFSET_TAG.fullmatch(raw)
+        if match is not None:
+            return clamp_offset_ms(int(match.group(1)))
+    return 0
+
+
 def emitted_chars(line: Line) -> int:
     """The text characters `line` adds to an answer: its own text and every word's."""
     return len(line.text) + sum(len(word.text) for word in line.words)
@@ -166,8 +183,11 @@ def parse_lrc(text: str) -> TimedLyrics | UntimedLyrics:
     Each line's leading stamps (`[m:ss]`, `[m:ss.f]`, `[m:ss.ff]`, `[m:ss.fff]`, or `:`
     before the fraction; minutes up to `MAX_STAMP_MINUTE_DIGITS` digits, seconds 0 to
     59) give one timed line each, so a chorus written once with several stamps expands
-    in place. Lines with no stamp, `[ar:]`-style tags and `[offset:]` are skipped, so an
-    offset never shifts the timing. The result is in time order, ties in file order.
+    in place. Lines with no stamp and `[ar:]`-style tags are skipped. The first
+    well-formed `[offset:N]` line (the name in any ASCII case, `N` an optional sign and
+    1 to 6 ASCII digits, in ms) is kept, clamped, as the result's `tag_ms` and never as
+    a line; the stamps stay as written, shifted only when served
+    (`rl_offsets.shift_lyrics`). The result is in time order, ties in file order.
 
     Word stamps (`<m:ss.ff>`, the same forms) inside a timed line become its `words`
     (`split_words`), and the line's text is those words joined by single spaces; a
@@ -182,10 +202,12 @@ def parse_lrc(text: str) -> TimedLyrics | UntimedLyrics:
     of text (`collect_lines`).
     """
     text = text.removeprefix(_BOM)
-    lines = collect_lines(text.splitlines())
+    raws = text.splitlines()
+    lines = collect_lines(raws)
     if not lines:
         return UntimedLyrics(text)
-    return TimedLyrics(tuple(sorted(lines, key=lambda line: line.ms)))
+    ordered = tuple(sorted(lines, key=lambda line: line.ms))
+    return TimedLyrics(ordered, tag_ms=offset_tag_ms(raws))
 
 
 def read_lrc(path: Path) -> TimedLyrics | UntimedLyrics | None:

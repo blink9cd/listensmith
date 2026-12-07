@@ -1,4 +1,11 @@
 sure  Marigold Static  sure, no Wikipedia summary
 sure  The Glass Orchards  sure, summary and photo
 review  Velvet Orchard  2 candidates, 2 matched an album
+sure  Marigold Static / Night Transit  sure, 1 track and no Wikipedia summary
+sure  The Glass Orchards / Harbor Lights  sure, 2 tracks and a summary
+sure  Marigold Static / Quiet Engines  sure, 1 credit and no Wikipedia summary
+sure  The Glass Orchards / Copper Morning  sure, 0 credits and no Wikipedia summary
+sure  The Glass Orchards / Lantern Tide  sure, 4 credits and a summary
 2 sure, 1 review, 0 no match, 0 held, 0 failed, 0 skipped
+albums: 2 sure, 0 review, 0 no match, 0 failed, 1 skipped
+songs: 3 sure, 0 review, 0 no match, 0 failed, 1 skipped

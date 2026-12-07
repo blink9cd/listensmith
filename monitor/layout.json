@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "bundle_id": "local.listensmith.monitor",
   "launchd_label": "local.listensmith.monitor",
   "display_name": "Listensmith Monitor",
@@ -8,5 +8,6 @@
   "data_dir": "Library/Application Support/listensmith/monitor",
   "settings_file": "Library/Application Support/listensmith/monitor/settings.json",
   "signing_config": ".config/swift_gate/signing.toml",
-  "launch_agents_dir": "Library/LaunchAgents"
+  "launch_agents_dir": "Library/LaunchAgents",
+  "token_file": ".config/listensmith/token"
 }

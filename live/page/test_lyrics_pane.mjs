@@ -1,6 +1,6 @@
 // The lyrics pane under a fake layout: the anchor a third down, the end
-// mark, the time header, and manual scrolling with its
-// snap-back.
+// mark and the outro gap before it, and manual scrolling with its snap-back.
+// The header line is test_lyrics_chrome.mjs's; the timer, test_cover_view.mjs's.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -13,7 +13,6 @@ import {
   text,
   timedLyrics,
   untimedLyrics,
-  watchMutations,
 } from "./live_test_helpers.mjs";
 import { LYRIC_ANCHOR } from "./lyrics_pane.js";
 import { SNAP_BACK_MS } from "./manual_scroll.js";
@@ -81,62 +80,63 @@ test("before the first line, the intro mark is current, at the anchor", () => {
   assert.ok(root.querySelector(".is-current").classList.contains("intro-mark"));
 });
 
-test("the end mark closes the list, dim, a square", () => {
+test("the end mark closes the list, dim, a drawn final barline", () => {
   const { root } = timedPage(61.25);
   const items = root.querySelectorAll(".lyrics-timed > li");
-  // The intro mark (the first line starts late), the lines, the end mark.
-  assert.equal(items.length, timedLyrics().lines.length + 2);
+  // The intro mark (the first line starts late), the lines, the outro gap
+  // mark, the end mark.
+  assert.equal(items.length, timedLyrics().lines.length + 3);
   const mark = items[items.length - 1];
   assert.ok(mark.classList.contains("end-mark"));
-  assert.equal(mark.textContent, "■");
+  // Drawn, never a font character: no text at all, an SVG of two bars.
+  assert.equal(mark.textContent, "");
+  const svg = mark.querySelector("svg.barline");
+  assert.ok(svg);
+  assert.equal(svg.getAttribute("aria-hidden"), "true");
+  assert.equal(svg.getAttribute("focusable"), "false");
+  const bars = [...svg.querySelectorAll("rect")];
+  assert.equal(bars.length, 2);
+  for (const bar of bars) {
+    assert.equal(bar.getAttribute("fill"), "currentColor");
+  }
+  // A thin bar, a gap, then a thick bar, both the box's full height.
+  const [thin, thick] = bars.map((bar) => ({
+    x: Number(bar.getAttribute("x")),
+    width: Number(bar.getAttribute("width")),
+    height: bar.getAttribute("height"),
+  }));
+  assert.ok(thin.width < thick.width);
+  assert.ok(thin.x + thin.width < thick.x);
+  assert.equal(thin.height, thick.height);
   assert.equal(mark.getAttribute("aria-hidden"), "true");
   assert.ok(!mark.classList.contains("is-current"));
 });
 
-test("past the end mark's start it is current, at the anchor", () => {
-  // The end mark starts at 120 s: the last line (90 s) plus the 30 s median.
+test("past the outro gap's start the gap mark is current, not the end mark", () => {
+  // The outro gap starts at 120 s: the last line (90 s) plus the 30 s median.
   const { root, redraw } = timedPage(119);
   assert.equal(text(root.querySelector(".is-current")), "Ferry bells");
   redraw(120);
-  assert.ok(root.querySelector(".is-current").classList.contains("end-mark"));
-  // The end mark is item 5, after the intro mark and the four lines.
+  const current = root.querySelector(".is-current");
+  assert.ok(current.classList.contains("gap-mark"));
+  assert.equal(current.textContent, "♪ ♪ ♪");
+  // The gap mark is item 5, after the intro mark and the four lines.
   assert.equal(shiftOf(root), `${200 - (5 * 40 + 20)}px`);
+  // At the duration itself the page never decides the end: still the gap.
+  redraw(214);
+  assert.ok(root.querySelector(".is-current").classList.contains("gap-mark"));
+  assert.ok(!root.querySelector(".end-mark").classList.contains("is-current"));
 });
 
-test("the time header reads elapsed / total and fills its bar", () => {
-  const { root } = timedPage(61.25);
-  const header = root.querySelector(".lyrics-pane > .time-header");
-  assert.equal(text(header.querySelector(".time-text")), "1:01 / 3:34");
-  const fill = header.querySelector(".time-bar > .time-fill");
-  assert.equal(Number(fill.style.getPropertyValue("--progress")), 61.25 / 214);
-});
-
-test("the time header is written only when the whole second changes", () => {
-  const { dom, root, redraw } = timedPage(61.25);
-  const changes = watchMutations(dom, root.querySelector(".time-header"));
-  redraw(61.9);
-  assert.deepEqual(changes.take(), []);
-  redraw(62.05);
-  assert.ok(changes.take().length > 0);
-  assert.equal(text(root.querySelector(".time-text")), "1:02 / 3:34");
-});
-
-test("with no duration the header shows elapsed alone, and no bar", () => {
-  const { root } = makeRoot();
-  const track = { ...UNTIMED.track, duration_seconds: undefined };
-  draw(root, "untimed", "paused", {
-    view: { ...UNTIMED, track },
-    positionSeconds: 95.5,
-    lyrics: untimedLyrics(),
-  });
-  assert.equal(text(root.querySelector(".time-text")), "1:35");
-  assert.equal(root.querySelector(".time-bar"), null);
-});
-
-test("the header shows before the lyrics arrive", () => {
-  const { root } = makeRoot();
-  draw(root, "timed", "playing", { view: TIMED, positionSeconds: 5 });
-  assert.equal(text(root.querySelector(".time-text")), "0:05 / 3:34");
+test("the anchor is a third of the pane, the header above it", () => {
+  const { root, pane } = timedPage(61.25);
+  // The header draws over the pane's top, outside the moving lyrics' window,
+  // so the anchor is measured from the pane's own top as before.
+  assert.ok(pane.firstElementChild.classList.contains("lyrics-header"));
+  assert.equal(pane.querySelector(".lyrics-window .lyrics-header"), null);
+  assert.equal(shiftOf(root), "60px");
+  // The timer moved under the cover: the pane holds none.
+  assert.equal(pane.querySelector(".time-header"), null);
 });
 
 test("untimed text starts at the anchor and climbs its height", () => {
@@ -191,8 +191,8 @@ test("a drag cannot take the text wholly out of the pane", () => {
   // The list's top may come down to the anchor, no further.
   assert.equal(shiftOf(root), "200px");
   pointer(dom, pane, "pointermove", -5000);
-  // Its bottom (six 40 px items) may rise to the anchor, no further.
-  assert.equal(shiftOf(root), "-40px");
+  // Its bottom (seven 40 px items) may rise to the anchor, no further.
+  assert.equal(shiftOf(root), "-80px");
 });
 
 test("a canceled pointer ends the drag like a lift", () => {
@@ -333,7 +333,7 @@ test("a wheel reads no layout: it uses the pane height already measured", () => 
   // One page down: the 600 px pane, clamped to the list's bottom.
   turnWheel(dom, pane, { deltaY: 1, deltaMode: 2 });
   assert.equal(reads.count, 0);
-  assert.equal(shiftOf(root), "-40px");
+  assert.equal(shiftOf(root), "-80px");
 });
 
 test("a second pointer neither moves nor ends the first one's drag", () => {
@@ -380,12 +380,67 @@ test("a tap does not freeze the lyrics", () => {
   assert.equal(shiftOf(root), "20px");
 });
 
+test("a release that never passed the slop is reported as a tap", () => {
+  const host = { ...fakeHost(), taps: 0 };
+  host.tap = () => {
+    host.taps += 1;
+  };
+  const { dom, pane } = timedPage(61.25, host);
+  pointer(dom, pane, "pointerdown", 300);
+  pointer(dom, pane, "pointermove", 302);
+  pointer(dom, pane, "pointerup", 302);
+  assert.equal(host.taps, 1);
+});
+
+test("a drag past the slop, or a canceled press, is never a tap", () => {
+  const host = { ...fakeHost(), taps: 0 };
+  host.tap = () => {
+    host.taps += 1;
+  };
+  const { dom, pane } = timedPage(61.25, host);
+  pointer(dom, pane, "pointerdown", 300);
+  pointer(dom, pane, "pointermove", 340);
+  pointer(dom, pane, "pointerup", 340);
+  pointer(dom, pane, "pointerdown", 300);
+  pointer(dom, pane, "pointercancel", 300);
+  assert.equal(host.taps, 0);
+});
+
+test("before the lyrics arrive, a tap is a tap and a drag is not", () => {
+  for (const [moved, taps] of [
+    [50, 0],
+    [2, 1],
+  ]) {
+    const host = { ...fakeHost(), taps: 0 };
+    host.tap = () => {
+      host.taps += 1;
+    };
+    const { dom, root } = makeRoot();
+    fakeLayout(dom);
+    draw(root, "timed", "playing", { view: TIMED, positionSeconds: 5, host });
+    const pane = root.querySelector(".lyrics-pane");
+    pointer(dom, pane, "pointerdown", 100);
+    pointer(dom, pane, "pointermove", 100 + moved);
+    pointer(dom, pane, "pointerup", 100 + moved);
+    assert.equal(host.taps, taps, `moved ${moved} px`);
+    assert.equal(host.pending(), 0);
+    assert.ok(!pane.classList.contains("is-dragging"));
+  }
+});
+
+test("a host with no tap takes a tap quietly", () => {
+  const { dom, pane } = timedPage(61.25);
+  pointer(dom, pane, "pointerdown", 300);
+  pointer(dom, pane, "pointerup", 300);
+  assert.ok(!pane.classList.contains("is-dragging"));
+});
+
 test("the lyrics pane is named for assistive technology", () => {
   const { pane } = timedPage(61.25);
   assert.equal(pane.getAttribute("aria-label"), "Lyrics");
 });
 
-test("timed lyrics with no line list draw only the end mark", () => {
+test("timed lyrics with no line list draw the gap mark, then the end mark", () => {
   for (const lines of [undefined, null, "Lanterns low", { ms: 0 }]) {
     const { root } = makeRoot();
     draw(root, "timed", "playing", {
@@ -393,8 +448,12 @@ test("timed lyrics with no line list draw only the end mark", () => {
       positionSeconds: 1,
       lyrics: { kind: "timed", lines },
     });
-    assert.equal(root.querySelectorAll(".line").length, 0);
-    assert.ok(root.querySelector(".end-mark"));
+    const items = root.querySelectorAll(".lyrics-timed > li");
+    assert.equal(items.length, 2);
+    // No lyric timing: the gap mark is current from 0:00 until the end.
+    assert.ok(items[0].classList.contains("gap-mark"));
+    assert.ok(items[0].classList.contains("is-current"));
+    assert.ok(items[1].classList.contains("end-mark"));
   }
 });
 

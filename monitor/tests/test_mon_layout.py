@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _mon_fixtures  # noqa: E402, F401 - puts the Monitor's modules on sys.path
 import _mon_fuzz_profile  # noqa: E402, F401 - loads the deterministic profile before any @given
 import atomic_write  # noqa: E402 - on sys.path once _mon_fixtures is imported
+import mk_layout  # noqa: E402 - on sys.path once _mon_fixtures is imported
 import mon_layout  # noqa: E402 - on sys.path once _mon_fixtures is imported
+import store_token  # noqa: E402 - on sys.path once _mon_fixtures is imported
 
 #: Every key the layout file holds, restated so a dropped key fails a test.
 _KEYS = frozenset(
@@ -36,10 +38,13 @@ _KEYS = frozenset(
         "settings_file",
         "signing_config",
         "launch_agents_dir",
+        "token_file",
     }
 )
 #: An invented home; nothing is ever made under it.
-_HOME = Path("/invented/home")
+_ABS = Path("/").resolve()
+_HOME = _ABS / "invented" / "home"
+_INV = _ABS / "invented"
 
 
 def _real_document() -> dict[str, str]:
@@ -72,6 +77,13 @@ class LayoutFileTest(unittest.TestCase):
         self.assertEqual(layout.display_name, "Listensmith Monitor")
         self.assertEqual(layout.executable, "listensmith-monitor")
 
+    def test_the_token_file_is_the_stores(self) -> None:
+        # The app reads the store's write token for a lyrics nudge; this key pins the
+        # app's constant to the store's own `token_path`, so the two cannot drift.
+        expected = store_token.token_path(_HOME).relative_to(_HOME)
+        token_file = mon_layout.load_layout().extras["token_file"]
+        self.assertEqual(Path(token_file), expected)
+
     def test_every_path_is_under_the_home(self) -> None:
         paths = mon_layout.load_layout().paths(_HOME)
         data = _HOME / "Library/Application Support/listensmith/monitor"
@@ -94,7 +106,7 @@ class LayoutFileTest(unittest.TestCase):
 class LayoutRefusalTest(unittest.TestCase):
     """A layout file the loader cannot trust is a LayoutError, never a partial layout."""
 
-    def load(self, content: str) -> mon_layout.Layout:
+    def load(self, content: str) -> mk_layout.Layout:
         """Load `content` written to a temporary layout file."""
         with TemporaryDirectory() as folder:
             path = Path(folder) / "layout.json"
@@ -103,55 +115,19 @@ class LayoutRefusalTest(unittest.TestCase):
 
     def refused(self, document: object) -> str:
         """The LayoutError's text for `document`."""
-        with self.assertRaises(mon_layout.LayoutError) as caught:
+        with self.assertRaises(mk_layout.LayoutError) as caught:
             self.load(json.dumps(document))
         return str(caught.exception)
 
-    def test_an_unreadable_file(self) -> None:
-        with self.assertRaises(mon_layout.LayoutError) as caught:
-            mon_layout.load_layout(Path("/invented/missing/layout.json"))
-        self.assertIn("cannot read", str(caught.exception))
+    def test_the_token_file_must_be_home_relative(self) -> None:
+        absolute = str(Path("/").resolve() / "etc" / "invented")
+        text = self.refused({**_real_document(), "token_file": absolute})
+        self.assertIn("layout key token_file must be relative", text)
 
-    def test_not_json(self) -> None:
-        with self.assertRaises(mon_layout.LayoutError) as caught:
-            self.load("{")
-        self.assertIn("not JSON", str(caught.exception))
-
-    def test_not_an_object(self) -> None:
-        self.assertIn("one JSON object", self.refused([]))
-
-    def test_a_missing_key(self) -> None:
+    def test_a_file_without_the_token_file_is_refused(self) -> None:
         document = _real_document()
-        del document["version"]
-        self.assertIn("missing key(s): version", self.refused(document))
-
-    def test_an_unknown_key(self) -> None:
-        document = {**_real_document(), "invented": "x"}
-        self.assertIn("unknown key(s): invented", self.refused(document))
-
-    def test_a_value_that_is_not_a_string(self) -> None:
-        self.assertIn(
-            "must be a string", self.refused({**_real_document(), "version": 1})
-        )
-
-    def test_an_empty_value(self) -> None:
-        self.assertIn("is empty", self.refused({**_real_document(), "version": ""}))
-
-    def test_an_absolute_or_tilde_path(self) -> None:
-        for value in ("/etc/invented", "~/invented"):
-            with self.subTest(value=value):
-                text = self.refused({**_real_document(), "data_dir": value})
-                self.assertIn("relative to the home folder", text)
-
-    def test_a_dot_dot_path(self) -> None:
-        text = self.refused({**_real_document(), "settings_file": "a/../../b"})
-        self.assertIn("must not hold a .. part", text)
-
-    def test_a_name_that_is_not_one_part(self) -> None:
-        for value in ("a/b", ".", ".."):
-            with self.subTest(value=value):
-                text = self.refused({**_real_document(), "app_name": value})
-                self.assertIn("one path part", text)
+        del document["token_file"]
+        self.assertIn("missing key(s): token_file", self.refused(document))
 
 
 class SettingsDocumentTest(unittest.TestCase):
@@ -159,26 +135,26 @@ class SettingsDocumentTest(unittest.TestCase):
 
     def test_the_document_names_each_path_and_the_loopback_relay(self) -> None:
         document = mon_layout.settings_document(
-            python=Path("/invented/python3"),
-            listensmith=Path("/invented/listensmith.py"),
-            scrobbler=Path("/invented/scrobbler.py"),
+            python=_INV / "python3",
+            listensmith=_INV / "listensmith.py",
+            scrobbler=_INV / "scrobbler.py",
             relay_port=47832,
         )
         self.assertEqual(
             document,
             {
                 "format": 1,
-                "python": "/invented/python3",
-                "listensmith": "/invented/listensmith.py",
-                "scrobbler": "/invented/scrobbler.py",
+                "python": str(_INV / "python3"),
+                "listensmith": str(_INV / "listensmith.py"),
+                "scrobbler": str(_INV / "scrobbler.py"),
                 "relay_url": "http://127.0.0.1:47832/",
             },
         )
 
     def test_no_scrobbler_leaves_its_key_out(self) -> None:
         document = mon_layout.settings_document(
-            python=Path("/invented/python3"),
-            listensmith=Path("/invented/listensmith.py"),
+            python=_INV / "python3",
+            listensmith=_INV / "listensmith.py",
             scrobbler=None,
             relay_port=47832,
         )
@@ -196,9 +172,9 @@ class ParseSettingsTest(unittest.TestCase):
         """A valid settings file's bytes, with `changed` keys replaced."""
         document = {
             "format": 1,
-            "python": "/invented/python3",
-            "listensmith": "/invented/listensmith.py",
-            "scrobbler": "/invented/scrobbler.py",
+            "python": str(_INV / "python3"),
+            "listensmith": str(_INV / "listensmith.py"),
+            "scrobbler": str(_INV / "scrobbler.py"),
             "relay_url": "http://127.0.0.1:47832/",
             **changed,
         }
@@ -212,9 +188,9 @@ class ParseSettingsTest(unittest.TestCase):
 
     def test_a_good_file_is_read(self) -> None:
         read = mon_layout.parse_settings(self.good())
-        self.assertEqual(read.python, Path("/invented/python3"))
-        self.assertEqual(read.listensmith, Path("/invented/listensmith.py"))
-        self.assertEqual(read.scrobbler, Path("/invented/scrobbler.py"))
+        self.assertEqual(read.python, _INV / "python3")
+        self.assertEqual(read.listensmith, _INV / "listensmith.py")
+        self.assertEqual(read.scrobbler, _INV / "scrobbler.py")
         self.assertEqual(read.relay_url, "http://127.0.0.1:47832/")
 
     def test_not_json_or_not_utf8(self) -> None:
@@ -250,7 +226,7 @@ class ParseSettingsTest(unittest.TestCase):
         self.assertIsNone(
             mon_layout.parse_settings(self.good(scrobbler=None)).scrobbler
         )
-        self.assertEqual(absent.python, Path("/invented/python3"))
+        self.assertEqual(absent.python, _INV / "python3")
 
     def test_a_relay_url_that_is_not_http(self) -> None:
         # The last is an address urlsplit itself refuses: an unclosed IPv6 host.
