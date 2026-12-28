@@ -8,7 +8,7 @@
 // The note draws a quiet line icon for its view above its words,
 // built with DOM calls alone (the relay's CSP) and stroked by live.css.
 // No layout is ever changed here: Four is four tiles on a phone too.
-import { CELL_NOTES } from "./layouts.js";
+import { cellNote } from "./layouts.js";
 import { element } from "./panes.js";
 
 /** @typedef {import("./layouts.js").Shape} Shape */
@@ -160,30 +160,31 @@ function cellIcon(doc, view) {
 const notes = new WeakMap();
 
 /**
- * Each tile's note: drawn in a tile whose view is blank, unless it has one
- * already, and taken out of the others. A tile's view never changes (a new
- * view is a new tile), so its note's words never do either.
+ * Each tile's note: drawn in a tile whose view is blank, kept untouched
+ * while its words still match, replaced when the media type changes its
+ * wording, and taken out of the others.
  * @param {HTMLElement[]} nodes  the tiles, as placeTiles gave them
  * @param {string[]} views  each tile's view, in the same order
  * @param {string[]} blank  the views with nothing to show
+ * @param {string} [mediaType]  the playing track's `media_type`
  */
-export function placeNotes(nodes, views, blank) {
+export function placeNotes(nodes, views, blank, mediaType) {
   nodes.forEach((tile, i) => {
     const view = views[i];
     const note = notes.get(tile);
     if (!blank.includes(view)) {
       note?.remove();
       notes.delete(tile);
-    } else if (!note) {
-      const made = element(
-        tile.ownerDocument,
-        "p",
-        "cell-note",
-        CELL_NOTES[view],
-      );
-      made.prepend(cellIcon(tile.ownerDocument, view));
-      tile.append(made);
-      notes.set(tile, made);
+      return;
     }
+    const words = cellNote(view, mediaType);
+    if (note && note.textContent === words) {
+      return;
+    }
+    note?.remove();
+    const made = element(tile.ownerDocument, "p", "cell-note", words);
+    made.prepend(cellIcon(tile.ownerDocument, view));
+    tile.append(made);
+    notes.set(tile, made);
   });
 }

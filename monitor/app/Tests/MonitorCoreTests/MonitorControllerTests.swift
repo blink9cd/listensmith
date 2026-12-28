@@ -19,7 +19,7 @@ private struct Rig {
     MonitorController(
       settings: settings, runner: runner, source: source, clock: clock, fetcher: fetcher,
       poster: FakePoster(), tokens: FakeTokenReader(), preferences: store,
-      hostName: Sample.hostName)
+      acknowledgmentStore: FakeAcknowledgmentStore(), hostName: Sample.hostName)
   }
 }
 
@@ -54,10 +54,10 @@ private struct Rig {
   controller.onChange = { changes += 1 }
   controller.start()
   rig.source.send(Sample.playingFrame)
-  rig.runner.answer(containing: "relay", with: .timedOut)
-  #expect(changes == 1)  // the frame; the timeout is held for its recheck
+  rig.runner.answer(containing: "relay", with: .couldNotStart("gone"))
+  #expect(changes == 1)  // the frame; the failure is held for its recheck
   rig.clock.advance(by: 18)
-  rig.runner.answer(containing: "relay", with: .timedOut)  // the recheck's answer
+  rig.runner.answer(containing: "relay", with: .couldNotStart("gone"))  // the recheck's answer
   #expect(changes == 2)
   guard case .ready(let ready) = controller.menu().content,
     case .track(let line) = ready.nowPlaying
@@ -66,7 +66,7 @@ private struct Rig {
     return
   }
   #expect(line.elapsedText == "2:00")
-  #expect(controller.statusSections()[1].problem == "the status command timed out")
+  #expect(controller.statusSections()[1].problem == "the status command could not start: gone")
 }
 
 @MainActor

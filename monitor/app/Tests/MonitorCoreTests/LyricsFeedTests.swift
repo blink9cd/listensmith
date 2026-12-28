@@ -23,7 +23,7 @@ private final class Rig {
   let request = try #require(rig.fetcher.requests.first)
   #expect(request.url.absoluteString == "http://127.0.0.1:47832/lyrics/k-7f3a")
   #expect(request.timeoutSeconds == 10)
-  #expect(request.maxBytes == 1_048_576)
+  #expect(request.maxBytes == 2_097_152)
   #expect(rig.feed.state == .unknown)
   #expect(rig.changes == 0)
 }
@@ -197,4 +197,63 @@ private final class Rig {
   let rig = Rig()
   rig.feed.follow(key: nil, offsetMs: 250)
   #expect(rig.fetcher.requests.isEmpty)
+}
+
+@MainActor
+@Test func theSameKeyRefetchesWhenLyricsCachedFlips() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-7f3a", offsetMs: 0, lyricsCached: false)
+  rig.fetcher.answer(.fetched(Sample.noLyrics))
+  #expect(rig.feed.state == .loaded(.none))
+  #expect(!rig.feed.lyricsCached)
+
+  // Auto-fetch completes in the background for the same key -> refetches /lyrics/<key>.
+  rig.feed.follow(key: "k-7f3a", offsetMs: 0, lyricsCached: true)
+  #expect(rig.feed.lyricsCached)
+  #expect(rig.fetcher.requests.count == 2)
+  rig.fetcher.answer(.fetched(Sample.timedLyrics))
+  #expect(rig.feed.state == .loaded(.timed(Sample.timedLines)))
+
+  // Repeated frame with same lyricsCached does not refetch.
+  rig.feed.follow(key: "k-7f3a", offsetMs: 0, lyricsCached: true)
+  #expect(rig.fetcher.requests.count == 2)
+
+  // "Wrong lyrics (never search)" clears lyrics_cached -> refetches /lyrics/<key>.
+  rig.feed.follow(key: "k-7f3a", offsetMs: 0, lyricsCached: false)
+  #expect(!rig.feed.lyricsCached)
+  #expect(rig.fetcher.requests.count == 3)
+  rig.fetcher.answer(.fetched(Sample.noLyrics))
+  #expect(rig.feed.state == .loaded(.none))
+
+  rig.feed.stop()
+  #expect(!rig.feed.lyricsCached)
+}
+
+@MainActor
+@Test func theSameKeyRefetchesWhenLyricsRevAdvances() {
+  let rig = Rig()
+  rig.feed.follow(key: "k-pod1", offsetMs: 0, lyricsCached: false, lyricsRev: 0)
+  rig.fetcher.answer(.fetched(Sample.noLyrics))
+  #expect(rig.feed.state == .loaded(.none))
+  #expect(rig.feed.lyricsRev == 0)
+
+  // Async Shazam alignment lands on relay -> lyrics_rev increments and refetches /lyrics/<key>.
+  rig.feed.follow(key: "k-pod1", offsetMs: 0, lyricsCached: false, lyricsRev: 1)
+  #expect(rig.feed.lyricsRev == 1)
+  #expect(rig.fetcher.requests.count == 2)
+  rig.fetcher.answer(.fetched(Sample.timedLyrics))
+  #expect(rig.feed.state == .loaded(.timed(Sample.timedLines)))
+
+  // Repeated frame with same lyricsRev does not refetch.
+  rig.feed.follow(key: "k-pod1", offsetMs: 0, lyricsCached: false, lyricsRev: 1)
+  #expect(rig.fetcher.requests.count == 2)
+
+  // Decoding a relay view preserves lyrics_rev and defaults to 0 when absent.
+  let withRev = RelayView.decode(#"{"state":"playing","lyrics_rev":2}"#)
+  #expect(withRev?.lyricsRev == 2)
+  let withoutRev = RelayView.decode(#"{"state":"playing"}"#)
+  #expect(withoutRev?.lyricsRev == 0)
+
+  rig.feed.stop()
+  #expect(rig.feed.lyricsRev == 0)
 }

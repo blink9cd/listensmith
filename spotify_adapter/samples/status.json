@@ -1,0 +1,12 @@
+{
+  "automation_state": "granted",
+  "dropped_notices": 0,
+  "last_error": null,
+  "last_relay_ok_at": 1700000105.0,
+  "last_store_ok_at": 1700000100.0,
+  "queue_depth": 0,
+  "refused_count": 0,
+  "running": true,
+  "spotify_running": true,
+  "updated_at": 1700000110.0
+}

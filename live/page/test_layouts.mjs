@@ -31,7 +31,7 @@ function all(value) {
   };
 }
 
-test("four layouts, named by their cell counts, and the ten views", () => {
+test("four layouts, named by their cell counts, and the eleven views", () => {
   assert.deepEqual(SHAPES, ["one", "two", "three", "four"]);
   assert.deepEqual(
     [1, 2, 3, 4].map((n) => shapeOf(VIEWS.slice(0, n))),
@@ -48,6 +48,7 @@ test("four layouts, named by their cell counts, and the ten views", () => {
     "wall",
     "status",
     "song",
+    "history",
   ]);
   assert.ok(Object.isFrozen(SHAPES));
   assert.ok(Object.isFrozen(VIEWS));
@@ -225,9 +226,10 @@ test("Artist and album waits only while neither half is held", () => {
   assert.equal(waits({ ...none, album: true }, { artist: true }), false);
 });
 
-test("Cover, Lyrics over cover, Recent wall, and Status are never blank", () => {
+test("Cover, Lyrics over cover, Recent wall, Status, and History are never blank", () => {
   const cells = ["cover", "lyrics-over", "wall", "status"];
   assert.deepEqual(resolveTiles(cells, all(false)).blank, []);
+  assert.deepEqual(resolveTiles(["history"], all(false)).blank, []);
 });
 
 test("a missing album, facts, or song flag reads as false", () => {

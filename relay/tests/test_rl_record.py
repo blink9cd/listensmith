@@ -79,6 +79,22 @@ class ParseBodyTest(unittest.TestCase):
         self.assertEqual(record.duration_s, 214.0)
         self.assertEqual((record.catalog_id, record.file_path), ("1440000001", None))
         self.assertIsNone(record.play_id)
+        self.assertIsNone(record.catalog_provider)
+        self.assertIsNone(record.artwork_url)
+
+    def test_catalog_provider_and_artwork_url_are_read(self) -> None:
+        document = sample("playing-now-local-file")
+        info = info_of(document)
+        del info["ls_file_path"]
+        info["ls_source"] = "catalog"
+        info["ls_catalog_id"] = "4cOdK2wGLETKBW3PvgPWqT"
+        info["ls_catalog_provider"] = "spotify"
+        info["ls_artwork_url"] = "https://i.scdn.co/image/cover-sample"
+        record, findings = rl_record.parse_body(body(document))
+        self.assertEqual(findings, [])
+        assert record is not None
+        self.assertEqual(record.catalog_provider, "spotify")
+        self.assertEqual(record.artwork_url, "https://i.scdn.co/image/cover-sample")
 
     def test_no_duration_and_no_media_type(self) -> None:
         document = sample("playing-now-local-file")

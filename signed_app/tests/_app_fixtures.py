@@ -68,6 +68,23 @@ NOT_A_REPO_ERR = (
 BUILT_BYTES = b"invented executable\n"
 #: Why a case-only rename test is skipped on a volume that tells the spellings apart.
 CASE_SENSITIVE_REASON = "the temporary folder's volume is case-sensitive"
+#: Why a symbolic link test is skipped: Windows makes one only for an administrator or in
+#: Developer Mode.
+NO_SYMLINKS_REASON = "this account may not make a symbolic link"
+
+
+def can_make_symlinks() -> bool:
+    """Whether this account may make a symbolic link, asked of the host once."""
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            Path(folder, "link").symlink_to("target")
+        except OSError:  # pragma: no cover - Windows without the privilege
+            return False
+    return True
+
+
+#: The answer, for a skip decorator.
+CAN_SYMLINK: Final = can_make_symlinks()
 
 
 def temporary_volume_ignores_case() -> bool:
@@ -136,6 +153,8 @@ class FakeLaunchd:
     clock: FakeClock
     log: list[str]
     loaded: set[str] = field(default_factory=set)
+    #: Labels disabled in launchd's override record.
+    disabled: set[str] = field(default_factory=set)
     #: Labels whose print answers an unexpected exit.
     unknown: set[str] = field(default_factory=set)
     on_bootstrap: Callable[[], None] | None = None
@@ -143,7 +162,7 @@ class FakeLaunchd:
     def run(
         self, argv: Sequence[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        """Answer one launchctl call as launchd would, logging bootout and bootstrap."""
+        """Answer one launchctl call as launchd would, logging state transitions."""
         args = list(argv)
         verb = args[1]
         if verb == "bootstrap":
@@ -152,7 +171,18 @@ class FakeLaunchd:
             if self.on_bootstrap is not None:
                 self.on_bootstrap()
             return done(args, 0)
+        if verb == "print-disabled":
+            body = "".join(f'\t"{lbl}" => disabled\n' for lbl in sorted(self.disabled))
+            return done(args, 0, out=f"disabled services = {{\n{body}}}\n")
         label = args[2].rsplit("/", 1)[1]
+        if verb == "enable":
+            self.log.append("enable")
+            self.disabled.discard(label)
+            return done(args, 0)
+        if verb == "disable":
+            self.log.append("disable")
+            self.disabled.add(label)
+            return done(args, 0)
         if verb == "bootout":
             self.log.append("bootout")
             self.loaded.discard(label)
@@ -191,11 +221,15 @@ class FakeTools:
     #: What ``codesign -d -r-`` answers: its exit, and the designated line on stdout.
     display_rc: int = 0
     display_output: str = f"designated => {FAKE_REQUIREMENT}\n"
+    #: What ``lsregister`` answers.
+    lsregister_rc: int = 0
     #: Tools that cannot be run at all.
     missing: set[str] = field(default_factory=set)
     calls: list[list[str]] = field(default_factory=list)
     #: Each git call's bound, in call order.
     git_timeouts: list[float] = field(default_factory=list)
+    #: Each lsregister call's bound, in call order.
+    lsregister_timeouts: list[float] = field(default_factory=list)
 
     def run(
         self, argv: Sequence[str], *, cwd: Path, timeout: float
@@ -205,12 +239,16 @@ class FakeTools:
         self.calls.append(args)
         if args[0] == "git":
             self.git_timeouts.append(timeout)
+        if args[0] == "lsregister":
+            self.lsregister_timeouts.append(timeout)
         if args[0] in self.missing:
             raise FileNotFoundError(args[0])
         if args[0] == "git":
             return self._git(args, cwd)
         if args[0] == "swift":
             return self._swift(args)
+        if args[0] == "lsregister":
+            return self._lsregister(args)
         return self._codesign(args)
 
     def _repo_of(self, folder: Path) -> Path | None:
@@ -248,6 +286,11 @@ class FakeTools:
         product.write_bytes(BUILT_BYTES)
         product.chmod(0o755)
         return done(args, 0)
+
+    def _lsregister(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        """LaunchServices registration, answering the scripted exit."""
+        self.log.append(f"lsregister {args[1]} {Path(args[2]).name}")
+        return done(args, self.lsregister_rc)
 
     def _codesign(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         """Sign, display or verify, answering the scripted exit and output."""

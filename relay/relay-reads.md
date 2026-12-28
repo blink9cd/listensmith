@@ -212,7 +212,7 @@ linernotes' `ln_read.recent_albums` above, read-only, for the cover wall, and ne
 | --- | --- |
 | `store_token.token_path`, `store_token.read_token`, `store_token.TokenError` | The store's write token, which its clients and the relay share, and its refusal. |
 | `store_config.config_dir`, `store_config.read_config_file` | The config folder, and the store's configured port, which the relay's must differ from. |
-| `store_config.check_path`, `store_config.outside_every_repository`, `store_config.require_utf8` | The path rules: UTF-8, absolute, outside every git work tree. |
+| `store_config.check_paths`, `store_config.outside_every_repository`, `store_config.require_utf8` | The path rules: UTF-8, absolute, outside every git work tree. |
 | `store_config.make_private_folder`, `store_config.toml_string`, `store_config.FILE_MODE` | An owner-only folder, a TOML string, and the config's file mode. |
 | `store_config.ConfigError` | A refusal from any of these, printed as one `ERROR:` line. |
 | `store_db.StoreError` | A store of another schema, which the cover wall answers as no albums, logged by class. |

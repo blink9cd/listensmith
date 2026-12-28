@@ -2,7 +2,9 @@
 
 A thin dispatcher. Its parser knows only the role and --version. Everything
 after the role goes untouched to that role's main(), whose own parser and companion doc
-stay the authority on its options. Each role still runs alone as `<role>/<role>.py`, which
+stay the authority on its options. Each role also runs alone from its own folder (as
+`<role>/<role>.py`, or `<folder>/<folder>.py` where the folder name differs, such as
+`importers/importers.py` or `*_adapter/*_adapter.py`), which
 is how launchd runs each role. Only the chosen role is imported.
 
 Importing it puts the two shared libraries the parser needs on `sys.path`, each found by
@@ -58,6 +60,16 @@ COMMANDS: Final[Mapping[str, str]] = MappingProxyType(
         "linernotes": "linernotes",
         "relay": "relay",
         "monitor": "monitor",
+        "recap": "recap",
+        "import": "importers",
+        "insights": "insights",
+        "studio": "studio",
+        "lastfm": "lastfm",
+        "compare": "compare",
+        "spotify": "spotify_adapter",
+        "podcasts": "podcasts_adapter",
+        "windows": "windows_adapter",
+        "tray": "tray",
     }
 )
 #: Each role's one line in the dispatcher's help; the role's own --help says the rest.
@@ -67,6 +79,16 @@ _SUMMARIES: Final[Mapping[str, str]] = MappingProxyType(
         "linernotes": "artist info and streamed covers",
         "relay": "the now-playing relay and the live page",
         "monitor": "the menu-bar app: build, install, uninstall, and status",
+        "recap": "year-in-review and date-range listening analysis",
+        "import": "import historical listens from Spotify, Last.fm, Apple Music, or YouTube Music",
+        "insights": "metadata cleanup suggestions and deep-cut listening analytics",
+        "studio": "local loopback GUI dashboard for imports, cleanup, and insights",
+        "lastfm": "read-only Last.fm enrichment cache, obscurity/genre stats, and optional scrobbler bridge",
+        "compare": "taste-card export, multi-source Blend matching, and offline SVG share cards",
+        "spotify": "the macOS Spotify adapter: build, install, uninstall, and status",
+        "podcasts": "the macOS Apple Podcasts adapter: build, install, uninstall, and status",
+        "windows": "the Windows SMTC adapter: build, install, uninstall, serve, status, allow, and ignore",
+        "tray": "the Windows system tray and control panel (--mode install, uninstall, status, enable, disable, check, or action)",
     }
 )
 #: The program name a role is handed is this, then the role's: the command a reader

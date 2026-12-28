@@ -1,14 +1,16 @@
 """The relay's config file, `~/.config/listensmith/relay.toml`.
 
-The keys: `roots` (the music folders the relay reads lyrics and art from, at least one,
-each absolute) and `local_name` (the Mac's `.local` name a page's `Host` header may carry)
-are required; `port` (the contract's relay port when unset), `idle_after_seconds` (five
-minutes when unset), `bind` (`127.0.0.1`, which `serve` then listens on alone; every
-interface when unset), `hide_lyric_lines` (the credit-line patterns, `rl_credits`'s
-defaults when unset), and `scrobbler` (the scrobbler's entry script for `/status`, omitted
-from `/status` when unset) are optional. A missing file is no config: the relay is not
-installed. The retired `layouts` key (item 55: each device now sets its own page up) is
-refused by its own message rather than as an unknown key.
+All keys are optional for streaming-only machines: `roots` (the music folders the relay
+reads lyrics and art from, each absolute, empty `[]` when unset), `local_name` (the Mac's
+`.local` name a page's `Host` header may carry, `None` when unset so loopback `127.0.0.1`
+and `localhost` still work), `port` (the contract's relay port when unset),
+`idle_after_seconds` (five minutes when unset), `bind` (`127.0.0.1`, which `serve` then
+listens on alone; every interface when unset), `hide_lyric_lines` (the credit-line
+patterns, `rl_credits`'s defaults when unset), and `scrobbler` (the scrobbler's entry
+script for `/status`, omitted from `/status` when unset). A missing file reads as `None`;
+`serve` falls back to `default_serve_config` (`127.0.0.1:47832`, empty `roots`, no
+`local_name`). The retired `layouts` key (item 55: each device now sets its own page up)
+is refused by its own message rather than as an unknown key.
 
 Every value is checked when read and before it is written: no unknown key, the right
 type, a port the contract's `check_defaults` accepts as `relay_port` beside the store's
@@ -16,7 +18,7 @@ port (its own `store.toml`'s, else the contract default): in the contract's user
 and not the store's, a lower-case DNS label ending `.local`, an idle window from 60 to 86400
 seconds, a bind of `127.0.0.1` alone (`loopback_bind`, which `install --bind` checks
 too), credit-line patterns that compile, and the config file outside every git work
-tree, by the store's `check_path` rule applied to the file's folder (as the store
+tree, by the store's `check_paths` rule applied to the file's folder (as the store
 applies it).
 
 The writer emits TOML by hand, one `key = value` line per key (`bind`,
@@ -38,6 +40,7 @@ from typing import Final
 
 import rl_libs  # noqa: F401 - puts the store, the contract and the libraries on sys.path
 import rl_credits
+import rl_files
 import rl_serving
 
 import atomic_write
@@ -47,6 +50,8 @@ import store_config
 
 #: The config file's name, which every refusal of its content starts with.
 CONFIG_NAME: Final = store_config.RELAY_CONFIG_NAME
+#: Maximum relay.toml size read into memory.
+MAX_CONFIG_BYTES: Final = 64 * 1024
 #: The idle window when the config names none: five minutes.
 DEFAULT_IDLE_AFTER_S: Final = 300
 #: The idle windows the config may name, in seconds: a minute to a day.
@@ -91,17 +96,32 @@ class RelayConfigError(Exception):
     """The config cannot be read, or holds a value the relay refuses."""
 
 
+class RelayConfigTimeout(RelayConfigError):
+    """The config was not checked: git did not answer in time, so nothing was refused."""
+
+
 @dataclass(frozen=True)
 class RelayConfig:
     """The relay's settings, every one checked."""
 
     port: int
     roots: tuple[Path, ...]
-    local_name: str
+    local_name: str | None
     idle_after_s: int
     bind: str = EVERY_INTERFACE
     hide_lyric_lines: tuple[str, ...] = rl_credits.DEFAULT_PATTERNS
     scrobbler: Path | None = None
+
+
+def default_serve_config() -> RelayConfig:
+    """Zero-config streaming-only loopback defaults when `relay.toml` is absent."""
+    return RelayConfig(
+        port=contract.load_defaults().relay_port,
+        roots=(),
+        local_name=None,
+        idle_after_s=DEFAULT_IDLE_AFTER_S,
+        bind=LOOPBACK_BIND,
+    )
 
 
 def bind_address(text: str) -> str:
@@ -131,14 +151,17 @@ def config_path(home: Path) -> Path:
 
 def read_document(path: Path) -> dict[str, object] | None:
     """The parsed config file, or None when there is none."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError) as error:
-        raise RelayConfigError(
-            f"{CONFIG_NAME} cannot be read ({type(error).__name__})"
-        ) from None
+    text = rl_files.read_text_capped(path, MAX_CONFIG_BYTES)
+    if text is None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise RelayConfigError(
+                f"{CONFIG_NAME} cannot be read ({type(error).__name__})"
+            ) from None
+        raise RelayConfigError(f"{CONFIG_NAME} cannot be read")
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
@@ -153,11 +176,13 @@ def integer_of(document: dict[str, object], key: str, default: int) -> int:
     return value
 
 
-def string_of(document: dict[str, object], key: str) -> str:
-    """`document[key]`, which must be present and a string."""
-    value = document.get(key)
+def local_name_of(document: dict[str, object]) -> str | None:
+    """`document["local_name"]` as a string when present, or None when absent."""
+    if "local_name" not in document:
+        return None
+    value = document["local_name"]
     if not isinstance(value, str):
-        raise RelayConfigError(f"{CONFIG_NAME}: {key} must be a string")
+        raise RelayConfigError(f"{CONFIG_NAME}: local_name must be a string")
     return value
 
 
@@ -170,16 +195,10 @@ def bind_of(document: dict[str, object]) -> str:
 
 
 def roots_of(document: dict[str, object]) -> tuple[Path, ...]:
-    """`document["roots"]`, which must be a non-empty list of strings."""
-    value = document.get("roots")
-    if (
-        not isinstance(value, list)
-        or not value
-        or not all(isinstance(root, str) for root in value)
-    ):
-        raise RelayConfigError(
-            f"{CONFIG_NAME}: roots must be a list of at least one folder"
-        )
+    """`document["roots"]`, a list of folder strings (empty allowed); `()` when absent."""
+    value = document.get("roots", [])
+    if not isinstance(value, list) or not all(isinstance(root, str) for root in value):
+        raise RelayConfigError(f"{CONFIG_NAME}: roots must be a list of folders")
     return tuple(Path(root) for root in value)
 
 
@@ -233,7 +252,7 @@ def parse_document(document: dict[str, object]) -> RelayConfig:
     return RelayConfig(
         port=integer_of(document, "port", contract.load_defaults().relay_port),
         roots=roots_of(document),
-        local_name=string_of(document, "local_name"),
+        local_name=local_name_of(document),
         idle_after_s=integer_of(document, "idle_after_seconds", DEFAULT_IDLE_AFTER_S),
         bind=bind_of(document),
         hide_lyric_lines=hide_of(document),
@@ -288,18 +307,18 @@ def check_port(port: int, home: Path) -> None:
 def check_path(name: str, path: Path, run: launchd_agent.RunCmd) -> None:
     """The store's path rule (UTF-8, absolute, outside every work tree), as our error."""
     try:
-        store_config.check_path(name, path, run, CONFIG_NAME)
+        store_config.check_paths({name: path}, run, CONFIG_NAME)
+    except store_config.ConfigTimeout as error:
+        raise RelayConfigTimeout(str(error)) from None
     except store_config.ConfigError as error:
         raise RelayConfigError(str(error)) from None
 
 
 def check_roots(roots: tuple[Path, ...]) -> None:
-    """Refuse no roots, or a root that is not UTF-8 text or not absolute.
+    """Refuse a root that is not UTF-8 text or not absolute; empty roots are allowed.
 
     A refusal names the key, never the path, which may not be printable.
     """
-    if not roots:
-        raise RelayConfigError(f"{CONFIG_NAME}: roots must name at least one folder")
     for root in roots:
         try:
             store_config.require_utf8("roots", root, CONFIG_NAME)
@@ -315,7 +334,10 @@ def check_config(
     """`config` when every value passes and its file is outside every work tree."""
     check_port(config.port, home)
     check_roots(config.roots)
-    if LOCAL_NAME.fullmatch(config.local_name) is None:
+    if (
+        config.local_name is not None
+        and LOCAL_NAME.fullmatch(config.local_name) is None
+    ):
         raise RelayConfigError(
             f"{CONFIG_NAME}: local_name must be one lower-case DNS label ending .local"
         )
@@ -332,6 +354,7 @@ def check_config(
         ) from None
     check_hide(config.hide_lyric_lines)
     check_scrobbler(config.scrobbler)
+    # Last, so a git that is late (`RelayConfigTimeout`) leaves every other value checked.
     # The folder, not the file: git runs `-C` on the nearest existing path, and `-C` on a
     # file fails as "cannot change to", which reads as no answer. A file is in a work
     # tree exactly when its folder is, so the rule keeps its meaning.
@@ -339,12 +362,16 @@ def check_config(
     return config
 
 
+def read_config_file(home: Path) -> RelayConfig | None:
+    """The config in `home` as its file states it, unchecked, or None when there is none."""
+    document = read_document(config_path(home))
+    return None if document is None else parse_document(document)
+
+
 def load_config(home: Path, run: launchd_agent.RunCmd) -> RelayConfig | None:
     """The checked config in `home`, or None when it has no config file."""
-    document = read_document(config_path(home))
-    if document is None:
-        return None
-    return check_config(parse_document(document), home, run)
+    config = read_config_file(home)
+    return None if config is None else check_config(config, home, run)
 
 
 def hide_text(patterns: tuple[str, ...]) -> str:
@@ -362,6 +389,11 @@ def config_text(config: RelayConfig) -> str:
     from the defaults.
     """
     roots = ", ".join(store_config.toml_string(str(root)) for root in config.roots)
+    local_name = (
+        f"local_name = {store_config.toml_string(config.local_name)}\n"
+        if config.local_name is not None
+        else ""
+    )
     bind = "" if config.bind == EVERY_INTERFACE else config.bind
     scrobbler = (
         f"{SCROBBLER_KEY} = {store_config.toml_string(str(config.scrobbler))}\n"
@@ -369,12 +401,10 @@ def config_text(config: RelayConfig) -> str:
         else ""
     )
     return (
-        (
-            f"port = {config.port}\n"
-            f"roots = [{roots}]\n"
-            f"local_name = {store_config.toml_string(config.local_name)}\n"
-            f"idle_after_seconds = {config.idle_after_s}\n"
-        )
+        f"port = {config.port}\n"
+        f"roots = [{roots}]\n"
+        f"{local_name}"
+        f"idle_after_seconds = {config.idle_after_s}\n"
         + (f"bind = {store_config.toml_string(bind)}\n" if bind else "")
         + hide_text(config.hide_lyric_lines)
         + scrobbler

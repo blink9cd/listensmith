@@ -1,10 +1,5 @@
 // The lyrics pane: built once per track and lyrics document, then updated
-// every frame for as little as possible. A frame moves the line and word marks only when
-// their index changes, measures the layout only when the line changes or the
-// pane was resized, and writes the shift only when it moves by a whole pixel;
-// the header line and the footer (lyrics_chrome.js) write only when their
-// text changes. Drag and wheel input add a manual offset (manual_scroll.js)
-// that snaps back, on one timer per pane that each input replaces.
+// minimally each frame. Manual drag/wheel offsets snap back on one timer per pane.
 import { currentLine } from "./lyrics.js";
 import { lyricsChrome, updateChrome } from "./lyrics_chrome.js";
 import {
@@ -22,7 +17,14 @@ import {
 } from "./manual_scroll.js";
 import { barline, element } from "./panes.js";
 import { untimedFraction } from "./scroll.js";
-import { GAP_MARK, timedList } from "./timed_list.js";
+import {
+  GAP_MARK,
+  applyDepthCues,
+  clearLineProgress,
+  markWordStates,
+  timedList,
+  updateLineProgress,
+} from "./timed_list.js";
 
 /** @typedef {import("./lyrics.js").LyricsDoc} LyricsDoc */
 /** @typedef {import("./lyrics.js").Line} Line */
@@ -38,40 +40,36 @@ const MS_PER_SECOND = 1000;
  * The page's clock and timers, passed in so that tests can drive them.
  * @typedef {object} PageHost
  * @property {() => number} now  a monotonic clock in milliseconds
- * @property {(ms: number, run: () => void) => () => void} after  run once,
- *   later; the function it returns cancels the run
+ * @property {(ms: number, run: () => void) => () => void} after  run once later; returns cancel
  * @property {() => void} redraw  draw the page again now (after a resize)
- * @property {() => void} [tap]  told of a press released inside the drag
- *   slop, so the page can show its picker button (a drag never opens it)
+ * @property {() => void} [tap]  told of a press released inside drag slop
  */
 
 /**
  * One lyrics pane and what its last frame wrote.
  * @typedef {object} LyricsPane
  * @property {HTMLElement} pane
- * @property {HTMLElement | null} body  the moving list or text; null until fetched
+ * @property {HTMLElement | null} body  moving list or text; null until fetched
  * @property {"timed" | "untimed" | null} kind
- * @property {LyricsDoc | undefined} drawn  the lyrics the body draws; none
- *   until fetched, or when they are of another kind than the step
- * @property {Chrome} chrome  the header line and the footer
- * @property {HTMLElement | null} mark  untimed text's mark row under it: the
- *   gap mark until the track ends, then the barline; null for timed lyrics
+ * @property {LyricsDoc | undefined} drawn  drawn lyrics; none until fetched or kind matches
+ * @property {Chrome} chrome  header line and footer
+ * @property {HTMLElement | null} mark  untimed mark row (gap mark then barline); null for timed
  * @property {boolean} ended  whether the mark row last drew the end
- * @property {Line[]} stamps  the drawn lines, the outro gap mark's among them
- * @property {HTMLElement[]} items  the list's items: one per stamp, then the
- *   end mark, which has no stamp
+ * @property {Line[]} stamps  drawn lines including outro gap mark
+ * @property {HTMLElement[]} items  list items: one per stamp, then end mark
  * @property {HTMLElement[][]} words  each item's word spans
- * @property {number} line  the marked item, -1 for none
- * @property {number} word  the marked word, -1 for none
- * @property {boolean} dirty  the layout must be measured again
- * @property {number} paneHeight  the pane's height when last measured
+ * @property {(HTMLElement | null)[]} bgItems  each item's optional backing-vocal row
+ * @property {HTMLElement[][]} bgWords  each backing-vocal row's word spans
+ * @property {number} line  marked item, -1 for none
+ * @property {number} word  marked word, -1 for none
+ * @property {boolean} dirty  layout must be measured again
+ * @property {number} paneHeight  pane height when last measured
  * @property {number} anchorY
  * @property {number} contentHeight
- * @property {number} autoShift  the shift the song's position asks for
- * @property {number | null} written  the shift last written, whole pixels
+ * @property {number} autoShift  shift the song's position asks for
+ * @property {number | null} written  shift last written, whole pixels
  * @property {Manual} manual
- * @property {() => void} dispose  stop watching the pane's size and cancel
- *   its snap-back timer
+ * @property {() => void} dispose  stop watching pane size and cancel snap-back timer
  */
 
 /**
@@ -86,7 +84,14 @@ function lyricsBody(doc, step, lyrics) {
     const list = timedList(doc, lyrics.lines);
     return { kind: step, drawn: lyrics, ...list, mark: null };
   }
-  const empty = { stamps: [], items: [], words: [], mark: null };
+  const empty = {
+    stamps: [],
+    items: [],
+    words: [],
+    bgItems: [],
+    bgWords: [],
+    mark: null,
+  };
   if (step === "untimed" && lyrics?.kind === "untimed") {
     const body = element(doc, "div", "lyrics-untimed");
     // The mark row is inside the moving body, so it climbs with the text.
@@ -106,11 +111,20 @@ function lyricsBody(doc, step, lyrics) {
  * @param {LyricsDoc | undefined} lyrics
  * @param {PageHost | undefined} host  none: the pane takes no input
  * @param {FooterSpec | null} [footer]  none: no footer
+ * @param {string} [mediaType]  "podcast" labels the region "Transcript"
  * @returns {LyricsPane}
  */
-export function createLyricsPane(doc, step, lyrics, host, footer = null) {
+export function createLyricsPane(
+  doc,
+  step,
+  lyrics,
+  host,
+  footer = null,
+  mediaType,
+) {
   const pane = element(doc, "section", "lyrics-pane");
-  pane.setAttribute("aria-label", "Lyrics");
+  const label = mediaType === "podcast" ? "Transcript" : "Lyrics";
+  pane.setAttribute("aria-label", label);
   const chrome = lyricsChrome(doc, footer);
   const built = lyricsBody(doc, step, lyrics);
   pane.append(chrome.header);
@@ -182,11 +196,12 @@ function watchSize(pane, body, resized) {
 }
 
 /**
- * Write the shift, the automatic one or the manual one, when it has moved by
- * a whole pixel.
+ * Write the shift (automatic or manual) when it moves by a whole pixel,
+ * and reflect manual-scroll state via `.is-manual` on the pane.
  * @param {LyricsPane} state
  */
 function applyShift(state) {
+  state.pane.classList.toggle("is-manual", state.manual.frozen !== null);
   const shift = Math.round(shiftFor(state.manual, state.autoShift));
   if (state.body && shift !== state.written) {
     state.body.style.setProperty("--lyrics-shift", `${shift}px`);
@@ -207,17 +222,13 @@ function measure(state, body) {
 }
 
 /**
- * The pane's one snap-back timer: `schedule` (re)arms it for whatever the
- * manual state still has to wait, so every input replaces the timer rather
- * than adding one. A timer that fires early by the page's clock (coarsened
- * in some browsers) finds the state still manual and arms for the rest.
+ * Re-arm one snap-back timer for the remaining manual wait; an early clock
+ * tick finds the state still manual and re-arms for the remainder.
  * @param {LyricsPane} state
  * @param {PageHost} host
  */
 function snapBackTimer(state, host) {
   let cancel = () => {};
-  // Canceling a timer that already ran or was canceled does nothing, so
-  // `cancel` may go on naming the last one after it is spent.
   const schedule = () => {
     cancel();
     const wait = snapBackIn(state.manual, host.now());
@@ -226,6 +237,7 @@ function snapBackTimer(state, host) {
     }
   };
   const fire = () => {
+    state.pane.classList.remove("is-wheeling");
     state.manual = settle(state.manual, host.now());
     applyShift(state);
     schedule();
@@ -234,10 +246,7 @@ function snapBackTimer(state, host) {
 }
 
 /**
- * Wire one pointer's drag to the manual offset: the first primary press
- * owns the gesture, and other pointers are ignored until it ends. A press
- * steers the lyrics only once they are drawn; any press lifted without
- * passing the drag slop is a tap, told to the host.
+ * Wire primary pointer drag to the manual offset; lifts inside drag slop tap.
  * @param {LyricsPane} state
  * @param {PageHost} host
  * @param {{schedule: () => void, cancel: () => void}} timer
@@ -251,13 +260,20 @@ function listenPointer(state, host, timer, signal) {
   let steering = false;
   // Where the active press began, for a lift that never steered.
   let pressY = 0;
+  // Captured on pointerdown because setPointerCapture retargets pointerup to pane.
+  let pressedSeekLine = false;
   pane.addEventListener(
     "pointerdown",
     (event) => {
+      const target = /** @type {HTMLElement | null} */ (event.target);
+      if (target?.closest?.(".player-controls, .lyrics-footer, .time-bar")) {
+        return;
+      }
       if (active === null && event.button === 0) {
         active = event.pointerId;
         steering = !!state.body;
         pressY = event.clientY;
+        pressedSeekLine = Boolean(target?.closest?.(".line[data-seek-ms]"));
       }
       if (steering && active === event.pointerId) {
         state.manual = pressAt(state.manual, event.clientY);
@@ -304,18 +320,31 @@ function listenPointer(state, host, timer, signal) {
       pane.classList.remove("is-dragging");
       timer.schedule();
     }
-    if (tapped) {
+    if (tapped && !pressedSeekLine) {
       host.tap?.();
     }
   };
   pane.addEventListener("pointerup", lift, { signal });
   pane.addEventListener("pointercancel", lift, { signal });
   pane.addEventListener("lostpointercapture", lift, { signal });
+  pane.addEventListener(
+    "dblclick",
+    (event) => {
+      const target = /** @type {HTMLElement | null} */ (event.target);
+      if (!target?.closest?.(".line[data-seek-ms]")) {
+        return;
+      }
+      state.manual = NOT_MANUAL;
+      pane.classList.remove("is-wheeling");
+      timer.cancel();
+      applyShift(state);
+    },
+    { signal },
+  );
 }
 
 /**
- * Wire the wheel to the manual offset. A trackpad pinch arrives as a wheel
- * with ctrlKey set; it is left to the browser to zoom.
+ * Wire the wheel to the manual offset (trackpad pinch with ctrlKey left to browser).
  * @param {LyricsPane} state
  * @param {PageHost} host
  * @param {{schedule: () => void}} timer
@@ -328,33 +357,26 @@ function listenWheel(state, host, timer, signal) {
       return;
     }
     event.preventDefault(); // the lyrics scroll, not the page
-    // The height measured with the layout: reading clientHeight here, after
-    // the last shift was written, would force a style recalc per event.
     const { deltaY, deltaMode } = event;
     const pixels = wheelPixels(deltaY, deltaMode, state.paneHeight);
     const bounds = shiftBounds(state.anchorY, state.contentHeight);
+    state.pane.classList.add("is-wheeling");
     const { autoShift } = state;
     state.manual = wheel(state.manual, autoShift, pixels, bounds, host.now());
     applyShift(state);
     timer.schedule();
   };
-  // Not passive, so preventDefault can keep the page from scrolling.
   state.pane.addEventListener("wheel", onWheel, { passive: false, signal });
 }
 
 /**
- * Wire drag and wheel input to the manual offset, and its snap-back timer.
+ * Wire drag and wheel input to the manual offset and its snap-back timer.
  * @param {LyricsPane} state
  * @param {PageHost} host
- * @returns {() => void}  removes the input listeners and cancels the
- *   pending snap-back, so a dropped pane mid-drag (whose removal releases the
- *   pointer capture) can arm nothing afterward
+ * @returns {() => void}
  */
 function listen(state, host) {
   const timer = snapBackTimer(state, host);
-  // The pane's own window's controller: an event target accepts only a
-  // signal from its own realm (jsdom enforces it, as an iframe would).
-  // lib.dom's Window omits the constructors it carries, hence globalThis.
   const win = /** @type {typeof globalThis} */ (
     /** @type {unknown} */ (state.pane.ownerDocument.defaultView)
   );
@@ -375,31 +397,34 @@ function listen(state, host) {
 function moveMarks(state, at) {
   if (at.line !== state.line) {
     state.items[state.line]?.classList.remove("is-current");
+    clearLineProgress(state, state.line);
     state.items[at.line]?.classList.add("is-current");
+    applyDepthCues(state.items, at.line);
   }
-  state.words[state.line]?.[state.word]?.classList.remove("is-current-word");
-  state.words[at.line]?.[at.word]?.classList.add("is-current-word");
+  markWordStates(state.words[at.line] ?? [], at.word);
   state.line = at.line;
   state.word = at.word;
 }
 
 /**
- * Mark the current item and word, and put the item's center at the anchor;
- * before the first line, line 0 waits there unmarked. Once the track has
- * ended the end mark, the last item, is current whatever the position;
- * until then it never is, since it has no stamp.
+ * Mark the current line and word, and center the current item at the anchor.
  * @param {LyricsPane} state
  * @param {HTMLElement} body
  * @param {number} seconds
  * @param {boolean} ended
+ * @param {boolean} karaokeFill
  */
-function markTimed(state, body, seconds, ended) {
+function markTimed(state, body, seconds, ended, karaokeFill) {
+  const ms = seconds * MS_PER_SECOND;
   const at = ended
     ? { line: state.items.length - 1, word: -1 }
-    : currentLine(state.stamps, seconds * MS_PER_SECOND);
+    : currentLine(state.stamps, ms);
   const lineMoved = at.line !== state.line;
   if (lineMoved || at.word !== state.word) {
     moveMarks(state, at);
+  }
+  if (!ended && at.line >= 0 && at.line < state.stamps.length) {
+    updateLineProgress(state, at.line, ms, karaokeFill);
   }
   if (lineMoved || state.dirty) {
     measure(state, body);
@@ -411,9 +436,7 @@ function markTimed(state, body, seconds, ended) {
 }
 
 /**
- * Draw untimed text's mark row for `ended`, only when it changes: the gap
- * mark while the track plays on, the barline, current, once it has ended.
- * The row's height may change with it, so the layout is measured again.
+ * Draw untimed text's mark row for `ended`, only when it changes.
  * @param {LyricsPane} state
  * @param {HTMLElement} mark
  * @param {boolean} ended
@@ -434,10 +457,7 @@ function markUntimed(state, mark, ended) {
 }
 
 /**
- * Untimed text: its top starts at the anchor and climbs its own height over
- * the song, so its last row reaches the anchor as the song ends. That height
- * is the body's, so it counts the mark row under the text: the climb ends
- * with the mark at the anchor and the whole text above it.
+ * Untimed text: its top starts at the anchor and climbs its own height over the song.
  * @param {LyricsPane} state
  * @param {HTMLElement} body
  * @param {number} seconds
@@ -453,18 +473,23 @@ function scrollUntimed(state, body, seconds, duration) {
 }
 
 /**
- * Bring the pane up to `seconds` with as little DOM work as possible.
- * `ended` is the view's own (the relay decides it from the player); the pane
- * never compares the position with the duration to decide it.
+ * Bring the pane up to `seconds` with minimal DOM work (`ended` is the relay's).
  * @param {LyricsPane} state
  * @param {number} seconds
  * @param {number | undefined} duration
  * @param {boolean} ended
+ * @param {boolean} [karaokeFill]
  */
-export function updateLyricsPane(state, seconds, duration, ended) {
+export function updateLyricsPane(
+  state,
+  seconds,
+  duration,
+  ended,
+  karaokeFill = false,
+) {
   const { body } = state;
   if (body && state.kind === "timed") {
-    markTimed(state, body, seconds, ended);
+    markTimed(state, body, seconds, ended, karaokeFill);
   } else if (body) {
     markUntimed(state, /** @type {HTMLElement} */ (state.mark), ended);
     scrollUntimed(state, body, seconds, duration);

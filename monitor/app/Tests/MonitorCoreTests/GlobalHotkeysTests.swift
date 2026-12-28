@@ -27,7 +27,7 @@ private final class HotkeyRig {
     let ctrl = MonitorController(
       settings: settings, runner: FakeRunner(), source: source, clock: FakeClock(),
       fetcher: fetcher, poster: poster, tokens: FakeTokenReader(), preferences: prefStore,
-      hostName: Sample.hostName, hotkeys: hotkeys)
+      acknowledgmentStore: FakeAcknowledgmentStore(), hostName: Sample.hostName, hotkeys: hotkeys)
     controller = ctrl
     controller.onOpenPage = { [unowned self] url in self.openedURLs.append(url) }
     controller.onChange = { [unowned self] in self.changes += 1 }
@@ -244,7 +244,8 @@ private final class HotkeyRig {
   let controller = MonitorController(
     settings: .loaded(Sample.settings), runner: FakeRunner(), source: FakeEventSource(),
     clock: FakeClock(), fetcher: FakeFetcher(), poster: FakePoster(), tokens: FakeTokenReader(),
-    preferences: FakePreferenceStore(), hostName: Sample.hostName, hotkeys: hotkeys)
+    preferences: FakePreferenceStore(), acknowledgmentStore: FakeAcknowledgmentStore(),
+    hostName: Sample.hostName, hotkeys: hotkeys)
   controller.start()
   hotkeys.press(.openLivePage)
 }

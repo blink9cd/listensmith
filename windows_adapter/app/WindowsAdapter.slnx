@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Core/WindowsAdapter.Core.csproj" />
+  <Project Path="Host/WindowsAdapter.Host.csproj" />
+  <Project Path="Tests/WindowsAdapter.Core.Tests.csproj" />
+</Solution>

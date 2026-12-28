@@ -7,6 +7,7 @@ and play ID is invented.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import itertools
 import json
 import sqlite3
@@ -17,6 +18,7 @@ from unittest import mock
 import _rl_fixtures
 import _rl_server_fixtures as fx
 import contract
+import ln_names
 import ln_paths
 import rl_answers
 import rl_facts
@@ -31,6 +33,11 @@ ARTIST, TITLE, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.TITLE, _rl_fixtures.ALB
 NAMES = TrackNames(ARTIST, ALBUM, TITLE)
 T0 = 1_793_000_000
 _SERIAL = itertools.count(1)
+
+
+def _utc(year: int, month: int, day: int = 15, hour: int = 12) -> int:
+    """UTC epoch seconds for a calendar date in tests."""
+    return int(datetime(year, month, day, hour, tzinfo=timezone.utc).timestamp())
 
 
 def play(at: int = T0, *, counted: bool = True, **track: Any) -> Play:
@@ -51,42 +58,117 @@ class TallyTest(unittest.TestCase):
             play(release_name="Another Almanac", track_name="Tidewater"),
             play(artist_name="An Invented Other Band"),
         ])  # fmt: skip
-        self.assertEqual(tally.facts(NAMES), Facts(2, 3, 4, T0 + 10))
+        expected_tracks = {
+            ln_names.name_key(TITLE): 2,
+            ln_names.name_key("Tidewater"): 1,
+        }
+        self.assertEqual(
+            tally.facts(NAMES, now=T0 + 50),
+            Facts(2, 3, 4, T0 + 10, (0,) * 11 + (2,), expected_tracks),
+        )
 
     def test_names_match_by_the_store_s_name_key(self) -> None:
         tally = rl_facts.tally_plays([
             play(artist_name="the paper lanterns", release_name="SALTWATER ALMANAC",
                  track_name="Harbor  Lights at Noon"),
         ])  # fmt: skip
-        self.assertEqual(tally.facts(NAMES), Facts(1, 1, 1, T0))
+        self.assertEqual(
+            tally.facts(NAMES, now=T0),
+            Facts(1, 1, 1, T0, (0,) * 11 + (1,), {ln_names.name_key(TITLE): 1}),
+        )
 
     def test_a_track_with_no_album_has_no_album_count(self) -> None:
         tally = rl_facts.tally_plays([play(release_name=None), play()])
         alone = TrackNames(ARTIST, None, TITLE)
-        self.assertEqual(tally.facts(alone), Facts(1, None, 2, T0))
-        self.assertEqual(tally.facts(TrackNames(ARTIST, "", TITLE)).album, None)
+        self.assertEqual(
+            tally.facts(alone, now=T0), Facts(1, None, 2, T0, (0,) * 11 + (1,), {})
+        )
+        blank = tally.facts(TrackNames(ARTIST, "", TITLE), now=T0)
+        self.assertIsNone(blank.album)
+        self.assertEqual(blank.album_tracks, {})
 
     def test_a_track_never_counted_has_no_first_play(self) -> None:
         tally = rl_facts.tally_plays([play(counted=False)])
-        self.assertEqual(tally.facts(NAMES), Facts(0, 0, 0, None))
+        self.assertEqual(
+            tally.facts(NAMES, now=T0), Facts(0, 0, 0, None, (0,) * 12, {})
+        )
 
     def test_a_play_whose_names_are_not_text_reads_as_blank(self) -> None:
         tally = rl_facts.tally_plays([play(artist_name=7, track_name=["x"])])
-        self.assertEqual(tally.facts(TrackNames("", ALBUM, "")), Facts(1, 1, 1, T0))
+        self.assertEqual(
+            tally.facts(TrackNames("", ALBUM, ""), now=T0),
+            Facts(1, 1, 1, T0, (0,) * 11 + (1,), {"": 1}),
+        )
+
+    def test_monthly_buckets_span_trailing_twelve_utc_months_across_year_boundary(
+        self,
+    ) -> None:
+        now = _utc(2026, 3, 20)
+        plays = [
+            play(_utc(2025, 3, 31, 23)),  # 12 months ago -> excluded
+            play(_utc(2025, 4, 1, 0)),  # 11 months ago -> index 0
+            play(_utc(2025, 12, 31, 23)),  # Dec 2025 -> index 8
+            play(_utc(2026, 1, 1, 0)),  # Jan 2026 -> index 9
+            play(_utc(2026, 1, 10)),  # Jan 2026 -> index 9
+            play(_utc(2026, 3, 1)),  # Mar 2026 -> index 11
+            play(_utc(2026, 3, 15), counted=False),  # uncounted -> excluded
+            play(_utc(2026, 3, 15), track_name="Tidewater"),  # other track -> excluded
+            play(_utc(2026, 4, 1)),  # future month -> excluded
+        ]
+        table = rl_facts.FactsTable(read=lambda: plays, signature=lambda: ("m",))
+        facts = table.answer(NAMES, now=now)
+        assert facts is not None
+        self.assertEqual(facts.monthly, (1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 1))
+        self.assertEqual(
+            facts.album_tracks,
+            {ln_names.name_key(TITLE): 7, ln_names.name_key("Tidewater"): 1},
+        )
+
+    def test_monthly_is_all_zeros_and_album_tracks_empty_when_unplayed(self) -> None:
+        table = rl_facts.FactsTable(read=lambda: [], signature=lambda: ("empty",))
+        facts = table.answer(NAMES, now=_utc(2026, 3, 20))
+        assert facts is not None
+        self.assertEqual(facts.monthly, (0,) * 12)
+        self.assertEqual(facts.album_tracks, {})
 
 
 class FactsJsonTest(unittest.TestCase):
     def test_the_answer_carries_every_count(self) -> None:
+        monthly = (1, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 6)
+        album_tracks = {"harbor lights at noon": 12, "tidewater": 4}
+        self.assertEqual(
+            rl_answers.facts_json(Facts(12, 48, 130, T0, monthly, album_tracks)),
+            {
+                "format": 1,
+                "track": 12,
+                "album": 48,
+                "artist": 130,
+                "first_played": T0,
+                "monthly": list(monthly),
+                "album_tracks": album_tracks,
+            },
+        )
+
+    def test_defaults_serialize_to_zero_monthly_and_empty_album_tracks(self) -> None:
         self.assertEqual(
             rl_answers.facts_json(Facts(12, 48, 130, T0)),
-            {"format": 1, "track": 12, "album": 48, "artist": 130,
-             "first_played": T0},
-        )  # fmt: skip
+            {
+                "format": 1,
+                "track": 12,
+                "album": 48,
+                "artist": 130,
+                "first_played": T0,
+                "monthly": [0] * 12,
+                "album_tracks": {},
+            },
+        )
 
     def test_none_is_sent_as_null(self) -> None:
         answer = rl_answers.facts_json(Facts(0, None, 0, None))
         self.assertIsNone(answer["album"])
         self.assertIsNone(answer["first_played"])
+        self.assertEqual(answer["monthly"], [0] * 12)
+        self.assertEqual(answer["album_tracks"], {})
 
 
 class TableTest(unittest.TestCase):
@@ -139,7 +221,10 @@ class TableTest(unittest.TestCase):
         self.assertIsNone(self.table.answer(NAMES))  # not tried again until a change
         self.assertEqual((self.reads, self.problems), (1, ["OperationalError"]))
         self.plays, self.signature = [play()], ("b",)
-        self.assertEqual(self.table.answer(NAMES), Facts(1, 1, 1, T0))
+        self.assertEqual(
+            self.table.answer(NAMES, now=T0),
+            Facts(1, 1, 1, T0, (0,) * 11 + (1,), {ln_names.name_key(TITLE): 1}),
+        )
 
 
 class StoreReadTest(unittest.TestCase):
@@ -176,12 +261,18 @@ class StoreReadTest(unittest.TestCase):
     def test_the_store_s_counted_plays_are_read(self) -> None:
         self.ingest(self.listen(T0, 200), self.listen(T0 + 600, 20))
         table = rl_facts.FactsTable.for_store(self.paths, on_problem=self.fail)
-        self.assertEqual(table.answer(NAMES), Facts(1, 1, 1, T0))
+        self.assertEqual(
+            table.answer(NAMES, now=T0),
+            Facts(1, 1, 1, T0, (0,) * 11 + (1,), {ln_names.name_key(TITLE): 1}),
+        )
         before = rl_facts.store_signature(self.paths)()
         self.assertIsNotNone(before[0])
         self.ingest(self.listen(T0 + 1200, 250))
         self.assertNotEqual(rl_facts.store_signature(self.paths)(), before)
-        self.assertEqual(table.answer(NAMES), Facts(2, 2, 2, T0))
+        self.assertEqual(
+            table.answer(NAMES, now=T0 + 1200),
+            Facts(2, 2, 2, T0, (0,) * 11 + (2,), {ln_names.name_key(TITLE): 2}),
+        )
 
     def test_a_store_of_another_schema_is_refused(self) -> None:
         self.ingest(self.listen(T0, 200))
@@ -221,7 +312,15 @@ class FactsRouteTest(fx.ServerCase):
         key = self.shown_key(self.track())
         self.assertEqual(
             self.read(f"/track-facts/{key}").json(),
-            {"format": 1, "track": 0, "album": 0, "artist": 0, "first_played": None},
+            {
+                "format": 1,
+                "track": 0,
+                "album": 0,
+                "artist": 0,
+                "first_played": None,
+                "monthly": [0] * 12,
+                "album_tracks": {},
+            },
         )
 
     def test_a_store_never_read_is_503_not_zero_plays(self) -> None:

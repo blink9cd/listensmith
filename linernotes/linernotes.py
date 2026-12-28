@@ -2,10 +2,11 @@
 
 `python listensmith.py linernotes <command>`, or this file run directly, as launchd runs
 it. The commands are `bulk`, `watch`, `fetch`, `review`,
-`override`, `show`, `status`, `install`, and `uninstall`; what each does is in
-`src/ln_cli.py` (and `src/ln_cli_override.py`) and in `linernotes.md`, and this file
-holds only the parser and `main`. A refusal any command meets is one `ERROR:` line and
-the command's refusal exit; any other exception is a bug and propagates.
+`override`, `show`, `list`, `status`, `install`, and `uninstall`; what each does is in
+`src/ln_cli.py` (and `src/ln_cli_override.py`, `src/ln_cli_browse.py`) and in
+`linernotes.md`, and this file holds only the parser and `main`. A refusal any command
+meets is one `ERROR:` line and the command's refusal exit; any other exception is a bug
+and propagates.
 
 The role's modules live in the private `src/` folder beside this file, with the `ln_`
 prefix. Importing this module puts `src/` on `sys.path`, and `ln_libs` there puts the
@@ -33,6 +34,7 @@ import launchd_agent  # noqa: E402 - on sys.path once ln_libs is imported
 import ln_agents  # noqa: E402 - on sys.path above
 import ln_cache  # noqa: E402 - on sys.path above
 import ln_cli  # noqa: E402 - on sys.path above
+import ln_cli_browse  # noqa: E402 - on sys.path above
 import ln_cli_override  # noqa: E402 - on sys.path above
 import ln_host  # noqa: E402 - on sys.path above
 import ln_overrides  # noqa: E402 - on sys.path above
@@ -63,7 +65,7 @@ _TOP_EXITS: Final = (
     "Exit codes: 0 done; 1 a finding (a failed artist, or a refusal by override, fetch "
     "--mbid, or fetch --artist) or, for status, needs attention; 2 could not run, "
     "refused by any other command, or, for status, cannot judge, not installed "
-    "included."
+    "included; 75 status only ran out of time."
 )
 
 _Commands: TypeAlias = "argparse._SubParsersAction[stdio_utf8.EscapingArgumentParser]"
@@ -139,12 +141,17 @@ def _add_run_commands(commands: _Commands) -> None:
 
 def _add_owner_commands(commands: _Commands) -> None:
     """review, override, and show."""
-    _subparser(
+    review = _subparser(
         commands, "review",
         "list the unsure artists, albums and songs, and missed covers, with answers",
         ln_cli.run_review, refusal=ln_cli.EXIT_CANNOT,
         exits="0 listed (an empty list included); 2 could not run.",
     )  # fmt: skip
+    review.add_argument(
+        "--json",
+        action="store_true",
+        help="print the pending review items as one JSON object, for a program",
+    )
     override = _subparser(
         commands, "override",
         "record your own answer for an artist, album, song or cover",
@@ -196,11 +203,67 @@ def _add_owner_commands(commands: _Commands) -> None:
         help="the jpg, png, or webp for --cover-key",
     )
     show = _subparser(
-        commands, "show", "print what is held for an artist, overrides applied",
-        ln_cli.run_show, refusal=ln_cli.EXIT_CANNOT,
-        exits="0 shown; 1 not held; 2 could not run.",
-    )  # fmt: skip
+        commands,
+        "show",
+        "print what is held for an artist, album, or song, overrides applied",
+        ln_cli_browse.run_show,
+        refusal=ln_cli.EXIT_CANNOT,
+        exits="0 shown; 1 not held; 2 could not run or invalid options.",
+    )
     show.add_argument("--artist", required=True, metavar="NAME", help="the artist")
+    show.add_argument(
+        "--album",
+        metavar="TITLE",
+        help="the album (with --artist for an album, or with --title for a song)",
+    )
+    show.add_argument(
+        "--title",
+        metavar="SONG",
+        help="the song title (with --artist, and optionally --album)",
+    )
+    show.add_argument(
+        "--json",
+        action="store_true",
+        help="print the record as one JSON object, for a program",
+    )
+    list_cmd = _subparser(
+        commands,
+        "list",
+        "list cached and override-only artists, albums, and songs",
+        ln_cli_browse.run_list,
+        refusal=ln_cli.EXIT_CANNOT,
+        exits="0 listed (empty included); 2 could not run or invalid options.",
+    )
+    list_cmd.add_argument(
+        "--kind",
+        choices=ln_cli_browse.LIST_KINDS,
+        default="all",
+        help="which record kinds to include",
+    )
+    list_cmd.add_argument(
+        "--state",
+        choices=ln_cli_browse.LIST_STATES,
+        default="all",
+        help="filter by effective state",
+    )
+    list_cmd.add_argument(
+        "--query",
+        default="",
+        metavar="TEXT",
+        help="case-insensitive substring filter across display names",
+    )
+    list_cmd.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        metavar="N",
+        help="maximum entries per kind; 0 means unlimited",
+    )
+    list_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="print the listing as one JSON object, for a program",
+    )
 
 
 def _add_admin_commands(commands: _Commands) -> None:
@@ -209,7 +272,7 @@ def _add_admin_commands(commands: _Commands) -> None:
         commands, "status", "show linernotes' health",
         ln_cli.run_status, refusal=ln_cli.EXIT_CANNOT,
         exits="0 healthy; 1 needs attention; 2 not installed or cannot judge; "
-        "--session-check always 0.",
+        "75 only ran out of time; --session-check always 0.",
     )  # fmt: skip
     # One form is for a person and one for a program, so argparse refuses the pair.
     forms = status.add_mutually_exclusive_group()

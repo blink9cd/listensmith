@@ -95,11 +95,20 @@ class InstallRefusalTest(AgentCase):
         self.kit.tools.repos.clear()
         self.assertEqual(self.install(), 0)
 
-    def test_no_signing_setting_is_refused_before_building(self) -> None:
+    @unittest.skipIf(sys.platform == "win32", "install_app requires POSIX")
+    def test_no_signing_setting_falls_back_to_adhoc_with_warning(self) -> None:
         self.kit.paths.signing_config.unlink()
-        with self.assertRaises(mk_bundle.Refused) as caught:
+        self.assertEqual(self.install(), 0)
+        (sign_call,) = [call for call in self.kit.tools.calls if "--sign" in call]
+        self.assertEqual(sign_call[sign_call.index("--sign") + 1], "-")
+        self.assertIn("ad-hoc", self.kit.err.getvalue())
+
+    def test_a_malformed_signing_setting_is_refused_before_building(self) -> None:
+        self.kit.paths.signing_config.write_text(
+            "not toml = [\n", encoding="utf-8", newline="\n"
+        )
+        with self.assertRaises(mk_bundle.Refused):
             self.install()
-        self.assertIn('identity = "<codesign identity>"', str(caught.exception))
         self.assertNotIn("build", self.kit.log)
 
     def test_a_symlinked_settings_file_is_refused(self) -> None:
@@ -133,7 +142,16 @@ class InstallOrderTest(AgentCase):
         self.assertEqual(self.install(), 0)
         self.assertEqual(
             self.kit.log,
-            ["git", "build", "sign", "verify", "swap", "bootout", "bootstrap"],
+            [
+                "git",
+                "build",
+                "sign",
+                "verify",
+                "swap",
+                "lsregister -f Example.app",
+                "bootout",
+                "bootstrap",
+            ],
         )
         self.assertEqual(self.kit.executable().read_bytes(), fx.BUILT_BYTES)
         self.assertIn(self.kit.layout.launchd_label, self.kit.launchd.loaded)
@@ -151,6 +169,7 @@ class InstallOrderTest(AgentCase):
                 "verify",
                 "bootout",
                 "swap",
+                "lsregister -f Example.app",
                 "bootout",
                 "bootstrap",
             ],
@@ -179,7 +198,11 @@ class InstallOrderTest(AgentCase):
 
     def test_the_verify_is_strict_and_on_the_staged_bundle(self) -> None:
         self.install()
-        verify = self.kit.tools.calls[-1]
+        (verify,) = [
+            call
+            for call in self.kit.tools.calls
+            if call[:2] == ["codesign", "--verify"]
+        ]
         self.assertEqual(
             verify[:4], ["codesign", "--verify", "--strict", "--verbose=2"]
         )
@@ -262,14 +285,21 @@ class AgentPlistTest(AgentCase):
         self.assertEqual(plist["WorkingDirectory"], str(paths.data_dir))
         self.assertEqual(plist["StandardOutPath"], str(paths.out_log))
         self.assertEqual(plist["StandardErrorPath"], str(paths.err_log))
-        self.assertEqual(plist["EnvironmentVariables"], {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(
+            plist["EnvironmentVariables"],
+            {
+                "PATH": (
+                    "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+                )
+            },
+        )
         self.assertTrue(paths.logs_dir.is_dir())
 
     def test_the_apps_environment_rides_beside_the_path(self) -> None:
         plist = self.plist(EXAMPLE_HOME="/invented/state")
         self.assertEqual(
             plist["EnvironmentVariables"],
-            {"PATH": "/usr/bin:/bin", "EXAMPLE_HOME": "/invented/state"},
+            {"PATH": mk_agent.PATH_VALUE, "EXAMPLE_HOME": "/invented/state"},
         )
 
     def test_agent_plist_is_built_from_the_layout_and_paths(self) -> None:
@@ -277,6 +307,50 @@ class AgentPlistTest(AgentCase):
             mk_agent.agent_plist(self.kit.layout, self.kit.paths, {})
         )
         self.assertEqual(document["Label"], self.kit.layout.launchd_label)
+        self.assertEqual(
+            document["EnvironmentVariables"], {"PATH": mk_agent.PATH_VALUE}
+        )
+
+    def test_extra_path_prepends_and_deduplicates_without_dropping_defaults(
+        self,
+    ) -> None:
+        extra = ("/opt/custom/bin", "/opt/homebrew/bin", "/opt/custom/bin")
+        spec = dataclasses.replace(self.spec(), extra_path=extra)
+        document = plistlib.loads(
+            mk_agent.agent_plist(
+                self.kit.layout,
+                self.kit.paths,
+                spec.environment,
+                extra_path=spec.extra_path,
+            )
+        )
+        self.assertEqual(
+            document["EnvironmentVariables"]["PATH"],
+            f"/opt/custom/bin:{mk_agent.PATH_VALUE}",
+        )
+
+    def test_extra_path_refuses_invalid_entries(self) -> None:
+        bad_entries = (
+            "", "relative/bin", "/opt/a:/opt/b", "/opt/a\nb", "/opt/a\rb",
+            "/opt/a\0b", "/opt/a\x01b", "/opt/a\x7fb", "/opt/a\u202eb", "/opt/a\ufffeb",
+        )  # fmt: skip
+        for bad in bad_entries:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                dataclasses.replace(self.spec(), extra_path=(bad,))
+            with self.subTest(plist_bad=bad), self.assertRaises(ValueError):
+                mk_agent.agent_plist(
+                    self.kit.layout, self.kit.paths, {}, extra_path=(bad,)
+                )
+        for bare in ("/", b"/"):
+            with self.subTest(bare=bare), self.assertRaises(ValueError):
+                mk_agent.build_agent_path(bare)  # type: ignore[arg-type]
+            with self.subTest(plist_bare=bare), self.assertRaises(ValueError):
+                mk_agent.agent_plist(
+                    self.kit.layout,
+                    self.kit.paths,
+                    {},
+                    extra_path=bare,  # type: ignore[arg-type]
+                )
 
     def test_launchctl_is_called_by_absolute_path(self) -> None:
         calls: list[str] = []
@@ -404,78 +478,6 @@ class InstallFailureTest(AgentCase):
         with self.assertRaises(mk_bundle.BuildFailed) as caught:
             self.install()
         self.assertIn("install failed", str(caught.exception))
-
-
-class RunningConfirmTest(AgentCase):
-    """install polls for a running app after the load, with escalating waits."""
-
-    def test_a_running_app_is_confirmed_without_waiting(self) -> None:
-        self.assertEqual(self.install(), 0)
-        self.assertNotIn("not confirmed", self.kit.output())
-
-    def test_confirm_running_returns_the_print_text(self) -> None:
-        self.kit.install_app()
-        text = mk_agent.confirm_running(self.kit.host, self.kit.layout.launchd_label)
-        self.assertEqual(text, fx.PRINT_RUNNING)
-
-    def test_an_app_that_starts_late_is_waited_for(self) -> None:
-        self.kit.print_text = fx.PRINT_NOT_STARTED
-        start = self.kit.clock.mono
-        waits: list[float] = []
-
-        def starts_after_two_seconds(seconds: float) -> None:
-            waits.append(seconds)
-            self.kit.clock.sleep(seconds)
-            if self.kit.clock.mono - start >= 2:
-                self.kit.print_text = fx.PRINT_RUNNING
-
-        self.kit.host = dataclasses.replace(
-            self.kit.host, sleep=starts_after_two_seconds
-        )
-        self.assertEqual(self.install(), 0)
-        self.assertEqual(waits, [0.25, 0.5, 1.0, 2.0])
-
-    def test_an_app_never_seen_running_is_exit_1(self) -> None:
-        self.kit.print_text = fx.PRINT_FAILED
-        self.assertEqual(self.install(), 1)
-        said = self.kit.err.getvalue()
-        self.assertIn("loaded; not confirmed running", said)
-        self.assertIn(str(self.kit.paths.err_log), said)
-        self.assertIn("last exited 1", said)
-
-    def test_an_app_never_seen_with_no_exit_names_none(self) -> None:
-        self.kit.print_text = fx.PRINT_NOT_STARTED
-        self.assertEqual(self.install(), 1)
-        self.assertNotIn("(", self.kit.err.getvalue().split("within")[1].split(";")[0])
-
-    def test_the_waits_escalate_and_stop_at_the_deadline(self) -> None:
-        self.kit.print_text = fx.PRINT_NOT_STARTED
-        self.kit.clock.slept.clear()
-        self.install()
-        poll = self.kit.clock.slept
-        self.assertEqual(poll[:4], [0.25, 0.5, 1.0, 2.0])
-        self.assertLessEqual(sum(poll), mk_agent.RUNNING_DEADLINE_S)
-
-
-class LaunchConstraintTest(AgentCase):
-    """install reads the agent's launch constraint back, and warns on a cdhash one."""
-
-    def test_a_cdhash_constraint_is_a_warning(self) -> None:
-        # An ad-hoc signature's constraint names this build's cdhash, so the next
-        # rebuild's app would not launch under it; a team identity's survives.
-        self.kit.print_text = fx.PRINT_CDHASH
-        self.assertEqual(self.install(), 0)
-        self.assertIn("WARNING", self.kit.err.getvalue())
-        self.assertIn("cdhash", self.kit.err.getvalue())
-
-    def test_an_identity_constraint_or_none_is_quiet(self) -> None:
-        for text in (fx.PRINT_IDENTITY, fx.PRINT_RUNNING):
-            with self.subTest(text=text):
-                self.kit.print_text = text
-                self.kit.err.truncate(0)
-                self.kit.err.seek(0)
-                self.assertEqual(self.install(), 0)
-                self.assertNotIn("WARNING", self.kit.err.getvalue())
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

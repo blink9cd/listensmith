@@ -43,6 +43,7 @@ import rl_resources
 import rl_server
 import rl_serving
 import rl_status
+import rl_win_agent
 from ln_http import Fetcher
 from rl_events import Hub
 from rl_feed import Feed
@@ -62,10 +63,6 @@ EXIT_OK: Final = 0
 EXIT_CANNOT: Final = 2
 #: The live page's folder: `live/` in the listensmith project, two levels above `src/`.
 LIVE_DIR: Final = Path(__file__).resolve().parents[2] / "live"
-NOT_INSTALLED: Final = (
-    f"not installed: no {rl_config.CONFIG_NAME}; "
-    f"run `{contract.DISPATCHER_COMMAND} relay install` first"
-)
 
 Command = Callable[[Host, argparse.Namespace], int]
 
@@ -80,7 +77,7 @@ class BuildServer(Protocol):
         bind: str,
         token: str,
         relay: Relay,
-        local_name: str,
+        local_name: str | None,
         static: dict[str, tuple[bytes, str]],
         log: TextIO,
         health: rl_health.StatusBoard,
@@ -170,10 +167,8 @@ def serve(  # pragma: only-on posix
 
     `bind` None listens where the config's `bind` says, as the agent's `serve` does.
     """
-    config = rl_config.load_config(host.home, host.run)
-    if config is None:
-        complain(host, NOT_INSTALLED)
-        return EXIT_CANNOT
+    loaded = rl_config.load_config(host.home, host.run)
+    config = rl_config.default_serve_config() if loaded is None else loaded
     token = store_token.read_token(store_token.token_path(host.home), uid=host.uid)
     try:
         static = rl_resources.load_static(LIVE_DIR, rl_resources.STATIC_FILES)
@@ -217,8 +212,34 @@ def run_serve(host: Host, args: argparse.Namespace) -> int:  # pragma: only-on p
     return serve(host, bind=args.bind, fetch=fetch)
 
 
+def _unsupported_windows_install_flags(
+    args: argparse.Namespace,
+) -> list[str]:  # pragma: only-on posix
+    """Return any macOS-only `install` flags passed on Windows."""
+    return [
+        flag
+        for flag, present in (
+            ("--music-root", bool(args.music_root)),
+            ("--local-name", args.local_name is not None),
+            ("--bind", args.bind is not None),
+            ("--scrobbler", args.scrobbler is not None),
+        )
+        if present
+    ]
+
+
 def run_install(host: Host, args: argparse.Namespace) -> int:  # pragma: only-on posix
     """Build the app, write the config and load the agent; print the app, bind, and page."""
+    if host.platform == "win32":
+        unsupported = _unsupported_windows_install_flags(args)
+        if unsupported:
+            complain(
+                host,
+                f"relay install on Windows does not support {', '.join(unsupported)}; "
+                "configure relay.toml directly",
+            )
+            return EXIT_CANNOT
+        return rl_win_agent.install_windows_relay(host)
     rl_agents.install(
         host,
         roots=args.music_root or (),
@@ -240,6 +261,8 @@ def run_uninstall(
     host: Host, _args: argparse.Namespace
 ) -> int:  # pragma: only-on posix
     """Unload the agent and remove the app; the config stays."""
+    if host.platform == "win32":
+        return rl_win_agent.uninstall_windows_relay(host)
     removed = rl_agents.uninstall(host)
     say(host, f"uninstalled: {rl_agents.LABEL}; config kept")
     if removed:

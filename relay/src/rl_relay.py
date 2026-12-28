@@ -57,13 +57,18 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import rl_libs  # noqa: F401 - puts linernotes' src/ on sys.path before ln_types
+import rl_bg_fetch
 import rl_events
 import rl_feed
 import rl_fetch
+import rl_lookup_prefs
+import rl_lyrics_cache
 import rl_offsets
+import rl_supplement
 import rl_tracks
 from ln_http import Fetcher
 from ln_types import ArtistSeed
@@ -97,13 +102,17 @@ _Signature = tuple[str, NowRecord | None, TrackInfo | None, bool]
 _Play = tuple[PlayerKey, str | None, tuple[str, ...]]
 
 
-def wants_fetch(record: NowRecord, resolved: Resolved) -> bool:
+def wants_fetch(
+    record: NowRecord, resolved: Resolved, *, online_lookup_notes: bool = False
+) -> bool:
     """Whether `record`'s artist goes to the fetch worker.
 
-    Only for a lyricless music track whose artist linernotes holds nothing for, or holds
-    as a failed fetch.
+    By default only for a lyricless music track; when `online_lookup_notes` is enabled,
+    also for tracks with lyrics so the Artist tile fills in on play (item 51).
     """
-    if record.media_type != FETCHED_MEDIA or resolved.lyrics is not None:
+    if record.media_type != FETCHED_MEDIA:
+        return False
+    if resolved.lyrics is not None and not online_lookup_notes:
         return False
     return resolved.artist is None or resolved.artist.state == FAILED_STATE
 
@@ -127,6 +136,8 @@ class Relay:
         clock: Callable[[], float],
         end_tolerance_s: float,
         recent: RecentTable | None = None,
+        lookup_prefs: rl_lookup_prefs.LookupPrefsStore | None = None,
+        lyricsmith_cmd: tuple[str, ...] | None = None,
     ) -> None:
         """A relay showing nothing yet; `clock` is the relay's own wall clock.
 
@@ -150,12 +161,25 @@ class Relay:
         self._worker = worker
         self._clock = clock
         self._end_tolerance_s = end_tolerance_s
+        self.lookup_prefs = (
+            rl_lookup_prefs.LookupPrefsStore(
+                tracks.ln_paths.root.parent / rl_lookup_prefs.PREFS_FILE_NAME
+            )
+            if lookup_prefs is None
+            else lookup_prefs
+        )
+        self.lyricsmith_cmd = (
+            rl_lookup_prefs.discover_lyricsmith()
+            if lyricsmith_cmd is None
+            else lyricsmith_cmd
+        )
         self._lock = threading.Lock()
         self._play: _Play | None = None
         self._resolved: Resolved | None = None
         self._sent: _Signature = ("idle", None, None, False)
-        # When, on the relay's clock, the last view built turns ended; None if it never will.
         self._end_due: float | None = None
+        self._control_guard: tuple[PlayerKey, str | None, float, float] | None = None
+        self._supplements = rl_supplement.SupplementSlot()
 
     @property
     def tracks(self) -> Tracks:
@@ -178,19 +202,53 @@ class Relay:
         if self._worker is not None:
             self._worker.stop()
 
-    def submit(self, record: NowRecord) -> None:
-        """Take a validated `playing_now` record; push when the view changed.
+    def clock_now(self) -> float:
+        """Current relay clock reading (seconds)."""
+        return self._clock()
 
-        The record's track is resolved before the lock is taken, so a slow first
-        read of its files holds up neither the tick nor a new page; `_resolve` under the
-        lock then finds it held. A stop shows no track, so it reads none.
-        """
+    def submit(self, record: NowRecord) -> None:
+        """Take a validated `playing_now` record; push when the view changed."""
+        import rl_control
+
         if record.state != STOPPED:
             self._tracks.resolve(record)
         with self._lock:
             now = self._clock()
+            if rl_control.is_stale_after_control(self._control_guard, record, now):
+                return
             self._feed.accept(record, now)
             self._publish(self._frame_if_changed(self._settle(now)))
+
+    def apply_control(self, action: str, position_seconds: float | None = None) -> None:
+        """Apply a confirmed `seek`/`playpause` to the followed record and push `now`."""
+        import rl_control
+
+        rl_control.apply_to_relay(self, action, position_seconds)
+
+    def accept_supplement(self, supplement: rl_supplement.Supplement) -> None:
+        """Store `supplement`; merge and push `now` immediately if it matches the active play."""
+        with self._lock:
+            now = self._clock()
+            self._feed.advance(now)
+            state = self._feed.shown(now)
+            record = self._feed.followed()
+            if (
+                state != "idle"
+                and record is not None
+                and record.play_id == supplement.play_id
+            ):
+                self._supplements.activate(supplement)
+                identity = rl_tracks.track_identity(record)
+                rl_lyrics_cache.patch_track(
+                    self._tracks,
+                    identity,
+                    lambda r: rl_supplement.merge_supplement(
+                        r, supplement, record.artist, record.title
+                    ),
+                )
+                self._publish(self._frame_if_changed(self._settle(now)))
+            else:
+                self._supplements.record_pending(supplement)
 
     def tick(self) -> None:
         """Settle the feed at the relay's time; push when the view changed."""
@@ -263,6 +321,9 @@ class Relay:
         state = self._feed.shown(now)
         record = self._feed.followed()
         if state == "idle" or record is None:
+            if self._play is not None:
+                self._play = self._resolved = None
+                self._supplements.clear()
             return View("idle", 0.0, 1.0, None, None, False)
         resolved = self._resolve(record)
         arrived = self._feed.arrival_of(record.player)
@@ -280,10 +341,73 @@ class Relay:
         self._end_due = None if remaining is None else now + remaining
         return rl_feed.is_ended(record, position, tolerance)
 
+    def mark_never_search(self, key: str) -> bool:
+        """Mark `key` never-search, clear auto-fetched lyrics only, and push `now`."""
+        held = self._tracks.held_track(key)
+        if held is None:
+            return False
+        identity, _resolved = held
+        self._tracks.lyrics_cache.mark_never_search(identity)
+        rl_lyrics_cache.patch_track(
+            self._tracks,
+            identity,
+            lambda r: (
+                replace(r, lyrics=None, lyrics_cached=False) if r.lyrics_cached else r
+            ),
+        )
+        with self._lock:
+            if self._resolved is not None and self._resolved.key == key:
+                self._publish(self._frame_if_changed(self._settle(self._clock())))
+        return True
+
+    def _submit_extra_lookups(
+        self,
+        record: NowRecord,
+        resolved: Resolved,
+        identity: tuple[str, ...],
+        prefs: rl_lookup_prefs.LookupPrefs,
+    ) -> None:
+        """Queue optional background lyrics and album notes fetches."""
+        if self._worker is None or record.media_type != FETCHED_MEDIA:
+            return
+        if (
+            prefs.auto_fetch_lyrics
+            and resolved.lyrics is None
+            and self.lyricsmith_cmd is not None
+            and not self._tracks.lyrics_cache.is_never_search(identity)
+        ):
+            cmd = self.lyricsmith_cmd
+            key = f"lyrics:{rl_lyrics_cache.identity_hash(identity)}"
+            self._worker.submit_task(
+                key, lambda: self._fetch_lyrics_bg(cmd, record, identity)
+            )
+        if prefs.online_lookup_notes and record.album and resolved.album is None:
+            album = record.album
+            key = f"album:{rl_lyrics_cache.identity_hash(('album', record.artist, album))}"
+            self._worker.submit_task(
+                key, lambda: self._fetch_album_bg(record.artist, album, identity)
+            )
+
+    def _fetch_lyrics_bg(
+        self, cmd: tuple[str, ...], record: NowRecord, identity: tuple[str, ...]
+    ) -> None:
+        """Run `lyricsmith fetch` in the background, cache result, and push SSE `now`."""
+        rl_bg_fetch.fetch_lyrics_bg(self, cmd, record, identity)
+
+    def _fetch_album_bg(
+        self, artist: str, album: str, identity: tuple[str, ...]
+    ) -> None:
+        """Run `ln_read.fetch_album_now` in the background and refresh the held track."""
+        rl_bg_fetch.fetch_album_bg(self, artist, album, identity)
+
+    def _fetch_cover_bg(self, record: NowRecord, identity: tuple[str, ...]) -> None:
+        """Run `ln_read.fetch_cover_now` in the background, patch `Tracks`, and push `now`."""
+        rl_bg_fetch.fetch_cover_bg(self, record, identity)
+
     def _resolve(self, record: NowRecord) -> Resolved:
         """The followed record's track: read on a new track, else the table's newest copy.
 
-        A new play hands a lyricless track's artist to the worker (`wants_fetch`).
+        A new play hands eligible lookups to the worker (`wants_fetch`, lyrics, album notes, covers).
         """
         identity = rl_tracks.track_identity(record)
         held = self._resolved
@@ -293,9 +417,25 @@ class Relay:
         else:
             resolved = self._tracks.resolve(record)
         play: _Play = (record.player, record.play_id, identity)
-        if play != self._play and self._worker is not None:
-            if wants_fetch(record, resolved):
-                self._worker.submit(seed_of(record))
+        if play != self._play:
+            supp = self._supplements.on_new_play(record.play_id)
+            if supp is not None:
+                merged = rl_supplement.merge_supplement(
+                    resolved, supp, record.artist, record.title
+                )
+                if merged is not resolved:
+                    rl_lyrics_cache.patch_track(
+                        self._tracks, identity, lambda _r: merged
+                    )
+                    resolved = merged
+            if self._worker is not None:
+                prefs = self.lookup_prefs.get()
+                if wants_fetch(
+                    record, resolved, online_lookup_notes=prefs.online_lookup_notes
+                ):
+                    self._worker.submit(seed_of(record))
+                self._submit_extra_lookups(record, resolved, identity, prefs)
+                rl_bg_fetch.submit_cover_fetch(self, record, resolved, identity)
         self._play, self._resolved = play, resolved
         return resolved
 

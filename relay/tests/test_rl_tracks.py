@@ -136,14 +136,19 @@ class IdentityTest(unittest.TestCase):
         record = stream(catalog_id=CATALOG_ID, title=TITLE)
         self.assertEqual(
             rl_tracks.track_identity(record),
-            ("stream", CATALOG_ID, ARTIST, ALBUM, TITLE),
+            ("stream", "", CATALOG_ID, ARTIST, ALBUM, TITLE),
         )
 
     def test_a_stream_without_ids_uses_empty_text(self) -> None:
         record = stream(album=None, title=TITLE)
         self.assertEqual(
-            rl_tracks.track_identity(record), ("stream", "", ARTIST, "", TITLE)
+            rl_tracks.track_identity(record), ("stream", "", "", ARTIST, "", TITLE)
         )
+
+    def test_streams_with_different_providers_have_distinct_identities(self) -> None:
+        sp = stream(catalog_provider="spotify", catalog_id="id1", title=TITLE)
+        yt = stream(catalog_provider="youtube_music", catalog_id="id1", title=TITLE)
+        self.assertNotEqual(rl_tracks.track_identity(sp), rl_tracks.track_identity(yt))
 
 
 class MintTest(unittest.TestCase):
@@ -287,6 +292,19 @@ class LocalFileTest(TracksCase):
     def test_a_stream_takes_the_held_cover(self) -> None:
         self.hold_cover(JPEG.data)
         self.assertEqual(self.tracks.resolve(stream()).art, JPEG)
+
+    def test_a_provider_stream_resolves_its_provider_cover(self) -> None:
+        webp = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00\x00\x00\x00\x00"
+        key = ln_names.catalog_cover_key("sp123", "spotify")
+        self.paths.covers.mkdir(parents=True, exist_ok=True)
+        (self.paths.covers / f"{key}.webp").write_bytes(webp)
+        conn = ln_cache.open_cache(self.paths.cache_db)
+        try:
+            ln_cache.put_cover(conn, key=key, state="held", now=NOW, file=f"{key}.webp")
+        finally:
+            conn.close()
+        rec = stream(catalog_provider="spotify", catalog_id="sp123")
+        self.assertEqual(self.tracks.resolve(rec).art, Art(webp, "image/webp"))
 
     def test_a_stream_with_nothing_held_has_nothing(self) -> None:
         resolved = self.tracks.resolve(stream())

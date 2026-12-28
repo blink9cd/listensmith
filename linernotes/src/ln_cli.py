@@ -1,7 +1,8 @@
 """What each of linernotes' commands does, given a `Host` and its parsed options.
 
-`linernotes.py` builds the parser and calls one of these; `override` alone lives in
-`ln_cli_override`. Each returns its exit code. A refusal the modules raise (a
+`linernotes.py` builds the parser and calls one of these; `override` lives in
+`ln_cli_override`, and `show` and `list` live in `ln_cli_browse`. Each returns its exit
+code. A refusal the modules raise (a
 `ConfigError`, `OverrideError`, `CacheError`, `InstallError` or `LaunchdError`) is left
 to `linernotes.main`, which prints it as one `ERROR:` line and returns the command's
 refusal exit. A refusal of an option's value names the option, never the value.
@@ -30,6 +31,7 @@ import ln_read
 import ln_run
 import ln_status
 import ln_store_read
+import ln_win_agent
 from ln_host import Host
 from ln_names import artist_key
 from ln_types import ArtistSeed, Context, Overrides, Paths
@@ -251,6 +253,85 @@ def _song_lines(prog: str, row: sqlite3.Row) -> list[str]:
     return lines
 
 
+def _review_json_payload(
+    overrides: Overrides, conn: sqlite3.Connection | None
+) -> dict[str, object]:
+    """Build the structured JSON payload for `review --json`."""
+    artists_out: list[dict[str, object]] = []
+    covers_out: list[dict[str, object]] = []
+    albums_out: list[dict[str, object]] = []
+    songs_out: list[dict[str, object]] = []
+    if conn is not None:
+        artists, covers, albums, songs = ln_cache.review_rows(conn)
+        for row in artists:
+            if not _answered(overrides, row):
+                candidates = ln_cache.candidate_rows(conn, str(row["key"]))
+                artists_out.append(
+                    {
+                        "key": str(row["key"]),
+                        "name": str(row["name"]),
+                        "reason": str(row["reason"] or ""),
+                        "candidates": [
+                            {
+                                "mbid": c.mbid,
+                                "name": c.name,
+                                "disambiguation": c.disambiguation or "",
+                                "matched_albums": list(c.matched_albums),
+                            }
+                            for c in candidates
+                        ],
+                    }
+                )
+        for row in covers:
+            if not ln_overrides.cover_image(
+                overrides.covers, str(row["key"]), row["artist"], row["album"]
+            ):
+                covers_out.append(
+                    {
+                        "key": str(row["key"]),
+                        "artist": None if row["artist"] is None else str(row["artist"]),
+                        "album": None if row["album"] is None else str(row["album"]),
+                        "reason": str(row["reason"] or ""),
+                    }
+                )
+        for row in albums:
+            if not _album_answered(overrides, row):
+                albums_out.append(
+                    {
+                        "key": str(row["key"]),
+                        "artist": str(row["artist"]),
+                        "album": str(row["album"]),
+                        "reason": str(row["reason"] or ""),
+                        "candidates": [
+                            {"mbid": mbid, "label": label}
+                            for mbid, label in _note_candidates(row)
+                        ],
+                    }
+                )
+        for row in songs:
+            if not _song_answered(overrides, row):
+                songs_out.append(
+                    {
+                        "key": str(row["key"]),
+                        "artist": str(row["artist"]),
+                        "title": str(row["title"]),
+                        "album": None if row["album"] is None else str(row["album"]),
+                        "reason": str(row["reason"] or ""),
+                        "candidates": [
+                            {"mbid": mbid, "label": label}
+                            for mbid, label in _note_candidates(row)
+                        ],
+                    }
+                )
+    return {
+        "format": 1,
+        "artists": artists_out,
+        "covers": covers_out,
+        "albums": albums_out,
+        "songs": songs_out,
+    }
+
+
 def run_review(host: Host, args: argparse.Namespace) -> int:
     """List unsure artists, albums and songs with candidates, and missed covers.
 
@@ -260,6 +341,16 @@ def run_review(host: Host, args: argparse.Namespace) -> int:
     paths = paths_of(host)
     overrides = ln_overrides.load(paths)
     conn = ln_store_read.open_readonly(paths.cache_db, timeout=ln_read.READ_TIMEOUT_S)
+    if args.json:
+        try:
+            payload = _review_json_payload(overrides, conn)
+        finally:
+            if conn is not None:
+                conn.close()
+        # Python 3.12 json.dumps leaves DEL (0x7F) unescaped; escape it before `say`
+        # runs `spell_unsafe`, which would turn raw DEL into invalid-JSON `\x7f`.
+        say(host, json.dumps(payload).replace("\x7f", "\\u007f"))
+        return EXIT_OK
     lines: list[str] = []
     if conn is not None:
         try:
@@ -281,44 +372,6 @@ def run_review(host: Host, args: argparse.Namespace) -> int:
         finally:
             conn.close()
     for line in lines or [NOTHING_TO_REVIEW]:
-        say(host, line)
-    return EXIT_OK
-
-
-def _credit_text(info: ln_read.ArtistInfo) -> str | None:
-    """The credit line's value, or None when the photo has no credit."""
-    credit = info.credit
-    if credit is None:
-        return None
-    license_text = credit.license
-    if credit.nonfree and license_text != "non-free":
-        license_text = f"{license_text} (non-free)"
-    parts = (license_text, credit.author, credit.source_url)
-    return "; ".join(part for part in parts if part)
-
-
-def show_lines(paths: Paths, info: ln_read.ArtistInfo) -> list[str]:
-    """What `show` prints for `info`: the photo as a path inside the data folder."""
-    photo = info.photo.relative_to(paths.root).as_posix() if info.photo else None
-    values = (
-        ("artist", info.name), ("state", info.state), ("mbid", info.mbid),
-        ("summary", info.summary), ("page", info.page_url), ("photo", photo),
-    )  # fmt: skip
-    lines = [f"{label}: {value or 'none'}" for label, value in values]
-    credit = _credit_text(info)
-    if credit is not None:
-        lines.append(f"credit: {credit}")
-    return lines
-
-
-def run_show(host: Host, args: argparse.Namespace) -> int:
-    """Print what is held for one artist, overrides applied; 1 when nothing is."""
-    paths = paths_of(host)
-    info = ln_read.artist_info(paths, args.artist)
-    if info is None:
-        say(host, f"not held: {args.artist}")
-        return EXIT_REFUSED
-    for line in show_lines(paths, info):
         say(host, line)
     return EXIT_OK
 
@@ -345,6 +398,10 @@ def run_status(host: Host, args: argparse.Namespace) -> int:
 
 def run_install(host: Host, args: argparse.Namespace) -> int:
     """Write the config when --albums is given, and load the agents asked for."""
+    if host.platform == "win32":
+        return ln_win_agent.install_windows_linernotes(
+            host, albums=args.albums, daily=args.daily
+        )
     had_daily = ln_agents.plist_path(host.home, ln_agents.DAILY_LABEL).exists()
     ln_agents.install(host, albums=args.albums, daily=args.daily)
     if args.daily:
@@ -361,6 +418,8 @@ def run_install(host: Host, args: argparse.Namespace) -> int:
 
 def run_uninstall(host: Host, _args: argparse.Namespace) -> int:
     """Unload both agents; the cache, the overrides and the config stay."""
+    if host.platform == "win32":
+        return ln_win_agent.uninstall_windows_linernotes(host)
     ln_agents.uninstall(host)
     say(host, "uninstalled both agents; cache, overrides and config kept")
     return EXIT_OK

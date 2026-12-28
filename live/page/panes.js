@@ -138,8 +138,30 @@ function placeholder(doc) {
 }
 
 /**
- * The art's frame: the image filling what the caption leaves, or its
- * placeholder.
+ * The decorative vinyl disc behind the cover sleeve, shown only when the
+ * user enables the vinyl-sleeve display preference. Hidden from assistive
+ * technology; carries the same-origin art as its center label.
+ * @param {Document} doc
+ * @param {string} src  same-origin `/art/<key>` path
+ * @returns {HTMLElement}
+ */
+function vinylDisc(doc, src) {
+  const vinyl = element(doc, "div", "art-vinyl");
+  vinyl.setAttribute("aria-hidden", "true");
+  const spin = element(doc, "div", "art-vinyl-spin");
+  const label = /** @type {HTMLImageElement} */ (
+    element(doc, "img", "art-vinyl-label")
+  );
+  label.alt = "";
+  label.src = src;
+  spin.append(label);
+  vinyl.append(spin);
+  return vinyl;
+}
+
+/**
+ * The art's frame: the image filling what the caption leaves (preceded by
+ * the decorative vinyl sleeve when art is shown), or its placeholder.
  * @param {Document} doc
  * @param {View} view
  * @param {string} key
@@ -150,16 +172,21 @@ function placeholder(doc) {
 export function artFrame(doc, view, key, showArt, onMissing) {
   const frame = element(doc, "div", "art-frame");
   if (showArt) {
+    const src = `/art/${encodeURIComponent(key)}`;
+    const vinyl = vinylDisc(doc, src);
     const img = /** @type {HTMLImageElement} */ (element(doc, "img", "art"));
     // The alt text is the record's own words: the album, else the title.
     const track = /** @type {Track} */ (view.track);
     img.alt = track.album || track.title;
-    img.src = `/art/${encodeURIComponent(key)}`;
+    img.src = src;
+    frame.classList.add("has-art");
     img.addEventListener("error", () => {
+      frame.classList.remove("has-art");
+      vinyl.remove();
       onMissing();
       img.replaceWith(placeholder(doc));
     });
-    frame.append(img);
+    frame.append(vinyl, img);
   } else {
     frame.append(placeholder(doc));
   }

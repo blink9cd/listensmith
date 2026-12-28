@@ -53,6 +53,10 @@ def serve_read(handler: RelayHandler, path: str) -> None:
         _serve_static(handler, path[len(LIVE_PREFIX) :])
     elif kind == "events":
         _stream_events(handler)
+    elif kind == "now":
+        handler.send_json(
+            HTTPStatus.OK, view_json(handler.relay_server().relay.current_view())
+        )
     elif kind == "recent":
         handler.send_json(HTTPStatus.OK, handler.relay_server().relay.recent.answer())
     elif kind == "status":

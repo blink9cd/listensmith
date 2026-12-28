@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ListenSmith YouTube Music Options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="container">
+      <h1 class="heading">ListenSmith YouTube Music Options</h1>
+      <p class="intro">
+        Configure your local ListenSmith token and loopback ports. Requests stay
+        on 127.0.0.1.
+      </p>
+
+      <form id="options-form" class="form" novalidate>
+        <div class="field">
+          <label for="token">ListenSmith Token (64 lowercase hex)</label>
+          <input
+            id="token"
+            name="token"
+            type="password"
+            autocomplete="new-password"
+            spellcheck="false"
+            placeholder="64-character lowercase hex token"
+          />
+        </div>
+
+        <div class="port-grid">
+          <div class="field">
+            <label for="store-port">Store Port</label>
+            <input
+              id="store-port"
+              name="storePort"
+              type="number"
+              min="1"
+              max="65535"
+              step="1"
+              value="47831"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="relay-port">Relay Port</label>
+            <input
+              id="relay-port"
+              name="relayPort"
+              type="number"
+              min="1"
+              max="65535"
+              step="1"
+              value="47832"
+              required
+            />
+          </div>
+        </div>
+
+        <div class="port-grid">
+          <div class="field">
+            <label for="device">Device label (optional)</label>
+            <input
+              id="device"
+              name="device"
+              type="text"
+              maxlength="64"
+              placeholder="e.g. Home Desktop"
+            />
+          </div>
+
+          <div class="field">
+            <label for="device-type">Device type (optional)</label>
+            <select id="device-type" name="deviceType">
+              <option value="">Not set</option>
+              <option value="desktop">Desktop</option>
+              <option value="laptop">Laptop</option>
+              <option value="phone">Phone</option>
+              <option value="tablet">Tablet</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="save" class="btn btn-primary" type="submit">Save</button>
+          <button id="test-connection" class="btn btn-secondary" type="button">
+            Test connection
+          </button>
+        </div>
+      </form>
+
+      <div id="status" class="message" role="status" aria-live="polite"></div>
+      <div
+        id="test-result"
+        class="message"
+        role="status"
+        aria-live="polite"
+      ></div>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

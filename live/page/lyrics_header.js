@@ -1,7 +1,7 @@
 // The lyrics header: one line at the top of the Lyrics tile, in the accent
-// color, naming the lyrics' kind and where the song is in them. Synced covers
-// word-timed and line-timed lyrics alike. It follows the song, never a hand
-// scroll, and counts only the lines with words: a blank line draws a mark
+// color, naming the lyrics' kind (word-synced, line-synced, or untimed) and
+// where the song is in them. It follows the song, never a hand scroll, and
+// counts only the lines with words: a blank line draws a mark
 // (timed_list.js), not a line. Pure: the pane writes the text only when it
 // changes, so it moves once per line, or once a second in a countdown.
 import { formatClock } from "./clock.js";
@@ -15,7 +15,8 @@ import { isWordless, shownStamps } from "./timed_list.js";
 export const COUNTDOWN_MIN_MS = 10000;
 
 const MS_PER_SECOND = 1000;
-const SYNCED = "Synced lyrics";
+const WORD_SYNCED = "Word-synced lyrics";
+const LINE_SYNCED = "Line-synced lyrics";
 const UNTIMED = "Untimed lyrics";
 
 /**
@@ -82,6 +83,24 @@ function untimedLineCount(text) {
 }
 
 /**
+ * Whether `lines` carries at least one non-blank word-timed entry.
+ * @param {Line[] | undefined} lines
+ * @returns {boolean}
+ */
+function hasWordTiming(lines) {
+  return (
+    Array.isArray(lines) &&
+    lines.some(
+      (line) =>
+        Array.isArray(line.words) &&
+        line.words.some(
+          (w) => typeof w?.text === "string" && w.text.trim() !== "",
+        ),
+    )
+  );
+}
+
+/**
  * The lyrics header's text for `lyrics` at `ms`, empty for no lyrics.
  * @param {LyricsDoc} lyrics
  * @param {number} ms
@@ -89,7 +108,8 @@ function untimedLineCount(text) {
  */
 export function lyricsHeader(lyrics, ms) {
   if (lyrics.kind === "timed") {
-    return `${SYNCED} · ${timedDetail(lyrics.lines, ms)}`;
+    const label = hasWordTiming(lyrics.lines) ? WORD_SYNCED : LINE_SYNCED;
+    return `${label} · ${timedDetail(lyrics.lines, ms)}`;
   }
   if (lyrics.kind === "untimed") {
     return `${UNTIMED} · ${lineCount(untimedLineCount(lyrics.text))}`;

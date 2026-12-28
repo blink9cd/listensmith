@@ -24,6 +24,32 @@ class HostHelpersTest(unittest.TestCase):
         self.assertNotEqual(version, contract.UNKNOWN_VERSION)
         self.assertEqual(ln_http.user_agent(), f"listensmith-linernotes/{version}")
 
+    def test_cover_guarded_fetcher_routes_cover_hosts_separately(self) -> None:
+        general_calls: list[str] = []
+        cover_calls: list[str] = []
+
+        def general(url: str, _timeout: float) -> bytes:
+            general_calls.append(url)
+            return b"general"
+
+        def cover(url: str, _timeout: float) -> bytes:
+            cover_calls.append(url)
+            return b"cover"
+
+        routed = ln_host.cover_guarded_fetcher(general, cover)
+        self.assertEqual(routed("https://i.scdn.co/image/abc", 1.0), b"cover")
+        self.assertEqual(
+            routed("https://is1-ssl.mzstatic.com/image/thumb/a.jpg", 1.0), b"cover"
+        )
+        self.assertEqual(routed("https://lh3.googleusercontent.com/abc", 1.0), b"cover")
+        self.assertEqual(routed("https://i.ytimg.com/vi/abc/hq.jpg", 1.0), b"cover")
+        self.assertEqual(routed("https://musicbrainz.org/ws/2/artist", 1.0), b"general")
+        self.assertEqual(
+            routed("https://itunes.apple.com/lookup?id=1", 1.0), b"general"
+        )
+        self.assertEqual(len(cover_calls), 4)
+        self.assertEqual(len(general_calls), 2)
+
 
 if __name__ == "__main__":  # pragma: no cover - direct entry
     unittest.main()

@@ -1,9 +1,10 @@
 """Write every SVG the icons art makes into one folder, with a page showing them side by side.
 
 The hand check of the icons tool: each app's icon at full and small detail, the favicon,
-and the home-screen icon's source, written fresh from `ic_art` into `--out`, plus an
-`index.html` laying them out at a few sizes. Nothing in the tree is touched and nothing
-is rendered, so it needs no Inkscape; any browser draws the SVGs.
+the home-screen icon's source and each unbadged app's menu icon, written fresh from `ic_art` and
+`ic_menu` into `--out`, plus an `index.html` laying them out at a few sizes. Nothing in
+the tree is touched and nothing is rendered, so it needs no Inkscape; any browser draws
+the SVGs.
 
 Entry point assumptions: run as a script, as `icon_gallery.md`
 shows; importing it puts the tool's `src/` on `sys.path`.
@@ -24,6 +25,7 @@ sys.path.insert(0, str(_SRC))
 import ic_libs  # noqa: E402, F401 - puts help_formatter on sys.path
 import help_formatter  # noqa: E402 - on sys.path once ic_libs is imported
 import ic_art  # noqa: E402 - on sys.path above
+import ic_menu  # noqa: E402 - on sys.path above
 
 #: The page that shows every drawing.
 INDEX: Final = "index.html"
@@ -41,6 +43,8 @@ def drawings() -> dict[str, str]:
     for app in ic_art.APPS:
         found[f"{app}.svg"] = ic_art.app_icon_svg(app, small=False)
         found[f"{app}-small.svg"] = ic_art.app_icon_svg(app, small=True)
+    for app in ic_art.UNBADGED_APPS:
+        found[f"{app}-menu-icon.svg"] = ic_menu.menu_icon_svg(app)
     return found
 
 

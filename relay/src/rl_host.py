@@ -34,6 +34,7 @@ import app_host
 import launchd_agent
 import store_agent_env
 import store_config
+import store_host
 from bounded_run import run_bounded
 
 
@@ -146,6 +147,7 @@ class Host:
     out: TextIO
     err: TextIO
     fstab: Path | None
+    platform: str = "darwin"
 
 
 def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
@@ -155,14 +157,23 @@ def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
     git repository" message as text.
     """
     if sys.platform == "win32":
-        raise RuntimeError("listensmith relay needs POSIX")
+        uid = 0
+        fstab: Path | None = None
+    else:
+        uid = os.getuid()
+        fstab = store_agent_env.LIVE_FSTAB
+    launchctl = (
+        launchd_agent.real_launchctl()
+        if sys.platform == "darwin"
+        else store_host.non_darwin_launchctl(uid)
+    )
     return Host(
         home=Path.home(),
-        uid=os.getuid(),
+        uid=uid,
         pid=os.getpid(),
         script=script,
         clock=time.time,
-        launchctl=launchd_agent.real_launchctl(),
+        launchctl=launchctl,
         run=lambda argv, timeout: run_bounded(
             argv, timeout=timeout, env=store_config.untranslated(os.environ)
         ),
@@ -170,5 +181,6 @@ def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
         interpreter=current_interpreter(),
         out=sys.stdout,
         err=sys.stderr,
-        fstab=store_agent_env.LIVE_FSTAB,
+        fstab=fstab,
+        platform=sys.platform,
     )

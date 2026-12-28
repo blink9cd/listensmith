@@ -16,8 +16,8 @@ public enum LyricsState: Equatable, Sendable {
 public final class LyricsFeed {
   /// How long a fetch may take before it counts as failed.
   public static let timeoutSeconds: Double = 10
-  /// The largest answer accepted; a song's lyrics are a few kilobytes.
-  public static let maxBytes = 1_048_576
+  /// The largest answer accepted; matches `relay`'s 2 MiB supplement cap for podcast transcripts.
+  public static let maxBytes = 2_097_152
 
   /// The lyrics of the key followed.
   public private(set) var state = LyricsState.unknown
@@ -41,22 +41,36 @@ public final class LyricsFeed {
 
   /// The saved lyrics nudge of the key followed, in milliseconds, as the relay last said.
   public private(set) var offsetMs = 0
+  /// Whether the key followed had auto-fetched cached lyrics, as the relay last said.
+  public private(set) var lyricsCached = false
+  /// The supplement lyrics revision of the key followed, as the relay last said.
+  public private(set) var lyricsRev = 0
 
-  /// Follow `key`, whose saved nudge the relay gives as `offsetMs`: a different key drops
-  /// the fetch in flight and the lyrics held, then fetches when it is not nil. The same key
-  /// with a changed nudge fetches afresh, keeping the lyrics shown until the answer; with the
-  /// same nudge it does nothing, so a failed fetch is tried again only on the next track or
-  /// nudge.
-  public func follow(key: String?, offsetMs: Int = 0) {
+  /// Follow `key`, whose saved nudge the relay gives as `offsetMs`, auto-fetch cache flag as
+  /// `lyricsCached`, and supplement revision as `lyricsRev`: a different key drops the fetch
+  /// in flight and the lyrics held, then fetches when it is not nil. The same key with a
+  /// changed nudge, auto-fetch cache state, or supplement revision fetches afresh, keeping the
+  /// lyrics shown until the answer; when unchanged it does nothing, so a failed fetch is tried
+  /// again only on the next track, nudge, cache, or revision change.
+  public func follow(
+    key: String?, offsetMs: Int = 0, lyricsCached: Bool = false, lyricsRev: Int = 0
+  ) {
     if key == self.key {
-      guard offsetMs != self.offsetMs else { return }
+      guard
+        offsetMs != self.offsetMs || lyricsCached != self.lyricsCached
+          || lyricsRev != self.lyricsRev
+      else { return }
       self.offsetMs = offsetMs
+      self.lyricsCached = lyricsCached
+      self.lyricsRev = lyricsRev
       fetch()
       return
     }
     forget()
     self.key = key
     self.offsetMs = offsetMs
+    self.lyricsCached = lyricsCached
+    self.lyricsRev = lyricsRev
     if state != .unknown {
       state = .unknown
       onChange?()
@@ -93,6 +107,8 @@ public final class LyricsFeed {
     forget()
     key = nil
     offsetMs = 0
+    lyricsCached = false
+    lyricsRev = 0
     state = .unknown
   }
 

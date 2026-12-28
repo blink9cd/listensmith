@@ -37,7 +37,15 @@ from typing import Final
 
 import rl_libs  # noqa: F401 - puts the store on sys.path
 import rl_files
-from rl_types import OFFSET_LIMIT_MS, Line, Lyrics, TimedLyrics, Word, clamp_offset_ms
+from rl_types import (
+    OFFSET_LIMIT_MS,
+    BackgroundLine,
+    Line,
+    Lyrics,
+    TimedLyrics,
+    Word,
+    clamp_offset_ms,
+)
 
 import atomic_write
 import store_config
@@ -82,10 +90,39 @@ def _shift_ms(ms: int, total_ms: int) -> int:
     return max(0, ms - total_ms)
 
 
+def _shift_opt(ms: int | None, total_ms: int) -> int | None:
+    """Shift an optional stamp, preserving None."""
+    return None if ms is None else _shift_ms(ms, total_ms)
+
+
+def _shift_words(words: tuple[Word, ...], total_ms: int) -> tuple[Word, ...]:
+    """Shift each word's start and optional end, preserving `space`."""
+    return tuple(
+        Word(_shift_ms(w.ms, total_ms), w.text, _shift_opt(w.end, total_ms), w.space)
+        for w in words
+    )
+
+
 def _shift_line(line: Line, total_ms: int) -> Line:
-    """`line` and each of its words shifted by `total_ms`."""
-    words = tuple(Word(_shift_ms(w.ms, total_ms), w.text) for w in line.words)
-    return Line(_shift_ms(line.ms, total_ms), line.text, words)
+    """`line`, its words, and any backing vocal shifted by `total_ms`."""
+    bg = (
+        None
+        if line.bg is None
+        else BackgroundLine(
+            _shift_ms(line.bg.ms, total_ms),
+            line.bg.text,
+            _shift_words(line.bg.words, total_ms),
+            _shift_opt(line.bg.end, total_ms),
+        )
+    )
+    return Line(
+        _shift_ms(line.ms, total_ms),
+        line.text,
+        _shift_words(line.words, total_ms),
+        end=_shift_opt(line.end, total_ms),
+        side=line.side,
+        bg=bg,
+    )
 
 
 def shift_lyrics(lyrics: Lyrics, nudge_ms: int) -> Lyrics:

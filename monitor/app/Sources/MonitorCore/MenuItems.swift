@@ -4,21 +4,39 @@ import Foundation
 
 /// One clickable item at the foot of the menu.
 public enum MenuItemKind: CaseIterable, Sendable {
-  /// Opens the live page in the default browser.
+  /// Opens the live page in a native Dock window.
   case openPage
   /// Puts the page's address for another device on the pasteboard.
   case copyPageLink
+  /// Opens the interactive liner notes review and override window.
+  case linernotesReview
+  /// Opens the store play editor and corrections window.
+  case storePlayEdit
+  /// Opens the year-in-review and date-range recap generator window.
+  case recap
+  /// Opens Listensmith Studio in a native Dock window.
+  case studio
   /// Opens the full status window.
   case fullStatus
+  /// Opens the in-app Setup & Doctor window.
+  case setupDoctor
   /// Opens the Settings switches in place, under the item.
   case settings
   /// Quits the app.
   case quit
 
-  /// The items in the order drawn, one array per group; a divider sits between groups, so
-  /// the actions stand apart from the status and settings, and Quit from both.
+  /// The items in the order drawn when configured, one array per group; a divider sits
+  /// between groups.
   public static let groups: [[MenuItemKind]] = [
-    [.openPage, .copyPageLink], [.fullStatus, .settings], [.quit],
+    [.openPage, .copyPageLink],
+    [.linernotesReview, .storePlayEdit, .recap, .studio],
+    [.fullStatus, .setupDoctor, .settings],
+    [.quit],
+  ]
+
+  /// The items drawn when unconfigured: Setup & Doctor prominently ahead of Settings and Quit.
+  public static let unconfiguredGroups: [[MenuItemKind]] = [
+    [.setupDoctor], [.settings], [.quit],
   ]
 
   /// The item's words.
@@ -26,7 +44,12 @@ public enum MenuItemKind: CaseIterable, Sendable {
     switch self {
     case .openPage: "Open Live Page"
     case .copyPageLink: "Copy Live Page Link"
+    case .linernotesReview: "Liner Notes Review…"
+    case .storePlayEdit: "Edit Store Plays…"
+    case .recap: "Recap…"
+    case .studio: "Open Studio"
     case .fullStatus: "Show Full Status…"
+    case .setupDoctor: "Setup & Doctor…"
     case .settings: MenuText.preferencesItem
     case .quit: "Quit"
     }
@@ -37,7 +60,12 @@ public enum MenuItemKind: CaseIterable, Sendable {
     switch self {
     case .openPage: "safari"
     case .copyPageLink: "link"
+    case .linernotesReview: "text.book.closed"
+    case .storePlayEdit: "slider.horizontal.3"
+    case .recap: "chart.bar.doc.horizontal"
+    case .studio: "rectangle.stack"
     case .fullStatus: "list.bullet.rectangle"
+    case .setupDoctor: "stethoscope"
     case .settings: "gearshape"
     case .quit: "power"
     }
@@ -52,7 +80,12 @@ public enum MenuItemKind: CaseIterable, Sendable {
     switch self {
     case .openPage: "o"
     case .copyPageLink: nil
+    case .linernotesReview: nil
+    case .storePlayEdit: nil
+    case .recap: nil
+    case .studio: nil
     case .fullStatus: "s"
+    case .setupDoctor: nil
     case .settings: ","
     case .quit: "q"
     }

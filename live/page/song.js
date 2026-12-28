@@ -84,14 +84,19 @@ export function songLines(song) {
 }
 
 /**
- * The Song view: the title and artist, the credit lines when there are any,
+ * The Song view: an optional heading label (such as "Episode notes" for
+ * podcasts), the title and artist, the credit lines when there are any,
  * then the summary and its Read more link when held.
  * @param {Document} doc
  * @param {SongInfo} song
+ * @param {string | null} [label]
  * @returns {HTMLElement}
  */
-export function songPanel(doc, song) {
+export function songPanel(doc, song, label = null) {
   const panel = element(doc, "section", "song-panel");
+  if (label) {
+    panel.append(element(doc, "p", "song-label", label));
+  }
   panel.append(
     element(doc, "h2", "song-title", song.title),
     element(doc, "p", "song-artist", song.artist),

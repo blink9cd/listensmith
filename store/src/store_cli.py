@@ -36,11 +36,13 @@ import store_correct
 import store_db
 import store_destination
 import store_export
+import store_handoff
 import store_import
 import store_report
 import store_server
 import store_status
 import store_token
+import store_win_agent
 from store_config import ConfigError, StoreConfig
 from store_host import Host
 
@@ -154,8 +156,30 @@ def report_export(host: Host, result: store_export.ExportResult) -> int:
     return EXIT_OK
 
 
+def _run_handoff_export(host: Host, args: argparse.Namespace) -> int:
+    """Write one handoff generation directly into `--output` without touching daily state."""
+    since = None if args.since is None else store_handoff.parse_since(args.since)
+    config = load(host)
+    try:
+        with closing(store_db.open_store(store_config.database_path(config))) as conn:
+            written = store_handoff.write_handoff(
+                conn,
+                output=args.output,
+                now=host.now(),
+                since=since,
+            )
+    except OSError as error:
+        reason = error.strerror or type(error).__name__
+        complain(host, f"the export could not run ({type(error).__name__}: {reason})")
+        return EXIT_CANNOT
+    say(host, f"export written: {written}")
+    return EXIT_OK
+
+
 def run_export(host: Host, args: argparse.Namespace) -> int:
     """Write one export generation, or refuse when no destination is set."""
+    if args.output is not None:
+        return _run_handoff_export(host, args)
     config = load(host)
     if config.export_destination is None:
         raise ConfigError(store_config.NO_DESTINATION)
@@ -209,16 +233,92 @@ def correction_line(correction: store_correct.Correction, host: Host) -> str:
     )
 
 
+def correction_dict(correction: store_correct.Correction) -> dict[str, object]:
+    """One correction as a JSON-ready dictionary."""
+    return {
+        "id": correction.id,
+        "submission_client": correction.submission_client,
+        "play_id": correction.play_id,
+        "kind": correction.kind,
+        "amend": None if correction.amend is None else dict(correction.amend),
+        "made_at": correction.made_at,
+        "undone_at": correction.undone_at,
+    }
+
+
+def play_dict(play: store_correct.RecentPlay) -> dict[str, object]:
+    """One recent play as a JSON-ready dictionary."""
+    return {
+        "submission_client": play.submission_client,
+        "play_id": play.play_id,
+        "listened_at": play.listened_at,
+        "artist_name": play.artist_name,
+        "track_name": play.track_name,
+        "release_name": play.release_name,
+        "piece_count": play.piece_count,
+        "active_correction": (
+            None
+            if play.active_correction is None
+            else correction_dict(play.active_correction)
+        ),
+    }
+
+
+def play_line(play: store_correct.RecentPlay, host: Host) -> str:
+    """One recent play as `--recent` prints it."""
+    status = (
+        f"  [{play.active_correction.kind}]"
+        if play.active_correction is not None
+        else ""
+    )
+    release = "" if play.release_name is None else f"  ({play.release_name})"
+    return (
+        f"{when(play.listened_at, host)}  {play.submission_client}  {play.play_id}  "
+        f"{play.artist_name} - {play.track_name}{release}{status}"
+    )
+
+
 def run_correct(host: Host, args: argparse.Namespace) -> int:
-    """Make, undo or list corrections."""
+    """Make, undo, or list corrections, or list recent plays."""
     config = load(host)
     with closing(store_db.open_store(store_config.database_path(config))) as conn:
         if args.list:
             listed = store_correct.list_corrections(conn)
+            if args.json:
+                say(
+                    host,
+                    json.dumps(
+                        {
+                            "format": 1,
+                            "corrections": [correction_dict(c) for c in listed],
+                        }
+                    ),
+                )
+                return EXIT_OK
             for correction in listed:
                 say(host, correction_line(correction, host))
             if not listed:
                 say(host, "no corrections")
+            return EXIT_OK
+        if args.recent:
+            limit = (
+                store_correct.DEFAULT_RECENT_LIMIT
+                if args.limit is None
+                else int(args.limit)
+            )
+            plays = store_correct.recent_plays(conn, limit=limit)
+            if args.json:
+                say(
+                    host,
+                    json.dumps(
+                        {"format": 1, "plays": [play_dict(play) for play in plays]}
+                    ),
+                )
+                return EXIT_OK
+            for play in plays:
+                say(host, play_line(play, host))
+            if not plays:
+                say(host, "no plays")
             return EXIT_OK
         if args.undo is not None:
             undone = store_correct.undo_correction(conn, args.undo, now=epoch(host))
@@ -278,8 +378,31 @@ def merged(current: StoreConfig, args: argparse.Namespace) -> StoreConfig:
     )
 
 
+def _unsupported_windows_install_flags(args: argparse.Namespace) -> list[str]:
+    """Return any macOS-only `install` flags passed on Windows."""
+    return [
+        flag
+        for flag, value in (
+            ("--export-destination", args.export_destination),
+            ("--data-dir", args.data_dir),
+            ("--export-time", args.export_time),
+        )
+        if value is not None
+    ]
+
+
 def run_install(host: Host, args: argparse.Namespace) -> int:
-    """Write the config, make the token when absent, and load both agents."""
+    """Write the config, make the token when absent, and load the platform's agents."""
+    if host.platform == "win32":
+        unsupported = _unsupported_windows_install_flags(args)
+        if unsupported:
+            complain(
+                host,
+                f"store install on Windows does not support {', '.join(unsupported)}; "
+                "configure store.toml directly",
+            )
+            return EXIT_CANNOT
+        return store_win_agent.install_windows_store(host, port=args.port)
     config = merged(load(host), args)
     if config.export_destination is None:
         raise ConfigError(store_config.NO_DESTINATION)
@@ -301,7 +424,9 @@ def run_install(host: Host, args: argparse.Namespace) -> int:
 
 
 def run_uninstall(host: Host, _args: argparse.Namespace) -> int:
-    """Unload both agents; the data, the config and the token stay."""
+    """Unload the platform's agents; the data, the config, and the token stay."""
+    if host.platform == "win32":
+        return store_win_agent.uninstall_windows_store(host)
     store_agents.uninstall(host)
     say(host, "uninstalled both agents; data, config and token kept")
     return EXIT_OK

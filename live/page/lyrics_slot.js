@@ -61,6 +61,7 @@ export function placeLyricsPane(slot, parent, step, data, footer) {
   const spec = footer
     ? { title: track.title, durationKnown: !!duration }
     : null;
+  const mediaType = track.media_type;
   const signature = [
     view.key,
     step,
@@ -69,14 +70,29 @@ export function placeLyricsPane(slot, parent, step, data, footer) {
     data.lyrics,
     spec?.title,
     spec?.durationKnown,
+    mediaType,
   ];
   slot.view = rebuilt(parent, slot.view, signature, () => {
     slot.pane?.dispose();
     const doc = parent.ownerDocument;
-    slot.pane = createLyricsPane(doc, step, data.lyrics, data.host, spec);
+    slot.pane = createLyricsPane(
+      doc,
+      step,
+      data.lyrics,
+      data.host,
+      spec,
+      mediaType,
+    );
     return slot.pane.pane;
   });
   seat(parent, slot.view.node);
   const pane = /** @type {LyricsPane} */ (slot.pane);
-  updateLyricsPane(pane, data.positionSeconds, duration, view.ended === true);
+  const karaokeFill = data.display?.karaokeFill ?? false;
+  updateLyricsPane(
+    pane,
+    data.positionSeconds,
+    duration,
+    view.ended === true,
+    karaokeFill,
+  );
 }

@@ -2,8 +2,7 @@
 
 `ingest` validates first and acts only on a body that passes. A body is refused whole,
 with findings and nothing stored, when it is not UTF-8 JSON, fails the contract, is a
-`playing_now` record (that goes to the relay), holds a listen without `ls_play_id` (a
-source with no play IDs has no repeat rule yet), or holds an integer SQLite cannot store
+`playing_now` record (that goes to the relay), or holds an integer SQLite cannot store
 (signed 64 bits, after scaling to milliseconds). An accepted body is classified entry by entry against
 the store and the entries before it: new, repeat or conflict. A body of repeats only stores
 nothing (a client resending its queue is not a new submission).
@@ -29,7 +28,6 @@ import store_layout
 from referencing import Registry
 from referencing.jsonschema import Schema
 
-FOREIGN_MESSAGE: Final = "the store keeps only listens that carry ls_play_id"
 PLAYING_NOW_MESSAGE: Final = "playing_now goes to the relay, not the store"
 NOT_JSON_MESSAGE: Final = "not UTF-8 JSON"
 RANGE_MESSAGE: Final = (
@@ -38,8 +36,6 @@ RANGE_MESSAGE: Final = (
 
 #: A listen's `additional_info`, relative to the listen itself.
 _INFO_PATH: Final = "track_metadata/additional_info"
-#: The path of a payload entry's play ID, the one a foreign listen lacks.
-_PLAY_ID_PATH: Final = "payload/{index}/" + _INFO_PATH + "/ls_play_id"
 #: Each `additional_info` integer the store binds, and the factor it is stored at.
 _INFO_INTEGERS: Final = (
     ("ls_piece", 1),
@@ -99,15 +95,6 @@ def range_findings(payload: Sequence[Listen]) -> list[contract.Finding]:
     return found
 
 
-def foreign_findings(payload: Sequence[Listen]) -> list[contract.Finding]:
-    """One finding per payload entry lacking `ls_play_id`."""
-    return [
-        contract.Finding(_PLAY_ID_PATH.format(index=index), FOREIGN_MESSAGE)
-        for index, entry in enumerate(payload)
-        if "ls_play_id" not in store_db.info_of(entry)
-    ]
-
-
 def refusal_findings(
     record: object, registry: Registry[Schema]
 ) -> list[contract.Finding]:
@@ -119,7 +106,7 @@ def refusal_findings(
     if valid["listen_type"] == "playing_now":
         return [contract.Finding("listen_type", PLAYING_NOW_MESSAGE)]
     payload = cast(list[Listen], valid["payload"])
-    return foreign_findings(payload) + range_findings(payload)
+    return range_findings(payload)
 
 
 def classify(conn: sqlite3.Connection, payload: Sequence[Listen]) -> list[Kind]:

@@ -55,6 +55,7 @@ import ln_read
 import rl_art
 import rl_credits
 import rl_lyrics
+import rl_lyrics_cache
 import rl_offsets
 import rl_roots
 import rl_tags
@@ -107,17 +108,16 @@ class Resolved:
     lyrics: Lyrics
     art: Art | None
     artist: ArtistInfo | None
-    #: The saved lyrics nudge, in ms, which `/lyrics` answers shifted by; 0 when none.
+    #: Saved lyrics nudge in ms, which `/lyrics` answers shifted by; 0 when none.
     nudge_ms: int = 0
-    #: linernotes' album notes for the track's artist and album, read as the artist is
-    #: (P13, a local read); None when none are held or the record names no album.
+    #: linernotes' album notes for the track's artist and album, or None.
     album: AlbumInfo | None = None
-    #: linernotes' song notes for the track, read the same way; None when none are held.
+    #: linernotes' song notes for the track, or None.
     song: SongInfo | None = None
-
-    #: Guards this track's one encode of its `/lyrics` answer (`Tracks.lyrics_body`); one
-    #: per track, so one track's encode never holds up another's. Not set by `replace`,
-    #: which gives the copy a lock of its own.
+    lyrics_cached: bool = False  #: True when `lyrics` came from the auto-fetch cache.
+    lyrics_from_supplement: bool = False  #: True when `lyrics` came from a supplement.
+    lyrics_rev: int = 0  #: Monotonic revision bumped when supplement lyrics change.
+    #: Guards this track's one encode of `/lyrics`; not copied by `replace`.
     body_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, compare=False, repr=False
     )
@@ -133,6 +133,7 @@ def track_identity(record: NowRecord) -> tuple[str, ...]:
         return ("file", record.file_path)
     return (
         "stream",
+        record.catalog_provider or "",
         record.catalog_id or "",
         record.artist,
         record.album or "",
@@ -202,6 +203,9 @@ class Tracks:
         self.mint = mint
         self.on_problem = on_problem
         self.clock = clock
+        self.lyrics_cache = rl_lyrics_cache.LyricsCache(
+            ln_paths.root.parent / rl_lyrics_cache.CACHE_DIR_NAME
+        )
         self._lock = threading.Lock()
         self._by_identity: OrderedDict[tuple[str, ...], _Entry] = OrderedDict()
         self._identity_by_key: dict[str, tuple[str, ...]] = {}
@@ -245,13 +249,14 @@ class Tracks:
             None,
         )
 
-    def _read(self, record: NowRecord) -> tuple[Lyrics, Art | None]:
-        """The lyrics and art of `record`, from its confined file or as a stream."""
+    def _read(self, record: NowRecord) -> tuple[Lyrics, bool, Art | None]:
+        """The lyrics, whether they came from cache, and art of `record`."""
         audio = None
         if record.file_path is not None:
             audio = rl_roots.resolve_inside(record.file_path, self.roots)
         tags = None
         lyrics: Lyrics = None
+        lyrics_cached = False
         if audio is not None:
             tags = rl_tags.read_tags(audio)
             for problem in tags.problems:
@@ -259,18 +264,20 @@ class Tracks:
             lyrics = rl_credits.hide_credits(
                 rl_lyrics.lyrics_for(audio, tags, on_problem=self.on_problem), self.hide
             )
+        if lyrics is None:
+            lyrics = rl_credits.hide_credits(
+                self.lyrics_cache.read(track_identity(record)), self.hide
+            )
+            lyrics_cached = lyrics is not None
         art = self._guarded(
             lambda: rl_art.art_for(
-                audio,
-                tags,
-                ln_paths=self.ln_paths,
-                catalog_id=record.catalog_id,
-                artist=record.artist,
+                audio, tags, ln_paths=self.ln_paths, catalog_id=record.catalog_id,
+                catalog_provider=record.catalog_provider, artist=record.artist,
                 album=record.album,
             ),
             None,
-        )
-        return lyrics, art
+        )  # fmt: skip
+        return lyrics, lyrics_cached, art
 
     def _fresh_key(self) -> str:
         """A minted key no held track uses; the lock is held."""
@@ -408,11 +415,12 @@ class Tracks:
         held = self._hit(identity)
         if held is not None:
             return self._recheck_notes(identity, record, held)
-        lyrics, art = self._read(record)
+        lyrics, lyrics_cached, art = self._read(record)
         artist = self._artist(record.artist)
         parts = Resolved(
-            "", lyrics, art, artist, album=self._album(record), song=self._song(record)
-        )
+            "", lyrics, art, artist, album=self._album(record),
+            song=self._song(record), lyrics_cached=lyrics_cached,
+        )  # fmt: skip
         return self._hold(identity, record, parts)
 
     def get(self, key: str) -> Resolved | None:
@@ -468,23 +476,11 @@ class Tracks:
             return identity, self._by_identity[identity].resolved
 
     def renudge(self, identity: tuple[str, ...], nudge_ms: int) -> bool:
-        """Hold the track `identity` names with `nudge_ms`; False when none is held.
-
-        By identity, not key: the track nudged may drop and be read again under a new
-        key while the table saves (`resolve` runs outside the relay's lock), and that
-        copy took the nudge from before the save. `_hold` reads the table under this
-        lock, so whichever copy holds the file when this runs is the one updated. The
-        copy keeps its key and no encoded answer, so the next `/lyrics/<key>` is encoded
-        again with the new nudge, and the old body stops counting.
-        """
-        with self._lock:
-            current = self._by_identity.get(identity)
-            if current is None:
-                return False
-            resolved = replace(current.resolved, nudge_ms=nudge_ms)
-            self._by_identity[identity] = replace(current, resolved=resolved)
-            self._held_bytes += held_size(resolved) - held_size(current.resolved)
-            return True
+        """Hold the track `identity` names with `nudge_ms`; False when none is held."""
+        key = rl_lyrics_cache.patch_track(
+            self, identity, lambda r: replace(r, nudge_ms=nudge_ms)
+        )
+        return key is not None
 
     def info(self, resolved: Resolved) -> TrackInfo:
         """Which routes answer for `resolved`, as a `now` event carries it."""
@@ -497,4 +493,6 @@ class Tracks:
             lyrics_offset_ms=resolved.nudge_ms,
             album=has_album_notes(resolved.album),
             song=has_song_notes(resolved.song),
+            lyrics_cached=resolved.lyrics_cached,
+            lyrics_rev=resolved.lyrics_rev,
         )

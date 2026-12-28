@@ -90,6 +90,8 @@ class FakeLaunchd:
                 self.loaded.add(label)
             return done(args, 0)
         label = args[2].rsplit("/", 1)[1]
+        if verb == "enable":
+            return done(args, 0)
         if verb == "bootout":
             self.loaded.discard(label)
             return done(args, 0)

@@ -156,3 +156,69 @@ test("Artist and album holds the halves it has, in order", () => {
     ["album-panel"],
   );
 });
+
+test("albumPanel and artistAlbumView mark played tracks with normalized --bar-share", () => {
+  const { root } = makeRoot();
+  const doc = root.ownerDocument;
+  const album = {
+    ...parseAlbum(answers.full),
+    tracks: ["  Tide   Tables ", "Harbor Lights at Noon", "Unplayed Interlude"],
+  };
+  const counts = {
+    "tide tables": 5,
+    "harbor lights at noon": 10,
+    "unplayed interlude": 0,
+  };
+
+  for (const panel of [
+    albumPanel(doc, VIEW, album, counts),
+    artistAlbumView(doc, VIEW, artistInfo(), album, counts),
+  ]) {
+    const items = [...panel.querySelectorAll(".album-tracks > li")];
+    assert.equal(items[0].classList.contains("has-plays"), true);
+    assert.equal(items[0].style.getPropertyValue("--bar-share"), "0.5000");
+    assert.equal(items[1].classList.contains("has-plays"), true);
+    assert.equal(items[1].style.getPropertyValue("--bar-share"), "1.0000");
+    assert.equal(items[2].classList.contains("has-plays"), false);
+    assert.equal(items[2].style.getPropertyValue("--bar-share"), "");
+  }
+
+  // Empty or null albumTracks leaves every track without .has-plays.
+  for (const empty of [null, {}]) {
+    const panel = albumPanel(doc, VIEW, album, empty);
+    for (const item of panel.querySelectorAll(".album-tracks > li")) {
+      assert.equal(item.classList.contains("has-plays"), false);
+      assert.equal(item.style.getPropertyValue("--bar-share"), "");
+    }
+  }
+});
+
+test("albumPanel normalizes punctuated titles like ln_names.name_key and guards prototype keys", () => {
+  const { root } = makeRoot();
+  const doc = root.ownerDocument;
+  const album = {
+    ...parseAlbum(answers.full),
+    tracks: [
+      "Don't Stop Me Now",
+      "Rock & Roll",
+      "Part 1 (Live) - Encore",
+      "Constructor",
+    ],
+  };
+  const counts = {
+    "dont stop me now": 10,
+    "rock and roll": 5,
+    "part 1 live encore": 2,
+  };
+  const panel = albumPanel(doc, VIEW, album, counts);
+  const items = [...panel.querySelectorAll(".album-tracks > li")];
+  assert.equal(items[0].classList.contains("has-plays"), true);
+  assert.equal(items[0].style.getPropertyValue("--bar-share"), "1.0000");
+  assert.equal(items[1].classList.contains("has-plays"), true);
+  assert.equal(items[1].style.getPropertyValue("--bar-share"), "0.5000");
+  assert.equal(items[2].classList.contains("has-plays"), true);
+  assert.equal(items[2].style.getPropertyValue("--bar-share"), "0.2000");
+  // "Constructor" must not match Object.prototype.constructor or poison maxPlays.
+  assert.equal(items[3].classList.contains("has-plays"), false);
+  assert.equal(items[3].style.getPropertyValue("--bar-share"), "");
+});

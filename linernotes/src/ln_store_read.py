@@ -30,12 +30,14 @@ Entry point assumptions: imported only; `database` is the store's `listens.sqlit
 from __future__ import annotations
 
 import itertools
+import os
 import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+import ln_cover
 import ln_libs  # noqa: F401 - puts the store's modules on sys.path
 import ln_names
 import store_correct
@@ -51,8 +53,10 @@ BATCH: Final = 1000
 #: How long a store read waits for a writer's lock unless told otherwise: `sqlite3`'s own
 #: default, which these reads used before they took a timeout.
 STORE_TIMEOUT_S: Final = 5.0
-#: `ls_source` of a listen that names an Apple catalog album.
+#: `ls_source` of a listen that names a streaming catalog track.
 CATALOG_SOURCE: Final = "catalog"
+#: `ls_source` of a listen played from a local audio file.
+LOCAL_FILE_SOURCE: Final = "local_file"
 
 _NEW_ROWS: Final = (
     "SELECT id, artist_name, release_name, source, submission_id, payload_index, "
@@ -92,6 +96,7 @@ class RecentAlbum:
     file_path: str | None  # ls_file_path from the newest listen's stored body
     last_listened_at: int  # unix seconds, the album's newest listen
     last_title: str  # that listen's track name
+    catalog_provider: str | None = None  # ls_catalog_provider from the stored body
 
 
 @dataclass(frozen=True)
@@ -130,20 +135,26 @@ def _open_store(database: Path, timeout: float) -> sqlite3.Connection | None:
     return conn
 
 
-def _catalog_id(conn: sqlite3.Connection, submission_id: int, index: int) -> str | None:
-    """The `ls_catalog_id` of one stored listen, or None when the body cannot say."""
+def _catalog_info(
+    conn: sqlite3.Connection, submission_id: int, index: int
+) -> tuple[str | None, str | None, str | None] | None:
+    """`(catalog_id, provider, artwork_url)` of one stored listen, or None if unreadable."""
     row = conn.execute(
         "SELECT body FROM submissions WHERE id = ?", (submission_id,)
     ).fetchone()
     if row is None:
         return None
     try:
-        value = info_of(payload_of(row[0])[index]).get("ls_catalog_id")
+        info = info_of(payload_of(row[0])[index])
     # A body that is not JSON, lacks a payload, or holds a different shape than the contract
     # promised must not stop the pass: this row's cover is skipped instead.
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
-    return value if isinstance(value, str) else None
+    return (
+        _text(info.get("ls_catalog_id")),
+        _text(info.get("ls_catalog_provider")),
+        _text(info.get("ls_artwork_url")),
+    )
 
 
 def _cover_request(
@@ -151,25 +162,36 @@ def _cover_request(
 ) -> CoverRequest | None:
     """The cover to find for a listen row, or None when it names none it can use.
 
-    A catalog listen asks by its catalog ID, and an unusable one costs the cover; any other
-    listen asks by its artist and album names.
+    A local-file listen uses its `(artist, album)` key directly. Any other listen reads
+    its stored metadata so catalog IDs, providers, and direct artwork URLs are preserved,
+    falling back to `(artist, album)` when both names are present.
     """
     _, artist, album, source, submission_id, index = tuple(row)[:_COVER_COLUMNS]
-    if source != CATALOG_SOURCE:
-        if not (artist and album):
-            return None
-        names = (str(artist), str(album))
-        return CoverRequest(ln_names.album_cover_key(*names), *names, None)
-    catalog_id = _catalog_id(conn, int(str(submission_id)), int(str(index)))
-    if catalog_id is None:
+    artist_text = str(artist) if artist else None
+    album_text = str(album) if album else None
+    if source == LOCAL_FILE_SOURCE:
+        return ln_cover.cover_request_for(artist=artist_text, album=album_text)
+    info = _catalog_info(conn, int(str(submission_id)), int(str(index)))
+    if info is None:
         return None
-    try:
-        key = ln_names.catalog_cover_key(catalog_id)
-    except ValueError:
-        return None
-    return CoverRequest(
-        key, str(artist), None if album is None else str(album), catalog_id
+    catalog_id, provider, raw_art = info
+    request = ln_cover.cover_request_for(
+        catalog_provider=provider,
+        catalog_id=catalog_id,
+        artist=artist_text,
+        album=album_text,
+        artwork_url=raw_art,
     )
+    if request is None:
+        return None
+    if (
+        source == CATALOG_SOURCE
+        and catalog_id is None
+        and provider in (None, "apple_music")
+        and request.artwork_url is None
+    ):
+        return None
+    return request
 
 
 def _album_request(artist: str, album: str) -> AlbumRequest:
@@ -292,6 +314,7 @@ def _recent_album(
         file_path=_text(found.get("ls_file_path")),
         last_listened_at=int(row["listened_at"]),
         last_title=_text(track.get("track_name")) or "",
+        catalog_provider=_text(found.get("ls_catalog_provider")),
     )
 
 
@@ -326,14 +349,34 @@ def _active_corrections(
     return active
 
 
-def _newest_albums(conn: sqlite3.Connection) -> Iterator[RecentAlbum]:
-    """Each distinct corrected (artist, album) once, from its newest counted listen.
+def _album_key(album: RecentAlbum) -> tuple[str, ...]:
+    """What makes two listens the same album on the cover wall.
 
-    Names come from the indexed row read through the play's amend, so only an album's
-    newest listen costs a body read.
+    A local file's folder plus album name collapses multi-artist compilations in one
+    folder without merging two albums stored in the same folder; an Apple Music catalog ID
+    collapses streaming compilations; non-Apple providers and name-only listens group by
+    normalized `(artist, album)`.
+    """
+    if album.file_path is not None:
+        return ("file", os.path.dirname(album.file_path), album.album)
+    if album.catalog_id is not None and album.catalog_provider in (
+        None,
+        "apple_music",
+    ):
+        return ("catalog", album.catalog_id)
+    return ("names", ln_names.name_key(album.artist), ln_names.name_key(album.album))
+
+
+def _newest_albums(conn: sqlite3.Connection) -> Iterator[RecentAlbum]:
+    """Each distinct recent album once, from its newest counted listen.
+
+    Names come from the indexed row read through the play's amend, so repeated plays of
+    the same (artist, album) skip the body read; distinct artists on the same album still
+    collapse when they share a local folder or a catalog ID (compilations).
     """
     active = _active_corrections(conn)
-    seen: set[tuple[str, str]] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    seen_identities: set[tuple[str, ...]] = set()
     for row in conn.execute(_NEWEST_FIRST):
         correction = active.get((row["submission_client"], row["play_id"]))
         if correction is not None and correction.kind == store_correct.IGNORE:
@@ -342,10 +385,15 @@ def _newest_albums(conn: sqlite3.Connection) -> Iterator[RecentAlbum]:
         names = {key: row[key] for key in ("artist_name", "track_name", "release_name")}
         track = _corrected(names, amend)
         key = (_text(track.get("artist_name")), _text(track.get("release_name")))
-        if key[0] is None or key[1] is None or (key[0], key[1]) in seen:
+        if key[0] is None or key[1] is None or (key[0], key[1]) in seen_pairs:
             continue
-        seen.add((key[0], key[1]))
-        yield _recent_album(conn, row, track, amend)
+        seen_pairs.add((key[0], key[1]))
+        recent = _recent_album(conn, row, track, amend)
+        identity = _album_key(recent)
+        if identity in seen_identities:
+            continue
+        seen_identities.add(identity)
+        yield recent
 
 
 def recent_albums(

@@ -35,11 +35,13 @@ listen sent milliseconds or seconds.
 
 ### Listen keys and first-wins
 
-A listen is identified by its key: `submission_client`, `ls_play_id`, and `ls_piece`.
-An absent `ls_piece` reads as 1, the contract's default. The store
-keeps only listens that carry `ls_play_id`; a body holding a listen without one is refused
-whole, with a finding for each such listen and nothing stored, because a
-source without play IDs has no repeat rule yet.
+A native listen is identified by its key: `submission_client`, `ls_play_id`, and
+`ls_piece` (an absent `ls_piece` reads as 1, the contract's default). A foreign
+ListenBrainz listen without `ls_play_id` resolves its client from `submission_client`,
+then `media_player`, else `"unknown"`, derives a deterministic `derived:<sha256[:32]>`
+play ID from `(client, listened_at, norm(artist), norm(track), norm(release))`, and
+uses piece 1. Its `heard_ms` column is `NULL` when neither `duration_played_ms` nor
+`duration_played` is present, and its `submissions.body` is kept byte for byte.
 
 The store also refuses, after the contract's own check, any integer it would bind that
 SQLite cannot hold: `listened_at`, `ls_piece`, and each duration must be a whole JSON
@@ -147,7 +149,8 @@ asked, so changing the counting rule changes every view with nothing to migrate.
   four minutes, whichever is less. A track under 30 seconds counts at 90% heard instead, so
   skits and interludes played through count; a track exactly 30 seconds long takes the
   half rule. A play with no length captured (a missing field reads as not
-  captured) can only be judged by the four-minute bar.
+  captured) can only be judged by the four-minute bar. A foreign play with no heard time
+  captured (`heard_ms` is `NULL`) counts.
 - **Corrections apply first.** An ignored play is left out; an amended play's track is the
   first piece's `track_metadata` read through the amend, the only body `plays` parses. Heard
   time and length always come from the index, because durations cannot be amended, so a

@@ -5,7 +5,9 @@ changed except that a correction is stamped undone: each submission's body byte 
 byte, the user's corrections and the loaded baselines. The derived tables are an index filled from the truth alone, so
 `rebuild_derived` can drop and refill them at any time and land on the same rows.
 
-A repeat is keyed on `submission_client`, `ls_play_id` and `ls_piece`.
+A repeat is keyed on `submission_client`, `ls_play_id` and `ls_piece`; a foreign listen
+without `ls_play_id` resolves its client from `submission_client`, `media_player`, or
+`"unknown"`, derives a deterministic `derived:<sha256[:32]>` play ID, and uses piece 1.
 The first submission to claim a key wins its `listens` row; a later one claiming the same
 key with different content is listed in `conflicts`, and one with the same content is a
 repeat the index ignores.
@@ -21,8 +23,10 @@ content.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,12 +34,17 @@ from typing import Final, cast
 
 import store_config
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 3
 BUSY_TIMEOUT_MS: Final = 10_000
 #: A listen without `ls_piece` is the play's first piece, the contract's default.
 DEFAULT_PIECE: Final = 1
 #: `ls_media_type` when a listen carries none.
 DEFAULT_MEDIA_TYPE: Final = "music"
+#: Fallback client name for a foreign listen carrying neither client nor media player.
+DEFAULT_FOREIGN_CLIENT: Final = "unknown"
+#: Prefix and hex length of the deterministic play ID derived for a foreign listen.
+DERIVED_PLAY_ID_PREFIX: Final = "derived:"
+DERIVED_HASH_LEN: Final = 32
 MS_PER_SECOND: Final = 1000
 #: SQLite's INTEGER is signed 64 bits; Python raises OverflowError binding past it.
 INT64_MIN: Final = -(2**63)
@@ -80,7 +89,9 @@ CREATE TABLE listens (
     media_type TEXT NOT NULL,        -- ls_media_type, or 'music' when absent
     source TEXT,                     -- ls_source, or NULL when absent
     length_ms INTEGER,               -- duration_ms, or duration * 1000
-    heard_ms INTEGER NOT NULL,       -- duration_played_ms, or duration_played * 1000
+    heard_ms INTEGER,                -- duration_played_ms, or duration_played * 1000, or NULL
+    device TEXT,                     -- ls_device, or NULL when absent
+    device_type TEXT,                -- ls_device_type, or NULL when absent
     UNIQUE (submission_client, play_id, piece)
 );
 CREATE INDEX listens_by_time ON listens (listened_at);
@@ -106,8 +117,8 @@ _PRAGMAS: Final = (
 _INSERT_LISTEN = """
 INSERT INTO listens (submission_id, payload_index, submission_client, play_id, piece,
     listened_at, artist_name, track_name, release_name, media_type, source, length_ms,
-    heard_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    heard_ms, device, device_type)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (submission_client, play_id, piece) DO NOTHING
 """
 
@@ -197,6 +208,16 @@ def open_readonly(path: Path, *, timeout: float) -> sqlite3.Connection | None:
     return conn
 
 
+def lock_timed_out(error: Exception) -> bool:
+    """Whether `error` is SQLite giving up on another process's lock.
+
+    Read from SQLite's result code, whose low byte is the primary code, never from the
+    message. An error the driver raised itself carries no code.
+    """
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Bring the schema to SCHEMA_VERSION: any lower version rebuilds the derived tables."""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -265,8 +286,36 @@ def as_int(value: object) -> int:
 
 
 def info_of(listen: dict[str, object]) -> dict[str, object]:
-    """A listen's `track_metadata.additional_info` object."""
-    return as_object(as_object(listen["track_metadata"])["additional_info"])
+    """A listen's `track_metadata.additional_info` object, or an empty dict if absent."""
+    metadata = as_object(listen["track_metadata"])
+    raw = metadata.get("additional_info")
+    return {} if raw is None else as_object(raw)
+
+
+def _norm_key_text(value: str | None) -> str:
+    """Normalize key text: NFKC, trimmed, case-folded, with collapsed whitespace."""
+    return " ".join(unicodedata.normalize("NFKC", value or "").casefold().split())
+
+
+def _foreign_client(info: dict[str, object]) -> str:
+    """Client for a foreign listen: `submission_client`, `media_player`, or `unknown`."""
+    for field in ("submission_client", "media_player"):
+        value = info.get(field)
+        if isinstance(value, str) and value:
+            return value
+    return DEFAULT_FOREIGN_CLIENT
+
+
+def _derived_play_id(client: str, listen: dict[str, object]) -> str:
+    """Deterministic `derived:<sha256[:32]>` play ID for a listen without `ls_play_id`."""
+    metadata = as_object(listen["track_metadata"])
+    listened_at = as_int(listen["listened_at"])
+    artist = _norm_key_text(cast(str | None, metadata.get("artist_name")))
+    track = _norm_key_text(cast(str | None, metadata.get("track_name")))
+    release = _norm_key_text(cast(str | None, metadata.get("release_name")))
+    material = f"{client}\x1f{listened_at}\x1f{artist}\x1f{track}\x1f{release}"
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:DERIVED_HASH_LEN]
+    return f"{DERIVED_PLAY_ID_PREFIX}{digest}"
 
 
 def scaled(info: dict[str, object], ms_key: str, seconds_key: str) -> int | None:
@@ -276,6 +325,15 @@ def scaled(info: dict[str, object], ms_key: str, seconds_key: str) -> int | None
     if seconds_key in info:
         return as_int(info[seconds_key]) * MS_PER_SECOND
     return None
+
+
+def _optional_text(info: dict[str, object], key: str) -> str | None:
+    """A non-blank trimmed string from `info[key]`, or None when absent, blank, or non-string."""
+    value = info.get(key)
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
 
 
 def listen_row(listen: dict[str, object]) -> tuple[object, ...]:
@@ -292,6 +350,8 @@ def listen_row(listen: dict[str, object]) -> tuple[object, ...]:
         info.get("ls_source"),
         scaled(info, "duration_ms", "duration"),
         scaled(info, "duration_played_ms", "duration_played"),
+        _optional_text(info, "ls_device"),
+        _optional_text(info, "ls_device_type"),
     )
 
 
@@ -322,13 +382,16 @@ def index_submission(conn: sqlite3.Connection, submission_id: int, body: bytes) 
 
 
 def listen_key(listen: dict[str, object]) -> tuple[str, str, int]:
-    """The repeat key: `submission_client`, `ls_play_id` and `ls_piece` (absent reads 1)."""
+    """The repeat key: `(client, play_id, piece)`, deriving `play_id` when absent."""
     info = info_of(listen)
-    return (
-        str(info["submission_client"]),
-        str(info["ls_play_id"]),
-        as_int(info.get("ls_piece", DEFAULT_PIECE)),
-    )
+    if "ls_play_id" in info:
+        return (
+            str(info["submission_client"]),
+            str(info["ls_play_id"]),
+            as_int(info.get("ls_piece", DEFAULT_PIECE)),
+        )
+    client = _foreign_client(info)
+    return (client, _derived_play_id(client, listen), DEFAULT_PIECE)
 
 
 def canonical(listen: object) -> str:

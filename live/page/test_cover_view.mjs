@@ -38,7 +38,7 @@ test("the art, then the timer, then the caption", () => {
     [...node.querySelector(".art-stack").children].map(
       (child) => child.className,
     ),
-    ["art-frame", "time-header"],
+    ["art-frame has-art", "time-header"],
   );
   assert.equal(
     node.querySelector("img.art").getAttribute("src"),
@@ -163,4 +163,42 @@ test("a failed image leaves the placeholder, and a new cover for its key asks no
   const again = cover(view).built;
   assert.equal(again.node.querySelector("img.art"), null);
   assert.ok(again.node.querySelector(".art-placeholder"));
+});
+
+test("art-frame marks has-art and mounts a vinyl sleeve before the cover image", () => {
+  const { built } = cover(TIMED);
+  const frame = built.node.querySelector(".art-frame");
+  assert.ok(frame.classList.contains("has-art"));
+  const vinyl = frame.querySelector(".art-vinyl");
+  assert.ok(vinyl);
+  assert.equal(vinyl.getAttribute("aria-hidden"), "true");
+  assert.ok(vinyl.querySelector(".art-vinyl-spin"));
+  const label = vinyl.querySelector("img.art-vinyl-label");
+  assert.ok(label);
+  assert.equal(label.getAttribute("alt"), "");
+  assert.equal(label.getAttribute("src"), `/art/${TIMED.key}`);
+  assert.equal(frame.firstElementChild, vinyl);
+  assert.equal(frame.lastElementChild, frame.querySelector("img.art"));
+});
+
+test("cover image error removes has-art and vinyl along with swapping to placeholder", () => {
+  const view = { ...TIMED, key: "k_vinylfail01" };
+  const { dom, built } = cover(view);
+  const frame = built.node.querySelector(".art-frame");
+  assert.ok(frame.classList.contains("has-art"));
+  assert.ok(frame.querySelector(".art-vinyl"));
+  frame.querySelector("img.art").dispatchEvent(new dom.window.Event("error"));
+  assert.equal(frame.classList.contains("has-art"), false);
+  assert.equal(frame.querySelector(".art-vinyl"), null);
+  assert.equal(frame.querySelector("img.art"), null);
+  assert.ok(frame.querySelector(".art-placeholder"));
+});
+
+test("when view.art is false, art-frame has neither has-art nor art-vinyl", () => {
+  const view = { ...TIMED, art: false };
+  const { built } = cover(view);
+  const frame = built.node.querySelector(".art-frame");
+  assert.equal(frame.classList.contains("has-art"), false);
+  assert.equal(frame.querySelector(".art-vinyl"), null);
+  assert.ok(frame.querySelector(".art-placeholder"));
 });

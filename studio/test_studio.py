@@ -1,0 +1,80 @@
+"""Entry-point tests and grouped-suite runner for the listensmith studio role."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import sys
+import unittest
+from pathlib import Path
+
+import studio
+
+_SUITE_DIR = Path(__file__).resolve().parent / "tests"
+
+#: Per-file test floor for `tests/`, guarding against silent discovery drops.
+_MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
+    "test_st_api.py": 4,
+    "test_st_compare.py": 2,
+    "test_st_setup.py": 2,
+    "test_st_server.py": 1,
+    "test_st_ui.py": 4,
+    "test_st_cli.py": 5,
+}
+
+
+def _grouped_suite() -> unittest.TestSuite:
+    """Every `test_*.py` under `tests/`, loaded as top-level modules."""
+    return unittest.TestLoader().discover(
+        str(_SUITE_DIR), top_level_dir=str(_SUITE_DIR)
+    )
+
+
+def _tests_by_module(suite: unittest.TestSuite) -> dict[str, int]:
+    """Flatten a nested test suite into a per-module test count."""
+    counts: dict[str, int] = {}
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            for module, count in _tests_by_module(item).items():
+                counts[module] = counts.get(module, 0) + count
+        else:
+            filename = f"{type(item).__module__}.py"
+            counts[filename] = counts.get(filename, 0) + 1
+    return counts
+
+
+class EntryPointTest(unittest.TestCase):
+    """The entry point puts src/ on the path and names itself as told."""
+
+    def test_src_is_on_the_path(self) -> None:
+        self.assertIn(str(studio.SRC_DIR), sys.path)
+
+    def test_main_names_itself_by_prog(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            studio.main(["--help"], prog="invented")
+        self.assertEqual(stop.exception.code, 0)
+        self.assertIn("usage: invented", out.getvalue())
+
+
+class GroupedSuiteDiscoveryTest(unittest.TestCase):
+    """Every test file under `tests/` is discovered and meets its per-file floor."""
+
+    def test_grouped_suite_meets_its_per_file_floor(self) -> None:
+        found = _tests_by_module(_grouped_suite())
+        self.assertEqual(found.keys(), _MIN_GROUPED_TESTS_BY_FILE.keys())
+        for filename, floor in _MIN_GROUPED_TESTS_BY_FILE.items():
+            self.assertGreaterEqual(found[filename], floor, filename)
+
+
+def load_tests(
+    loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern: str | None
+) -> unittest.TestSuite:
+    """Include every grouped suite under `tests/` alongside this module's tests."""
+    del loader
+    tests.addTests(_grouped_suite())
+    return tests
+
+
+if __name__ == "__main__":  # pragma: no cover - direct unittest entry point
+    unittest.main()

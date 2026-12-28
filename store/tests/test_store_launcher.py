@@ -216,7 +216,7 @@ class DirectFormTests(unittest.TestCase):
             label=store_agents.EXPORT_LABEL,
             args=("export", "--if-due"),
             run_at_load=True,
-            working_directory=str(host.script.parent),
+            working_directory=host.script.parent.as_posix(),
             log_paths=store_agents.log_paths(config, "export"),
             apps=(store_agents.APP_BUNDLE_ID,),
         )

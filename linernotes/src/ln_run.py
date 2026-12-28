@@ -166,6 +166,7 @@ def _guarded_cover(ctx: Context, request: CoverRequest) -> Outcome:
         ln_cache.mark_cover_failed(
             ctx.cache, key=request.key, reason=reason, now=ctx.now(),
             artist=request.artist, album=request.album, catalog_id=request.catalog_id,
+            catalog_provider=request.catalog_provider, artwork_url=request.artwork_url,
         )  # fmt: skip
         label = f"{request.artist or '?'} / {request.album or '?'}"
         return Outcome(request.key, label, "failed", reason)
@@ -345,7 +346,12 @@ def _retry_due(ctx: Context) -> list[Outcome]:
             break
         if failure.kind == "cover":
             request = CoverRequest(
-                failure.key, failure.name, failure.album, failure.catalog_id
+                failure.key,
+                failure.name,
+                failure.album,
+                failure.catalog_id,
+                failure.catalog_provider,
+                failure.artwork_url,
             )
             outcomes.append(_guarded_cover(ctx, request))
         elif failure.key in albums and failure.name:

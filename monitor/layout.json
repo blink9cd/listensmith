@@ -1,13 +1,19 @@
 {
-  "version": "0.4.0",
+  "version": "1.0.0",
   "bundle_id": "local.listensmith.monitor",
   "launchd_label": "local.listensmith.monitor",
   "display_name": "Listensmith Monitor",
   "app_name": "Listensmith Monitor.app",
   "executable": "listensmith-monitor",
   "data_dir": "Library/Application Support/listensmith/monitor",
+  "app_dir": "Applications",
   "settings_file": "Library/Application Support/listensmith/monitor/settings.json",
   "signing_config": ".config/swift_gate/signing.toml",
   "launch_agents_dir": "Library/LaunchAgents",
-  "token_file": ".config/listensmith/token"
+  "token_file": ".config/listensmith/token",
+  "spotify_plist": "Library/LaunchAgents/local.listensmith.spotify.plist",
+  "spotify_status_file": "Library/Application Support/listensmith/spotify/state/status.json",
+  "podcasts_plist": "Library/LaunchAgents/local.listensmith.podcasts.plist",
+  "podcasts_status_file": "Library/Application Support/listensmith/podcasts/state/status.json",
+  "podcasts_app_bundle": "Applications/Listensmith Podcasts.app"
 }

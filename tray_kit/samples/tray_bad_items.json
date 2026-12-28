@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "built": "2026-12-19T08:30:00Z",
+  "items": [
+    "a bare string, not an object",
+    {"severity": "warn"},
+    {"severity": 3, "text": "A severity that is not a string"},
+    {"severity": "Bad", "text": "Severity is matched exactly, so this is unknown"},
+    {"severity": "info", "text": "Still shown, still not counted"},
+    {"severity": "finding", "text": "A well-formed item after the broken ones"}
+  ]
+}

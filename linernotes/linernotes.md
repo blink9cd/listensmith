@@ -53,21 +53,28 @@ row is held until an override clears it.
 | 3 | `fetch` | Fetch one artist now, through `ln_read.fetch_now`, the relay's entry point. A failed artist is retried at once; a held one is skipped. | 0 sure, review, no match, or held; 1 failed or refused |
 | 4 | `review` | Each unsure artist's, album's and song's candidates (MBID and label, plus disambiguation and matched albums for artists) with the exact `override` commands that answer it, and each missed cover with its reason, key, and answering command. An entry the overrides file already answers (an MBID, a no-match, or a cover image) is left out. | 0 |
 | 5 | `override` | Record your answer in the overrides file; see *The overrides file*. An MBID or a no-match clears the artist's cache row and every album and song noted under the artist (they were looked up under the identity it replaces), an album or song identity ruling clears that album's or song's cache row, and a cover image clears the cover's. The answered entry is then fetched with the answer by `fetch --artist NAME`, the next `bulk`, or a watch pass that meets a new listen of it; a held row that disagrees with an MBID ruling is fetched again too. | 0 saved, 1 refused |
-| 6 | `show` | What is held for an artist, overrides applied: state, MBID, summary, page, photo (a path inside the data folder) and credit. | 0, 1 not held |
-| 7 | `status` | The watch and daily agents, the config, the overrides file (refused needs attention: it stops every run), the counts of artists, covers, albums and songs by state, failures past their retry time (an artist only `bulk --retry-failed` can retry counted apart), and the last watch pass; a loaded watch agent with no good pass in `STALE_AFTER_S` needs attention. Text quoted into a reason is printable ASCII, cut to `QUOTED_REASON_MAX`, and a time no calendar holds reads "out of range". The review backlog is a row, never a fault. | 0 healthy, 1 needs attention, 2 not installed or cannot judge |
-| 8 | `install` | Refuse a linked git worktree, and Listensmith Launcher present but not healthy (the store's `store_launcher`), write `linernotes.toml` when `--albums` is given, and load the watch agent, started through the launcher when it is healthy and directly when it is absent; with `--daily`, a daily `bulk` at `DAILY_TIME` too, and without it remove one an earlier install loaded. | 0, 2 |
-| 9 | `uninstall` | Unload both agents; the cache, the overrides, and the config stay. | 0, 2 |
+| 6 | `show` | What is held for an artist (`--artist`), album (`--artist` + `--album`), or song (`--artist` + `--title`, optionally `--album`), overrides applied. With `--json`, emits one JSON object (`format`, `kind`, and the record's fields) and writes `not held` to stderr on exit 1. | 0, 1 not held, 2 invalid options or refused |
+| 7 | `list` | List cached and override-only artists, albums, and songs read-only, sorted alphabetically (casefold), with optional `--kind`, `--state`, `--query`, `--limit`, and `--json`. Override-only entries appear as `pending` and overridden entries are marked. | 0, 2 invalid options or refused |
+| 8 | `status` | The watch and daily agents, the config, the overrides file (refused needs attention: it stops every run), the counts of artists, covers, albums and songs by state, failures past their retry time (an artist only `bulk --retry-failed` can retry counted apart), and the last watch pass; a watch agent with no good pass in `STALE_AFTER_S` needs attention, when it is loaded or launchctl was too slow to say. Text quoted into a reason is printable ASCII, cut to `QUOTED_REASON_MAX`, and a time no calendar holds reads "out of range". The review backlog is a row, never a fault. | 0 healthy, 1 needs attention, 2 not installed or cannot judge, 75 only ran out of time |
+| 9 | `install` | Refuse a linked git worktree, and Listensmith Launcher present but not healthy (the store's `store_launcher`), write `linernotes.toml` when `--albums` is given, and load the watch agent, started through the launcher when it is healthy and directly when it is absent; with `--daily`, a daily `bulk` at `DAILY_TIME` too, and without it remove one an earlier install loaded. | 0, 2 |
+| 10 | `uninstall` | Unload both agents; the cache, the overrides, and the config stay. | 0, 2 |
 
 A refusal is one `ERROR:` line on stderr naming the option or the entry, never the value:
 exit 1 for `override`, `fetch --mbid`, and `fetch --artist`, exit 2 for every other
 command (a bad config or overrides file, a store of another schema). `status --session-check` prints one line per
 problem, with the home folder as `$HOME`, nothing when healthy or not installed, and
 always exits 0 within `SESSION_BUDGET_S`, so a start-up script can run it safely.
+A launchctl call there also gets the short `SESSION_CALL_TIMEOUT_S`, and in every form an agent
+launchctl gave no answer about in time reads `was not checked`, which cannot be judged.
+When running out of time is the only thing wrong (a launchctl call, or the cache locked past
+the wait), `status` exits 75 in both forms; any other problem keeps its own code
+(*Status* in [store.md](../store/store.md)).
 `status --json` prints the same report as the one JSON object the store's
 `status --json` prints (*The JSON form* in [store.md](../store/store.md)), with `tool`
 `linernotes`, and exits with the text form's code; with `--session-check` it is refused,
 exit 2. Its launchctl calls and lock waits are clamped to the store's `JSON_BUDGET_S`,
-under the Monitor's 20-second limit on a status command.
+under the Monitor's 60-second limit on a status command, and each launchctl call to
+`BUDGETED_CALL_TIMEOUT_S` as well, so a hung one leaves the cache its wait.
 
 Every line a command prints goes through `stdio_utf8.spell_unsafe` (`ln_run.emit`), because
 an artist, album, or file name comes from a tag or the store: a control character, an escape
@@ -83,8 +90,8 @@ key keys to itself, so the pasted command files the ruling under the same artist
 | `--retry-failed` | `bulk` | Retry failed artists, albums and songs now instead of at their retry time. |
 | `--once` | `watch` | One pass, then exit. |
 | `--artist NAME` | `fetch`, `override`, `show` | The artist; required for `fetch` and `show`. |
-| `--album TITLE` | `fetch`, `override` | An album title to match on (repeatable in `fetch`), or the album ruled on in `override` (with `--artist`, or with `--artist` and `--title`). |
-| `--title NAME` | `override` | The song title ruled on (with `--artist`, and optionally `--album`). |
+| `--album TITLE` | `fetch`, `override`, `show` | An album title to match on (repeatable in `fetch`), or the album ruled on or shown in `override` / `show` (with `--artist`, or with `--artist` and `--title`). |
+| `--title NAME` | `override`, `show` | The song title ruled on or shown (with `--artist`, and optionally `--album`). |
 | `--mbid ID` | `fetch`, `override` | A MusicBrainz artist, release-group, or recording ID, checked before use (upper case is lowered). |
 | `--no-match` | `override` | No MusicBrainz artist, release group, or recording is this one. |
 | `--summary-file FILE` | `override` | A UTF-8 summary, within `SUMMARY_MAX_BYTES`, shown instead of Wikipedia's. |
@@ -92,8 +99,12 @@ key keys to itself, so the pasted command files the ruling under the same artist
 | `--photo-credit TEXT` | `override` | The credit shown with `--photo`. |
 | `--cover-key KEY` | `override` | A cover key as `review` prints it, with `--image FILE`. |
 | `--image FILE` | `override` | The cover image for `--cover-key`. |
+| `--kind KIND` | `list` | Which record kinds to include: `artists`, `albums`, `songs`, or `all` (default `all`). |
+| `--state STATE` | `list` | Filter by effective state: `sure`, `review`, `no_match`, `failed`, `pending`, or `all` (default `all`). |
+| `--query TEXT` | `list` | Case-insensitive substring filter across display names (default empty). |
+| `--limit N` | `list` | Maximum entries per kind; `0` means unlimited (default `0`). |
 | `--session-check` | `status` | One line per problem, nothing when healthy or not installed, always exit 0. |
-| `--json` | `status` | The health as one JSON object, for a program; not with `--session-check`. |
+| `--json` | `review`, `show`, `list`, `status` | Structured JSON output (`format: 1`) for a program; in `status`, not with `--session-check`. |
 | `--daily` | `install` | Also load the daily bulk agent. |
 
 `override` takes `--artist` with exactly one of `--mbid`, `--no-match`, `--summary-file`,
@@ -330,7 +341,24 @@ runners retry, with different reach:
 artists only it can retry. A failed album or song whose retry time has come but which
 cannot be asked yet (its artist has no settled identity, or a song's album has no settled
 notes) is re-armed with that reason on the next retry clock rather than left due, so it
-neither takes a retry slot every pass nor keeps `status` asking for attention.
+neither takes a retry slot every pass nor keeps `status` asking for attention. A store too
+busy to say which artists those are makes the reason only late (exit 75 when it is alone).
+
+In `--json` each of the two reasons carries `causes`, one for every failed lookup of its group,
+due or not (`src/ln_failed.py`): the kind, a hash of its key, and a hash of why it failed, never
+the artist's name. So one coming due, one settled, or a retry that fails for the same reason is
+nothing new, while another lookup or another reason is. Failed lookups that need nothing now,
+because none of their group is due, are listed under `standing`: a retry that fails takes the
+row away until the next one, and without that list the lookup would look recovered. One that
+succeeded is in neither list, so its next failure is new, provided the Monitor read an answer
+in between. A list holds at most `MAX_CAUSES` (500), the newest first. Past that, its last entry
+stands for all the older ones, and any change among them reads as new: a row may then return
+for nothing new, but never stays quiet for something new.
+
+A failed watch pass carries its reason and the last good pass, and so does the
+reason that no pass has finished in ten minutes while the passes fail; otherwise that one
+carries the epoch second of the last good pass. So an acknowledged one stays quiet in the
+Monitor until something new fails.
 
 The first `bulk` after album and song notes arrive fetches every album and titled track of
 the folder: about one MusicBrainz request a second (`MUSICBRAINZ_INTERVAL_S`), three or four
@@ -406,8 +434,10 @@ holds across calls and across processes; a caller may still build one and pass i
 | `src/ln_host.py` | The process-level facts every command reads, in one injectable `Host` (the store's shape, plus the paced real `fetch`). |
 | `src/ln_read.py` | The relay's read API: `artist_info`, `album_info` and `cover_for`, read-only with overrides applied, `recent_albums` for the cover wall, and `fetch_now`, which skips at once when the run lock is held. |
 | `src/ln_agents.py` | The watch agent (kept alive) and the optional daily `bulk` agent at `DAILY_TIME`, logging into `<data_dir>/linernotes/logs`, refused from a linked worktree. |
+| `src/ln_failed.py` | Every failed lookup in the cache, and the causes that name them to the Monitor. |
 | `src/ln_status.py` | `status`'s checks and the session-start lines, clamped to `SESSION_BUDGET_S`; the report's frame is the store's `store_report`. |
-| `src/ln_cli.py` | Every command's handler but `override`; `review` leaves out what the overrides file answers. |
+| `src/ln_cli.py` | Every command's handler except `override`, `show`, and `list`; `review` leaves out what the overrides file answers. |
+| `src/ln_cli_browse.py` | `show` (artist, album, or song in text or `--json`) and `list` (read-only cache + overrides browser with kind/state/query/limit filters and `--json`). |
 | `src/ln_cli_override.py` | `override`: your files copied in (a re-ruled photo's earlier file removed), the overrides file saved, the answered cache row cleared (an identity ruling's with the artist's album and song rows). |
 
 ## Known limits

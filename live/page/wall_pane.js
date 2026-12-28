@@ -44,6 +44,21 @@ export const COVER_RETRY_MS = 5000;
  * @typedef {(ms: number, run: () => void) => () => void} After
  */
 
+/** @type {WeakMap<HTMLElement, () => void>} */
+const retryCancels = new WeakMap();
+
+/**
+ * Cancel any pending cover-retry timer on `tile`.
+ * @param {HTMLElement} tile
+ */
+function cancelRetry(tile) {
+  const cancel = retryCancels.get(tile);
+  if (cancel) {
+    retryCancels.delete(tile);
+    cancel();
+  }
+}
+
 /**
  * Show `key`'s cover in `tile`, in place of the one it held.
  * @param {HTMLElement} tile
@@ -52,6 +67,7 @@ export const COVER_RETRY_MS = 5000;
  * @param {(() => void) | undefined} lost
  */
 function showTile(tile, key, after, lost) {
+  cancelRetry(tile);
   tile.dataset.key = key;
   tile.replaceChildren();
   addCover(tile, key, after, lost);
@@ -79,20 +95,30 @@ function addCover(tile, key, after, lost) {
   // Whether the tile still shows `key` on the page: a cover that fails after
   // its tile moved on, or after the wall came down, concerns nobody.
   const current = () => tile.isConnected && tile.dataset.key === key;
-  img.addEventListener("error", () => {
-    img.remove();
-    if (!after) {
-      if (current()) {
+  img.addEventListener(
+    "error",
+    () => {
+      const stillShown = img.isConnected && current();
+      img.remove();
+      if (!stillShown) {
+        return;
+      }
+      if (!after) {
         lost?.();
+        return;
       }
-      return;
-    }
-    after(COVER_RETRY_MS, () => {
-      if (current()) {
-        addCover(tile, key, undefined, lost);
-      }
-    });
-  });
+      retryCancels.set(
+        tile,
+        after(COVER_RETRY_MS, () => {
+          retryCancels.delete(tile);
+          if (current()) {
+            addCover(tile, key, undefined, lost);
+          }
+        }),
+      );
+    },
+    { once: true },
+  );
   tile.append(img);
 }
 

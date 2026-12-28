@@ -77,7 +77,7 @@ def watch_plist(
     return launchd_agent.build_keepalive_plist(
         label=WATCH_LABEL,
         program_arguments=program.arguments("watch"),
-        working_directory=str(host.script.parent),
+        working_directory=host.script.parent.as_posix(),
         log_paths=log_paths(paths, "watch"),
         path_value=PATH_VALUE,
         environment=store_agent_env.agent_environment(host.home, host.fstab),
@@ -102,7 +102,7 @@ def daily_plist(
         PATH_VALUE,
         label=DAILY_LABEL,
         args=tuple(rest),
-        working_directory=str(host.script.parent),
+        working_directory=host.script.parent.as_posix(),
         log_paths=log_paths(paths, "daily"),
         environment=store_agent_env.agent_environment(host.home, host.fstab),
         apps=(APP_BUNDLE_ID,),

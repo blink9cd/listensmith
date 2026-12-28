@@ -73,6 +73,14 @@ class AgentTestCase(unittest.TestCase):
         assert config is not None
         return config
 
+    def write_legacy_bundle(self, bundle_id: str = rl_app.APP.bundle_id) -> Path:
+        """Place a fake earlier bundle at `rl_app.legacy_path(self.home)`."""
+        legacy = rl_app.legacy_path(self.home)
+        info = legacy / "Contents" / "Info.plist"
+        info.parent.mkdir(parents=True, exist_ok=True)
+        info.write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+        return legacy
+
 
 class PlistTest(AgentTestCase):
     def test_the_plist_runs_serve_kept_alive_with_logs_in_the_data_folder(self) -> None:
@@ -346,6 +354,36 @@ class InstallTest(AgentTestCase):
         self.assertFalse(rl_agents.plist_path(self.home).exists())
         self.assertEqual(self.kit.launchd.calls, [])
 
+    def test_install_retires_a_free_legacy_copy_and_reports_it(self) -> None:
+        legacy = self.write_legacy_bundle()
+        exe = str(legacy / "Contents" / "MacOS" / rl_app.APP.executable)
+        old_plist = rl_agents.plist_path(self.home)
+        old_plist.parent.mkdir(parents=True, exist_ok=True)
+        old_plist.write_bytes(
+            plistlib.dumps({"Label": rl_agents.LABEL, "ProgramArguments": [exe]})
+        )
+        self.install([self.music], local_name="invented-mac.local")
+        self.assertFalse(legacy.exists())
+        self.assertIn(["lsregister", "-u", str(legacy)], self.kit.tools.calls)
+        self.assertIn(f"retired the earlier copy at {legacy}", self.kit.out.getvalue())
+
+    def test_install_keeps_a_legacy_copy_named_by_another_plist_and_reports_it(
+        self,
+    ) -> None:
+        legacy = self.write_legacy_bundle()
+        exe = str(legacy / "Contents" / "MacOS" / rl_app.APP.executable)
+        other = self.home / "Library" / "LaunchAgents" / "local.other.agent.plist"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_bytes(
+            plistlib.dumps({"Label": "local.other.agent", "ProgramArguments": [exe]})
+        )
+        self.install([self.music], local_name="invented-mac.local")
+        self.assertTrue(legacy.is_dir())
+        self.assertTrue(rl_app.app_path(self.home).is_dir())
+        out = self.kit.out.getvalue()
+        self.assertIn("NOTE: kept the earlier copy:", out)
+        self.assertIn("local.other.agent", out)
+
 
 class StoreTokenTest(AgentTestCase):
     """The relay installs only after the store, whose install makes the token."""
@@ -411,6 +449,24 @@ class UninstallTest(AgentTestCase):
         self.install([self.music], local_name="invented-mac.local")
         self.assertTrue(rl_agents.uninstall(self.host))
         self.assertFalse(rl_app.app_path(self.home).exists())
+
+    def test_uninstall_retires_a_legacy_copy_after_removing_its_plist(self) -> None:
+        self.install([self.music], local_name="invented-mac.local")
+        legacy = self.write_legacy_bundle()
+        rl_agents.plist_path(self.home).write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": rl_agents.LABEL,
+                    "ProgramArguments": [
+                        str(legacy / "Contents" / "MacOS" / rl_app.APP.executable)
+                    ],
+                }
+            )
+        )
+        self.assertTrue(rl_agents.uninstall(self.host))
+        self.assertFalse(rl_app.app_path(self.home).exists())
+        self.assertFalse(legacy.exists())
+        self.assertIn(f"retired the earlier copy at {legacy}", self.kit.out.getvalue())
 
     def test_uninstall_without_an_install_is_fine(self) -> None:
         self.assertFalse(rl_agents.uninstall(self.host))

@@ -29,7 +29,9 @@ import {
   pollKeeper,
   wantedAnswers,
 } from "./answer_keepers.js";
+import { createArtTheme } from "./art_theme.js";
 import { wakeMode, wantsWakeLock } from "./awake.js";
+import { attachControls, syncControls } from "./controls.js";
 import { FACTS_ASK_AGAIN_MS, awaitsCountedPlay, parseFacts } from "./facts.js";
 import { parseStatus } from "./status.js";
 import { buildWatcher } from "./build.js";
@@ -44,7 +46,6 @@ import {
   lyricsRetimed,
   recordsKeeper,
   recordsWanted,
-  settledWith,
 } from "./steps.js";
 import { connect, fetchOnce, getFresh, keepAwake } from "./stream.js";
 import { idleWall } from "./idle_wall.js";
@@ -57,6 +58,35 @@ const EVENTS_URL = "/events";
 const RECENT_URL = "/recent";
 const STATUS_URL = "/status";
 const FACTS_URL = "/track-facts/";
+const ART_SAMPLE_SIZE = 24;
+
+/**
+ * Load a same-origin artwork URL into a small offscreen canvas and return its
+ * RGBA pixels, or `null` when loading, context creation, or readback fails.
+ * @param {string} url
+ * @param {(pixels: Uint8ClampedArray | null) => void} onDone
+ */
+function sampleArtPixels(url, onDone) {
+  const img = new Image();
+  img.addEventListener("load", () => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = ART_SAMPLE_SIZE;
+      canvas.height = ART_SAMPLE_SIZE;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        onDone(null);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, ART_SAMPLE_SIZE, ART_SAMPLE_SIZE);
+      onDone(ctx.getImageData(0, 0, ART_SAMPLE_SIZE, ART_SAMPLE_SIZE).data);
+    } catch {
+      onDone(null);
+    }
+  });
+  img.addEventListener("error", () => onDone(null));
+  img.src = url;
+}
 
 /**
  * The browser's interval, as the keepers take it: run every `ms`.
@@ -113,6 +143,7 @@ function start(root, note) {
   const mode = wakeMode(location.search);
   const setAwake = keepAwake();
   const wall = browserWall(() => render());
+  const artTheme = createArtTheme(document.documentElement, sampleArtPixels);
 
   const status = pollKeeper(
     () => render(),
@@ -139,11 +170,13 @@ function start(root, note) {
     const now = performance.now();
     const positionSeconds = livePosition(view, shown.arrivedMs, now, duration);
     const step = fallbackStep(view);
+    const display = picker.display();
     const tiles = draw(root, step, view.state, {
       view,
       positionSeconds,
       host,
       cells: picker.cells(),
+      display,
       ...records,
       settled,
       facts: facts.current(view.key),
@@ -154,8 +187,14 @@ function start(root, note) {
       // Only while idle: a playing frame never measures the screen.
       wall: step === "idle" ? wall.data(now) : undefined,
     });
+    artTheme.sync(
+      step === "idle" ? "" : (view.key ?? ""),
+      step !== "idle" && !!view.art,
+      display.adaptiveColor,
+    );
     // Each keeper fetches only while a drawn tile (or idle) wants it.
     wanted = wantedAnswers(step, tiles);
+    syncControls(root, view.state === "playing");
     wall.sync(wanted.recent);
     status.sync(wanted.status);
     facts.sync(wanted.facts && view.key ? view.key : null);
@@ -191,14 +230,18 @@ function start(root, note) {
     copy: (text) => navigator.clipboard.writeText(text),
   });
   listenTaps(root, () => picker.tap());
+  attachControls(root, () => shown.view);
 
   const { restart } = frameLoop(render, () => shown.view.state === "playing", {
     request: (run) => requestAnimationFrame(run),
     cancel: (id) => cancelAnimationFrame(id),
   });
 
-  /** @param {Shown} next */
-  const show = (next) => {
+  /**
+   * @param {Shown} next
+   * @param {boolean} [clearLyrics]
+   */
+  const show = (next, clearLyrics = false) => {
     if (next.view.key !== shown.view.key) {
       records = {};
       settled = {};
@@ -207,6 +250,9 @@ function start(root, note) {
       if (wanted.recent && next.view.key) {
         wall.refresh();
       }
+    } else if (clearLyrics || next.view.lyrics === "none") {
+      records = { ...records, lyrics: undefined };
+      settled = { ...settled, lyrics: false };
     }
     shown = next;
     setAwake(wantsWakeLock(mode, shown.view.state));
@@ -240,7 +286,7 @@ function start(root, note) {
         records = /** @type {typeof records} */ (
           keeper.merge(records, fetched, ticket)
         );
-        settled = settledWith(settled, wants);
+        settled = keeper.settle(settled, wants, ticket);
         restart();
       }
     });
@@ -251,7 +297,7 @@ function start(root, note) {
     (incoming) => {
       // Judged against the view shown before this one replaces it.
       const retimed = lyricsRetimed(shown.view, incoming);
-      show(receiveView(shown, incoming, performance.now()));
+      show(receiveView(shown, incoming, performance.now()), retimed);
       if (shown.view === incoming && incoming.key) {
         // Retimed, the new lyrics redraw at the position the view gives.
         fetchRecords(incoming.key, retimed);

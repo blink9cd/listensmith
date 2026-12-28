@@ -1,10 +1,12 @@
 """The listensmith relay role: now playing from the Mac, pushed to every live page.
 
 `python listensmith.py relay <command>`, or this file run directly, as launchd runs it.
-The commands are `serve`, `install`, `uninstall`, and `status`; what
-each does is in `src/rl_cli.py` and in `relay.md`, and this file holds only the parser
-and `main`. A refusal any command meets is one `ERROR:` line and exit 2; any other
-exception is a bug and propagates.
+The lifecycle commands (`serve`, `install`, `uninstall`, `status`)
+live in `src/rl_cli.py`, the live control and inspection commands (`now`, `player`,
+`lyrics-offset`, `lookup-prefs`, `lyrics-never-search`, `open`) live in
+`src/rl_cli_control.py`, and this file holds only the parser and `main`. A refusal any
+command meets is one `ERROR:` line and exit 2; any other exception is a bug and
+propagates.
 
 The role's modules live in the private `src/` folder beside this file, with the `rl_`
 prefix. Importing this module puts `src/` on `sys.path`, and `rl_libs` there puts the
@@ -33,6 +35,7 @@ import launchd_agent  # noqa: E402 - on sys.path once rl_libs is imported
 import rl_agents  # noqa: E402 - on sys.path above
 import rl_app  # noqa: E402 - on sys.path above
 import rl_cli  # noqa: E402 - on sys.path above
+import rl_cli_control  # noqa: E402 - on sys.path above
 import rl_config  # noqa: E402 - on sys.path above
 import rl_host  # noqa: E402 - on sys.path above
 import stdio_utf8  # noqa: E402 - on sys.path once rl_libs is imported
@@ -51,11 +54,13 @@ REFUSALS: Final = (
 )
 _PREREQUISITES: Final = (
     "Prerequisites: the Python release requires-python names in the project's "
-    "pyproject.toml, with its pinned mutagen; macOS for the agent (install, uninstall, "
-    "status). install and serve need the token the store makes, "
-    f"{store_token.token_path(store_config.HELP_HOME)}, so "
-    f"`{contract.DISPATCHER_COMMAND} store install` runs first; serve also needs the "
-    f"config install writes, {rl_config.config_path(store_config.HELP_HOME)}. "
+    "pyproject.toml, with its pinned mutagen; macOS for launchd or Windows for Task "
+    "Scheduler (install, uninstall); Windows supports serve, install, uninstall, and "
+    "task-aware loopback status. install and serve need the token the "
+    f"store makes, {store_token.token_path(store_config.HELP_HOME)}, so "
+    f"`{contract.DISPATCHER_COMMAND} store install` runs first; serve reads "
+    f"{rl_config.config_path(store_config.HELP_HOME)} when present, or falls back to "
+    "loopback streaming defaults (127.0.0.1:47832). "
     "install also runs under a framework build of Python (Homebrew's), with otool, "
     "install_name_tool, codesign, sips, and iconutil on PATH, Inkscape for the app icon "
     "(through $INKSCAPE, on PATH, or as the macOS app), and a signing identity set in "
@@ -63,8 +68,10 @@ _PREREQUISITES: Final = (
     "See relay.md."
 )
 _TOP_EXITS: Final = (
-    "Exit codes: 0 done or, for status, healthy; 1 status needs attention; 2 could not "
-    "run, refused, or, for status, cannot judge, not installed included."
+    "Exit codes: 0 done or, for status, healthy; 1 status needs attention, Windows "
+    "install readiness timed out, or a control command was refused/failed; 2 could not "
+    "run, refused, or, for status, cannot judge, not installed included; 75 status "
+    "only ran out of time."
 )
 
 _Commands: TypeAlias = "argparse._SubParsersAction[stdio_utf8.EscapingArgumentParser]"
@@ -111,8 +118,8 @@ def _add_commands(commands: _Commands) -> None:
     serve = _subparser(
         commands, "serve", "run the relay in the foreground, as the agent does",
         rl_cli.run_serve,
-        exits="0 stopped by SIGTERM or SIGINT; 2 not installed, the token unreadable, "
-        "or the port cannot be bound.",
+        exits="0 stopped by SIGTERM or SIGINT; 2 the token is unreadable, "
+        "the config is invalid, or the port cannot be bound.",
     )  # fmt: skip
     serve.add_argument(
         "--bind", type=_bind, metavar="ADDRESS",
@@ -126,7 +133,9 @@ def _add_commands(commands: _Commands) -> None:
     install = _subparser(
         commands, "install",
         "build Listensmith Relay.app, write the config, and load the relay's agent",
-        rl_cli.run_install, exits="0 installed; 2 refused or could not run.",
+        rl_cli.run_install,
+        exits="0 installed; 1 Windows task registered and started but loopback "
+        "readiness timed out; 2 refused or could not run.",
     )  # fmt: skip
     install.add_argument(
         "--music-root", type=Path, action="append", metavar="DIR",
@@ -157,7 +166,7 @@ def _add_commands(commands: _Commands) -> None:
         commands, "status", "show the relay's health and the page's addresses",
         rl_cli.run_status,
         exits="0 healthy; 1 needs attention; 2 not installed or cannot judge; "
-        "--session-check always 0.",
+        "75 only ran out of time; --session-check always 0.",
     )  # fmt: skip
     # One form is for a person and one for a program, so argparse refuses the pair.
     forms = status.add_mutually_exclusive_group()
@@ -169,6 +178,89 @@ def _add_commands(commands: _Commands) -> None:
     forms.add_argument(
         "--json", action="store_true",
         help="print the health as one JSON object, for a program; same exit codes",
+    )  # fmt: skip
+    _add_control_commands(commands)
+
+
+def _add_control_commands(commands: _Commands) -> None:
+    """now, player, lyrics-offset, lookup-prefs, lyrics-never-search, and open."""
+    now = _subparser(
+        commands, "now", "show what the relay is currently playing",
+        lambda host, args: rl_cli_control.run_now(args, host.home, host.out, host.err),
+        exits="0 ok; 2 relay unreachable or config unreadable.",
+    )  # fmt: skip
+    now.add_argument(
+        "--json", action="store_true",
+        help="print the raw /now JSON object",
+    )  # fmt: skip
+    player = _subparser(
+        commands, "player", "control Music.app playback through the running relay",
+        lambda host, args: rl_cli_control.run_player(
+            args, host.home, host.out, host.err, uid=host.uid
+        ),
+        exits="0 ok; 1 refused by relay; 2 invalid arguments, missing token, or unreachable.",
+    )  # fmt: skip
+    player.add_argument(
+        "--action", required=True, choices=("playpause", "next", "previous", "seek"),
+        help="playback action to run",
+    )  # fmt: skip
+    player.add_argument(
+        "--position", type=float, default=None, metavar="SECONDS",
+        help="seek target in seconds (required only with --action seek)",
+    )  # fmt: skip
+    offset = _subparser(
+        commands, "lyrics-offset", "nudge or reset a track's saved lyrics offset",
+        lambda host, args: rl_cli_control.run_lyrics_offset(
+            args, host.home, host.out, host.err, uid=host.uid
+        ),
+        exits="0 ok; 1 nothing playing or refused; 2 missing token or unreachable.",
+    )  # fmt: skip
+    offset.add_argument(
+        "--step", required=True, choices=("earlier", "later", "reset"),
+        help="offset adjustment step",
+    )  # fmt: skip
+    offset.add_argument(
+        "--key", default=None, metavar="KEY",
+        help="track key from `now`; current track when left out",
+    )  # fmt: skip
+    prefs = _subparser(
+        commands, "lookup-prefs", "read or update online lookup preferences",
+        lambda host, args: rl_cli_control.run_lookup_prefs(
+            args, host.home, host.out, host.err, uid=host.uid
+        ),
+        exits="0 ok; 1 refused; 2 missing token or unreachable.",
+    )  # fmt: skip
+    prefs.add_argument(
+        "--auto-fetch-lyrics", choices=("on", "off"), default=None,
+        help="enable or disable automatic background lyrics lookup",
+    )  # fmt: skip
+    prefs.add_argument(
+        "--online-lookup-notes", choices=("on", "off"), default=None,
+        help="enable or disable automatic online album/song notes lookup",
+    )  # fmt: skip
+    prefs.add_argument(
+        "--json", action="store_true",
+        help="print the lookup preferences as JSON",
+    )  # fmt: skip
+    never = _subparser(
+        commands, "lyrics-never-search", "mark a track so the relay never auto-searches lyrics",
+        lambda host, args: rl_cli_control.run_lyrics_never_search(
+            args, host.home, host.out, host.err, uid=host.uid
+        ),
+        exits="0 ok; 1 nothing playing or refused; 2 missing token or unreachable.",
+    )  # fmt: skip
+    never.add_argument(
+        "--key", default=None, metavar="KEY",
+        help="track key from `now`; current track when left out",
+    )  # fmt: skip
+    open_cmd = _subparser(
+        commands, "open", "open the relay's live page in the default browser",
+        lambda host, args: rl_cli_control.run_open(args, host.home, host.out, host.err),
+        exits="0 ok; 1 browser could not open; 2 config unreadable.",
+    )  # fmt: skip
+    open_cmd.add_argument(
+        "--print-only", action="store_true",
+        help="print the loopback URL without launching a browser",
     )  # fmt: skip
 
 

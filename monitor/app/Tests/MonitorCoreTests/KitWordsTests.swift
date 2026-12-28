@@ -8,8 +8,8 @@ import Testing
 /// The menu draws each row through the kit's `HealthRow`, whose light has no `pending`: a
 /// row not yet asked draws as the kit's gray `unknown` dot, its detail still saying so.
 @Test func eachLightDrawsAsTheKitsLight() {
-  let lights: [MonitorCore.Light] = [.good, .attention, .unknown, .pending]
-  let kit: [MenubarKitCore.Light] = [.good, .attention, .unknown, .unknown]
+  let lights: [MonitorCore.Light] = [.good, .attention, .unknown, .pending, .waiting]
+  let kit: [MenubarKitCore.Light] = [.good, .attention, .unknown, .waiting, .waiting]
   #expect(lights.map(\.kitLight) == kit)
 }
 
@@ -45,5 +45,5 @@ private let line = BarLine(state: .playing, content: .line("lanterns low"))
 @Test func theKitsWordsFollowTheSongLineWhenTheDotShows() {
   #expect(
     model(line: line, attention: true).spokenLabel
-      == "Listensmith Monitor: playing, lanterns low, something needs a look")
+      == "Listensmith Monitor: playing, lanterns low, alert")
 }

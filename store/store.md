@@ -19,8 +19,9 @@ Two siblings hold the deeper sections:
 Each command is a subcommand with its own `--help`, which shows each option's default,
 the prerequisites, and the command's exit codes, as the table below gives them. Every
 refusal is one `ERROR:` line on stderr and the command's refusal exit; its text states
-the rule, never a listen's content. An error the system raises (an `OSError`, or an
-`sqlite3.Error` from the database) is one `ERROR:` line too, naming its type and reason,
+the rule, never a listen's content. An error the system raises (an `OSError`, an
+`sqlite3.Error` from the database, or a `ValueError`) is one `ERROR:` line too, naming its
+type and reason,
 and exits `2` from every command but `status --session-check`, which catches every error
 itself and prints one failure line, exit `0`; `serve` and `export` say what could not
 start or run.
@@ -38,9 +39,9 @@ client that sent the listen.
 | `import` | imports a record file, a folder of them, a baseline, or an export generation, one line per item (*Import* in [store-files.md](store-files.md)) | `0` every item ok; `1` any refused, an existing path that cannot be read included (one refused item); `2` a path that does not exist, or it could not run |
 | `export` | writes one export generation into the configured destination (*Export* in [store-files.md](store-files.md)) | `0` written or skipped; `1` another export holds the lock; `2` no destination, or it could not run |
 | `correct` | ignores or amends a play, undoes a correction, or lists them (*Corrections* in [store-data.md](store-data.md)) | `0`; `1` refused; `2` it could not run |
-| `status` | prints the store's health (*Status*) | `0` healthy, `1` needs attention, `2` cannot judge; always `0` with `--session-check` |
-| `install` | writes the config, makes the token when absent, and loads both agents (*Install*) | `0`; `2` refused |
-| `uninstall` | unloads both agents and removes their plists, keeping the data, the config, and the token | `0`; `2` launchd did not confirm |
+| `status` | prints the store's health (*Status*) | `0` healthy, `1` needs attention, `2` cannot judge, `75` only ran out of time; always `0` with `--session-check` |
+| `install` | writes the config, makes the token when absent, and loads both agents (*Install*) | `0`; `1` Windows task registered and started but loopback readiness timed out; `2` refused |
+| `uninstall` | unloads both launchd agents and removes their plists on macOS, or removes the Task Scheduler task on Windows, keeping the data, the config, and the token | `0`; `2` launchd or Task Scheduler did not confirm |
 
 Both agents name Listensmith Monitor.app in their plists (`AssociatedBundleIdentifiers`), so
 System Settings' Login Items lists them under that app.
@@ -64,7 +65,9 @@ argparse's usage line.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--if-due` | off | Skip, exit `0`, when an export already succeeded on today's local date: the daily agent's form. |
+| `--if-due` | off | Skip, exit `0`, when an export already succeeded on today's local date: the daily agent's form. Cannot be combined with `--output` or `--since`. |
+| `--output DIR` | none | Write one `listensmith-export/2` handoff generation directly into `DIR` without reading `export_destination`, updating `last.json`, or pruning. `DIR` must not exist or must be an empty directory (exit `2` otherwise). |
+| `--since VALUE` | none | Requires `--output` (exit `2` without it). Include only submissions with a listen at `listened_at >= VALUE`, baselines with `captured_at >= VALUE`, and corrections with `made_at >= VALUE` or `undone_at >= VALUE`. Accepts bare `YYYY-MM-DD` (`00:00:00Z` UTC), RFC 3339 timestamps, or Unix integer seconds. |
 
 `export` makes the state folder owner-only first, then prints `export written:`
 and the generation, one `pruned:` line per older generation removed, one `could not
@@ -74,8 +77,8 @@ exit: the generation was written, and the next export retries.
 
 ### correct arguments
 
-Exactly one of `--ignore`, `--amend-json`, `--undo`, and `--list`; `--client` and
-`--play-id` come together, with `--ignore` or `--amend-json` and never with the other two.
+Exactly one of `--ignore`, `--amend-json`, `--undo`, `--list`, and `--recent`; `--client` and
+`--play-id` come together, with `--ignore` or `--amend-json` and never with the other three.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -85,6 +88,9 @@ Exactly one of `--ignore`, `--amend-json`, `--undo`, and `--list`; `--client` an
 | `--amend-json JSON` | none | Read the play through this one JSON object of track fields (*What an amend may set*, under *Corrections* in [store-data.md](store-data.md)). Text that is not JSON is refused naming the character where it broke, never echoed. |
 | `--undo ID` | none | Undo the correction with this ID. |
 | `--list` | off | List every correction, active and undone, oldest first. |
+| `--recent` | off | List recent plays with their effective metadata and active corrections, newest first. |
+| `--limit N` | `50` | Maximum number of recent plays to list with `--recent` (must be at least `1`). |
+| `--json` | off | Print `--list` or `--recent` as one JSON object, for a program. |
 
 A made correction gets a fresh lowercase uuid4, printed as `correction <id>: ...`. An
 amend the contract refuses prints the rule on the `ERROR:` line and each finding on its
@@ -206,6 +212,21 @@ contract's. Every other command (`import`, `export`, `correct`, `status`) checks
 port against the contract's default alone, so one bad edit to the relay's config cannot
 stop the daily export.
 
+### Windows runtime parity
+
+On Windows, `serve`, `install`, `uninstall`, and `status` run without `os.getuid()` or
+`launchctl`. `install` (with optional `--port`) writes `store.toml` when absent or updates
+`port`, ensures the write token exists, registers only the `local.listensmith.store` server
+task in Windows Task Scheduler under `\LocalAgents\` running
+`pythonw.exe <listensmith.py> store serve` (no daily export task), starts the task, and
+polls `GET /1/validate-token` on `127.0.0.1:<port>` until it answers (`exit 0`, or
+`exit 1` on readiness timeout). It refuses `--export-destination`, `--data-dir`, and
+`--export-time` with exit `2`; edit `store.toml` directly to customize those fields and
+run `store export` when needed. `uninstall` removes the Task Scheduler task while keeping
+the database, `store.toml`, and token. `status` reports the Task Scheduler task state
+alongside the loopback probe (`exit 0` healthy, `exit 1` needs attention, `exit 2` cannot
+judge, or `exit 75` timed out).
+
 ## Status
 
 Each check adds a row and, when something is wrong, a reason;
@@ -214,12 +235,12 @@ Each check adds a row and, when something is wrong, a reason;
 | Check | Wrong means |
 | --- | --- |
 | Server plist present | absent: cannot judge, "not installed" (exit `2`), and nothing else is checked; present: a row naming it, the home folder as `$HOME` |
-| Config | refused: cannot judge, naming the rule, and nothing else is checked |
-| Server agent state | not loaded: needs attention |
+| Config | refused: cannot judge, naming the rule, and nothing else is checked; git ran out of time: cannot judge, late |
+| Server agent state | not loaded: needs attention; launchctl ran out of time: not checked, cannot judge, late |
 | Token file passes `read_token` | refused: needs attention, naming the rule; the server is then not asked |
-| Server answers `GET /1/validate-token` on `127.0.0.1:<port>` within one of the waits `PROBE_TIMEOUTS_S` names (2, 4, then 8 s, the next tried only after a late answer, and a refused connection never retried), sent `PROBE_TOKEN`, never the real token | no answer: needs attention; a 503: needs attention, read as the store being busy (every one of its `MAX_HANDLERS` slots taken), though the check cannot tell that from another program answering 503; any other answer that is not the store's refusal (a JSON object with `valid` false): needs attention, as something else holds the port |
+| Server answers `GET /1/validate-token` on `127.0.0.1:<port>` within one of the waits `PROBE_TIMEOUTS_S` names (2, 4, then 8 s, the next tried only after a late answer, and a refused connection never retried), sent `PROBE_TOKEN`, never the real token | refused, or failed any other way: needs attention at once; late at every wait: cannot judge, late; a 503: needs attention, read as the store being busy (every one of its `MAX_HANDLERS` slots taken), though the check cannot tell that from another program answering 503; any other answer that is not the store's refusal (a JSON object with `valid` false): needs attention, as something else holds the port |
 | Export destination set | unset: needs attention, saying how to set one |
-| Export agent state | not loaded: needs attention |
+| Export agent state | as the server agent's |
 | Last successful export | none, unreadable (a time no calendar holds included), or `EXPORT_STALE_HOURS` old or more: needs attention |
 | `conflicts` rows | any: needs attention, with the count |
 | Newest listen, listen and play counts, baselines held | rows only: an empty store is healthy, since no client may have written yet; a newest listen no calendar holds reads "out of range" |
@@ -228,9 +249,13 @@ The probe sends a throwaway token because whatever holds the port receives what 
 sent, so status never judges which token the server holds; the token file is still
 checked, by `read_token`.
 
-Cannot judge outranks needs attention. The database is opened read-only through a
+Cannot judge outranks needs attention. A check that only ran out of time says nothing about
+the store, so its reason is marked late: any other reason decides the exit code without it,
+and when timeouts are the only thing wrong, status exits `75`, in the text and JSON forms
+alike, with the verdict `cannot judge`. The database is opened read-only through a
 `mode=ro` URI (`open_readonly` in `src/store_db.py`), so status never creates, migrates,
-or writes it; a database that cannot be read needs attention.
+or writes it; a database that cannot be read needs attention,
+and one another process kept locked past the wait is late.
 
 **The session line.** `store.py status --session-check` is the quiet form, for a hook
 run as each session starts. It prints nothing when the server plist is absent or the store is
@@ -241,6 +266,11 @@ with the home folder shown as `$HOME`. A failure of the check itself is one line
 launchctl and git call, the server probe, and the database's wait for a lock are clamped
 to what remains of `SESSION_BUDGET_S` (in `src/store_report.py`), so a hook that runs it
 should give it a `timeout` above that budget.
+A launchctl call also gets launchd_agent's shorter `SESSION_CALL_TIMEOUT_S`, so one that hangs
+leaves time to ask the next, and an agent it gave no answer about reads `was not checked`.
+The server is always really asked, for at least `FIRST_TRY_FLOOR_S` even on a spent budget, so
+a dead one is never taken for a slow one. When git is too slow to check the config, that reads
+`was not checked` too, and the checks after it go on with the values the file states.
 The database read itself, once the database is open, is not bounded: its queries over a
 large store could outlast the budget, and the hook's own timeout is then what stops it.
 
@@ -249,25 +279,39 @@ one line, for a program (the Listensmith Monitor) rather than a person, and exit
 the text form's code. `report_json` in `src/store_report.py` builds it for every
 listensmith role, so the relay and linernotes print the same shape. Its launchctl and git
 calls, server probe, and database wait share one budget, `JSON_BUDGET_S` in
-`src/store_report.py`, under the Monitor's 20-second limit on a status command:
+`src/store_report.py`, under the Monitor's 60-second limit on a status command. No call may
+starve a later one: each launchctl call takes at most `BUDGETED_CALL_TIMEOUT_S`, and with every
+call at its limit (two git calls of 5 s, two launchctl calls of 10 s, the probe's 2, 4, and
+8 s, and 2 s for the database) the sum is 46 s of the 48:
 
 ```json
 {"format": 1, "tool": "store", "exit_code": 1, "verdict": "needs attention",
- "summary": "<the first reason's text>", "rows": [["listens", "<count>"]],
+ "summary": "<the deciding reason's text>", "rows": [["listens", "<count>"]],
  "reasons": [{"kind": "needs attention", "text": "<the first reason's text>"}]}
 ```
 
 `verdict` is the text form's verdict line in lower case (`healthy`, `needs attention`,
-or `cannot judge`); `summary` is the first reason's text, or `healthy` when there is
-none; `rows` and `reasons` are the text form's, in order. `--json` with
+or `cannot judge`); `summary` is the text of the first reason that decided the
+exit code, or `healthy` when there is none; `rows` and `reasons` are the text form's, in order. A late reason
+also carries `"timed_out": true`; no other reason has that key. A reason whose text moves by
+itself (a count of conflicts, a failed lookup or watch pass) also carries a `cause` that changes
+only with a new failure, which the Monitor's Acknowledge compares; conflicts are named by the
+newest of them, and a stale export by when the last good one was made. A reason that speaks for
+several things at once carries a list, `causes`, in its place, and is new while any of them is.
+A top-level `standing` list, only there when it holds something, names what is still wrong but
+needs nothing now, so that it is not taken to have recovered; only `linernotes` has either list. A reason that kept other checks from being made (a refused token, a database
+or cache that cannot be read) carries `"partial": true`, so nothing is taken to have recovered.
+Where the text form names a command to run, the JSON's `text` and `summary` say what is wrong
+and that Claude can put it right on request, since the Monitor never sends its reader to a
+terminal. `--json` with
 `--session-check` is refused (exit `2`), since one is for a program and one for a
 person.
 
 ## Endpoint
 
-The store answers a ListenBrainz-style API on the Mac itself, for the local scrobbler. It
-serves two paths and nothing else: local readers use the store's Python API, and there is
-no read endpoint for the home network. The server is
+The store answers a ListenBrainz-style API on the Mac itself, for the local scrobbler and
+baseline snapshots. It serves three paths and nothing else: local readers use the store's
+Python API, and there is no read endpoint for the home network. The server is
 `store_server.py`; `make_server` opens the store once, so a schema step runs at start and
 not per request, and every request opens its own connection.
 
@@ -275,6 +319,8 @@ not per request, and every request opens its own connection.
 | --- | --- |
 | `POST /1/submit-listens`, accepted | 200 `{"status": "ok", "accepted": n, "repeats": r, "conflicts": c}` |
 | `POST /1/submit-listens`, refused by the contract or the ingest rules | 400 `{"code": 400, "error": "invalid listen record", "findings": [{"path": ..., "message": ...}]}` |
+| `POST /1/submit-baseline`, accepted | 200 `{"status": "ok", "result": "loaded"}` or `{"status": "ok", "result": "already held"}` |
+| `POST /1/submit-baseline`, refused by the contract | 400 `{"code": 400, "error": "invalid baseline", "findings": [{"path": ..., "message": ...}]}` |
 | a missing or wrong token | 401 `{"code": 401, "error": "missing or invalid token"}`; on a submit whose `Authorization` is not `Token`, one space, and 64 lowercase hex, before any byte of the body is read, and the connection closes |
 | a new connection while `MAX_HANDLERS` requests are being handled | 503 `{"code": 503, "error": "server busy"}` before any byte of the request is read, and the connection closes |
 | no `Host` header, two, or one other than `127.0.0.1:<port>` or `localhost:<port>` | 403 `{"code": 403, "error": "host is not this server's loopback origin"}` |
@@ -344,7 +390,8 @@ store's or the relay's port before them would receive the token clients send.
 Binding 127.0.0.1 keeps other machines out, not other accounts on the same Mac.
 
 **What the log stream holds.** One line per answer: the method, the route, and the status, plus the type name of a
-store failure or an unexpected exception. The route is the submit or validate path
+store failure or an unexpected exception. The route is `/1/submit-listens`,
+`/1/submit-baseline`, or `/1/validate-token`
 (without any query string or fragment) and otherwise the fixed text `<other>`, so a
 client's path never reaches the log. The method is likewise `GET` or `POST` and otherwise
 `<other>`, so no client text reaches the log at all: a client can neither move a
@@ -361,6 +408,27 @@ store but no Python version.
 
 `serve_until_stopped` prints `listensmith store: listening on 127.0.0.1:<port>` once
 bound, serves until SIGTERM or SIGINT, closes the socket, and returns 0.
+
+## Baseline reconciliation
+
+`store_baselines.reconcile` computes Finder-synced iPhone plays on demand without writing
+to `submissions` or `listens` (H4, H5). It reads `baselines` ordered by `(captured_at ASC,
+id ASC)`, returning none when fewer than two baselines exist and treating the first
+baseline as the historical floor. Across each advancing pair `(t_i, t_{i+1}]`:
+
+- **Track identity:** matches tracks by `ls_persistent_id`, then normalized
+  `ls_file_path`, then case-folded `(artist_name, track_name, release_name)`.
+- **Delta & coupled-client subtraction:** takes positive `play_count` differences (a newly added track
+  counts only when `last_played_at` lies in `(t_i, t_{i+1}]`) and subtracts non-ignored
+  plays in `(t_i, t_{i+1}]` from Music.app-coupled clients (`DEFAULT_COUPLED_CLIENTS`,
+  defaulting to `{"scrobbler"}`) that incremented Music.app's count (`>= 90%` of
+  `length_ms`, A2-counted when `length_ms` is absent, or an F4 `ls_music_played_count`
+  increment on a later play). Plays from other clients are never subtracted.
+- **Timed vs. untimed output:** emits `ReconciledPlay` rows (`source="iphone_sync"`),
+  assigning `last_played_at` (`timed=True`) to at most one play when it falls in
+  `(t_i, t_{i+1}]` outside `±15` s (`CLOBBER_WINDOW_S`) of any coupled Mac play's end time,
+  and leaving remaining plays untimed (`listened_at=None`, `window_start=t_i`,
+  `window_end=t_{i+1}`).
 
 ## Token
 

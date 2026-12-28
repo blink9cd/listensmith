@@ -12,7 +12,15 @@ import { LIVE_DIR } from "./live_test_helpers.mjs";
 
 const HTML = readFileSync(join(LIVE_DIR, "index.html"), "utf8");
 // The stylesheets in the order index.html links them, read as one.
-const SHEETS = ["live.css", "views.css", "tile_views.css", "picker.css"];
+const SHEETS = [
+  "live.css",
+  "views.css",
+  "tile_views.css",
+  "picker.css",
+  "controls.css",
+  "lyrics_polish.css",
+  "history_views.css",
+];
 const CSS = SHEETS.map((name) =>
   readFileSync(join(LIVE_DIR, name), "utf8"),
 ).join("\n");
@@ -299,20 +307,15 @@ test("a long artist summary shrinks to fit; the photo and links keep their size"
   }
 });
 
-test("a cut-off artist summary fades out at its foot, and only when cut", () => {
-  // Sticky at the summary's foot: in flow after the last line when the text
-  // fits (over empty space), pinned over the last lines when it is cut.
-  const fade = ruleBody(".artist-summary::after");
-  assert.ok(fade);
-  assert.match(fade, /content:\s*""/);
-  assert.match(fade, /display:\s*block/);
-  assert.match(fade, /position:\s*sticky/);
-  assert.match(fade, /bottom:\s*0/);
-  assert.match(fade, /height:\s*[\d.]+em/);
+test("a cut-off artist summary fades out at its foot via a transparent mask", () => {
+  // Linear mask fade lets the ambient backdrop wash flow seamlessly behind it.
+  const summary = ruleBody(".artist-summary");
+  assert.ok(summary);
   assert.match(
-    fade,
-    /background:\s*linear-gradient\(\s*transparent,\s*var\(--ground\)\s*\)/,
+    summary,
+    /mask-image:\s*linear-gradient\(\s*to bottom,\s*#000 calc\(100% - [\d.]+em\),\s*transparent\s*\)/,
   );
+  assert.equal(ruleBody(".artist-summary::after"), null);
 });
 
 test("wide, Two is side by side and Three's first cell the left half", () => {
@@ -321,8 +324,9 @@ test("wide, Two is side by side and Three's first cell the left half", () => {
     /grid-template-rows:\s*minmax\(0, 1fr\);/,
   );
   // Its two even columns are the shared rule's.
-  // The tile and the picker's cell button by name, never any first child.
-  for (const first of [".tile:first-child", ".picker-cell:first-child"]) {
+  // The tile (:first-of-type so .ambient-backdrop does not shift it) and the
+  // picker's cell button by name, never any first child.
+  for (const first of [".tile:first-of-type", ".picker-cell:first-child"]) {
     assert.match(
       mediaRule(LANDSCAPE, `.shape-three > ${first}`),
       /grid-row:\s*span 2/,
@@ -337,8 +341,9 @@ test("upright, Two is one above the other and Three's first cell the top half", 
     mediaRule(PORTRAIT, ".shape-two"),
     /grid-template-columns:\s*minmax\(0, 1fr\);/,
   );
-  // The tile and the picker's cell button by name, never any first child.
-  for (const first of [".tile:first-child", ".picker-cell:first-child"]) {
+  // The tile (:first-of-type so .ambient-backdrop does not shift it) and the
+  // picker's cell button by name, never any first child.
+  for (const first of [".tile:first-of-type", ".picker-cell:first-child"]) {
     assert.match(
       mediaRule(PORTRAIT, `.shape-three > ${first}`),
       /grid-column:\s*span 2/,

@@ -40,6 +40,8 @@ import { parseSong } from "./song.js";
  * @property {number} [lyrics_offset_ms]  the track's saved lyrics nudge in
  *   integer ms, for display only: the relay has already shifted the stamps
  *   /lyrics/<key> serves; missing (an older relay) reads as 0
+ * @property {number} [lyrics_rev]  monotonic revision bumped when supplement
+ *   lyrics are added or replaced for the same key; missing reads as 0
  */
 
 /** @typedef {"timed" | "untimed" | "artist" | "art" | "idle"} Step */
@@ -139,9 +141,10 @@ export function recordStates(view, records, settled) {
 }
 
 /**
- * Whether `after` retimes the lyrics `before` showed: the same key with a
- * different `lyrics_offset_ms`, so /lyrics/<key> now serves other stamps and
- * the page must fetch them again. The page never shifts a stamp itself.
+ * Whether `after` retimes or replaces the lyrics `before` showed: the same key
+ * with a different `lyrics_offset_ms` or `lyrics_rev`, so /lyrics/<key> now
+ * serves updated stamps and the page must fetch them again. The page never
+ * shifts a stamp itself.
  * @param {View} before
  * @param {View} after
  * @returns {boolean}
@@ -150,7 +153,8 @@ export function lyricsRetimed(before, after) {
   return (
     !!after.key &&
     before.key === after.key &&
-    (before.lyrics_offset_ms ?? 0) !== (after.lyrics_offset_ms ?? 0)
+    ((before.lyrics_offset_ms ?? 0) !== (after.lyrics_offset_ms ?? 0) ||
+      (before.lyrics_rev ?? 0) !== (after.lyrics_rev ?? 0))
   );
 }
 
@@ -169,6 +173,7 @@ export function lyricsRetimed(before, after) {
  * @returns {{
  *   ask: (wants: {lyrics: boolean}) => number,
  *   merge: (held: Records, fetched: Records, ticket: number) => Records,
+ *   settle: (settled: Settled, wants: Wants, ticket: number) => Required<Settled>,
  * }}
  */
 export function recordsKeeper() {
@@ -188,6 +193,11 @@ export function recordsKeeper() {
       album: album(fetched.album) ?? held.album,
       song: song(fetched.song) ?? held.song,
     }),
+    settle: (settled, wants, ticket) =>
+      settledWith(settled, {
+        ...wants,
+        lyrics: wants.lyrics && ticket === newest,
+      }),
   };
 }
 

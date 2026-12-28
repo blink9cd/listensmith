@@ -114,6 +114,7 @@ class SettingsForTest(PinCase):
                 "display",
                 "bootout",
                 "swap",
+                "lsregister -f Example.app",
                 "bootout",
                 "bootstrap",
             ],

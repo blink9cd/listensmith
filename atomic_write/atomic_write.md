@@ -120,8 +120,9 @@ could not refuse an existing file, which is the one thing this call promises, so
 the link's own `OSError` surfaces, the staging file is removed, and nothing is
 written. Once the link is made, though, the file is there whole: an error or an
 interrupt after that point (removing the staging name, say) still raises, so a
-caller that must know whether the file was created checks for it. The `mode` keyword takes a number only; `PRESERVE` has nothing to keep
-on a file this call may create.
+caller that must know whether the file was created checks for it. The `mode`
+keyword takes a numeric mode (defaulting to `SERVED_MODE`) or `PRESERVE` for
+the umask-filtered default a plain open gives a new file.
 
 The directory entry is not fsynced, here or in `replace_bytes`: a crash just
 after the call can lose the new name, though never expose a half-written file
@@ -234,7 +235,7 @@ it:
   still refused, by the open. This too is the forged file arriving a moment
   later, with the same reach: whoever can do it can write the folder.
 - **The contents can change after the read.** The bytes are those of one moment;
-  nothing holds the file still afterwards.
+  nothing holds the file still afterward.
 
 ### A volume with no file numbers
 
@@ -268,12 +269,12 @@ above).
   one filesystem; across a mount boundary it quietly becomes a copy, which is
   the very window this closes.
 - **`fsync` before the rename.** The rename's atomicity says nothing about
-  durability: a crash afterwards could otherwise publish an empty file under
+  durability: a crash afterward could otherwise publish an empty file under
   the target's name.
 - **The mode set on the descriptor.** `mkstemp` creates at 0600 and the rename
   carries that through, so four writers were publishing files no server
   could read.
-  Setting it on the descriptor rather than afterwards leaves no window in which
+  Setting it on the descriptor rather than afterward leaves no window in which
   the finished bytes sit on disk under the wrong mode. Windows has no POSIX mode
   bits, so none is set there; `os.fchmod` does not exist on it below Python
   3.13, and this project's floor is 3.12.

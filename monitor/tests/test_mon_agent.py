@@ -108,7 +108,16 @@ class InstallOrderTest(AgentCase):
         self.assertEqual(self.install(), 0)
         self.assertEqual(
             self.kit.log,
-            ["git", "build", "sign", "verify", "swap", "bootout", "bootstrap"],
+            [
+                "git",
+                "build",
+                "sign",
+                "verify",
+                "swap",
+                "lsregister -f Listensmith Monitor.app",
+                "bootout",
+                "bootstrap",
+            ],
         )
         self.assertEqual(self.executable().read_bytes(), fx.BUILT_BYTES)
         self.assertIn(self.kit.layout.launchd_label, self.kit.launchd.loaded)

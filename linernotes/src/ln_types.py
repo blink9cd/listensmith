@@ -102,6 +102,8 @@ class CoverRequest:
     artist: str | None
     album: str | None
     catalog_id: str | None
+    catalog_provider: str | None = None
+    artwork_url: str | None = None
 
 
 @dataclass(frozen=True)

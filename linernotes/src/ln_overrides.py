@@ -19,6 +19,8 @@ Entry point assumptions: imported only; every function takes the `Paths` explici
 from __future__ import annotations
 
 import json
+import os
+import stat
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -55,6 +57,14 @@ _NAME_FORBIDDEN: Final = ("/", "\\")
 #: itself, is a control character.
 _SPACE: Final = 0x20
 _DELETE: Final = 0x7F
+#: Flags for `_read_bounded`: read-only, binary, never blocking on a FIFO, and never
+#: following a final symlink where the platform supports those flags.
+_READ_FLAGS: Final = (
+    os.O_RDONLY
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_BINARY", 0)
+)
 
 
 class OverrideError(Exception):
@@ -260,7 +270,7 @@ def load(paths: Paths) -> Overrides:
     The file is read through `_read_bounded`, so one past `OVERRIDES_MAX_BYTES` is refused
     without being read whole.
     """
-    if not paths.overrides_file.exists():
+    if not paths.overrides_file.exists() and not paths.overrides_file.is_symlink():
         return Overrides(artists={}, covers={})
     data = _read_bounded(paths.overrides_file, OVERRIDES_MAX_BYTES, "overrides")
     try:
@@ -399,9 +409,13 @@ def cover_image(
 
 
 def _read_bounded(source: Path, limit: int, what: str) -> bytes:
-    """Up to `limit` bytes of `source`; OverrideError when missing or longer."""
+    """Up to `limit` bytes of regular file `source`; OverrideError when unreadable, non-regular, or longer."""
+    if source.is_symlink():
+        raise OverrideError(f"the {what} file must be a regular file")
     try:
-        with source.open("rb") as handle:
+        with os.fdopen(os.open(source, _READ_FLAGS), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise OverrideError(f"the {what} file must be a regular file")
             data = handle.read(limit + 1)
     except OSError as error:
         raise OverrideError(

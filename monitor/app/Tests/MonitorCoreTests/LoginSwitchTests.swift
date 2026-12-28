@@ -1,8 +1,10 @@
 import Foundation
 import Testing
+
 import struct MenubarKitCore.Command
 import enum MenubarKitCore.CommandOutcome
 import enum MenubarKitCore.LaunchdOverrides
+import let MenubarKitCore.agentSwitchLimitSeconds
 
 @testable import MonitorCore
 
@@ -11,12 +13,12 @@ import enum MenubarKitCore.LaunchdOverrides
   let enable = LoginSwitchCommands.command(Sample.settings, turnOn: true)
   #expect(enable.executable == Sample.settings.python)
   #expect(enable.arguments == [Sample.settings.listensmith, "monitor", "enable"])
-  #expect(enable.timeoutSeconds == LoginSwitchCommands.timeoutSeconds)
+  #expect(enable.timeoutSeconds == agentSwitchLimitSeconds)
 
   let disable = LoginSwitchCommands.command(Sample.settings, turnOn: false)
   #expect(disable.executable == Sample.settings.python)
   #expect(disable.arguments == [Sample.settings.listensmith, "monitor", "disable"])
-  #expect(disable.timeoutSeconds == LoginSwitchCommands.timeoutSeconds)
+  #expect(disable.timeoutSeconds == agentSwitchLimitSeconds)
 }
 
 @Test func loginFailurePicksFirstOutputLineThenStderrThenExitCode() {
@@ -51,7 +53,8 @@ private final class LoginRig {
     let made = MonitorController(
       settings: settings, runner: runner, source: FakeEventSource(), clock: FakeClock(),
       fetcher: FakeFetcher(), poster: FakePoster(), tokens: FakeTokenReader(),
-      preferences: FakePreferenceStore(), hostName: Sample.hostName, uid: 4242,
+      preferences: FakePreferenceStore(), acknowledgmentStore: FakeAcknowledgmentStore(),
+      hostName: Sample.hostName, uid: 4242,
       quit: { [weak self] in self?.quits += 1 })
     made.onChange = { [weak self] in self?.changes += 1 }
     return made

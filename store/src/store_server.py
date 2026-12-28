@@ -1,7 +1,7 @@
 """The store's loopback submit endpoint: a ListenBrainz-style API for the local scrobbler.
 
-Two paths only: `POST /1/submit-listens` stores a submission body through
-`store_ingest.ingest`, and `GET /1/validate-token` answers whether a token is the store's.
+Three paths only: `POST /1/submit-listens` (`store_ingest.ingest`),
+`POST /1/submit-baseline` (`store_import.load_baseline`), and `GET /1/validate-token`.
 The server binds 127.0.0.1 and nothing else, with no option to change it, and
 accepts exactly one `Host` header, its own loopback origin, so a web page that rebinds
 a name to 127.0.0.1 cannot reach it. A request carries the store's write token as
@@ -13,7 +13,7 @@ within `store_deadline.HEADER_DEADLINE_S` in all.
 A store that cannot be opened or written answers 503, so the scrobbler keeps the listen
 in its queue and sends it again. No client text reaches the log stream: each line
 holds the method when it is `GET` or `POST` and `<other>` for any other, the route when it
-is one of the two paths above and `<other>` for any other, and the status, plus the type
+is one of the three paths above and `<other>` for any other, and the status, plus the type
 name of an unexpected exception: `client gone <type>` for a client that went away, and
 `error <type>` for any other. A target that is not one leading
 `/` and a path answers 400, as does an HTTP/0.9 request, answered as HTTP/1.0 so it
@@ -34,7 +34,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
@@ -45,12 +45,14 @@ import store_libs  # noqa: F401 - puts the contract on sys.path
 import contract  # on sys.path once store_libs is imported
 import store_db
 import store_deadline
+import store_import
 import store_ingest
 import store_serving
 import store_token
 
 LOOPBACK_HOST: Final = "127.0.0.1"
 SUBMIT_PATH: Final = "/1/submit-listens"
+SUBMIT_BASELINE_PATH: Final = "/1/submit-baseline"
 VALIDATE_PATH: Final = "/1/validate-token"
 MAX_LISTENS_PER_REQUEST: Final = 1000  # ListenBrainz's limit, as of 2026-11-08
 MAX_BODY_BYTES: Final = MAX_LISTENS_PER_REQUEST * contract.MAX_LISTEN_SIZE + 64 * 1024
@@ -62,7 +64,7 @@ MAX_HANDLERS: Final = 16
 #: How long a busy answer may take to send, on the thread that accepts connections.
 _BUSY_SEND_TIMEOUT_S: Final = 1.0
 #: The only paths a log line names; any other request path is logged as `_OTHER_ROUTE`.
-_LOGGED_ROUTES: Final = frozenset({SUBMIT_PATH, VALIDATE_PATH})
+_LOGGED_ROUTES: Final = frozenset({SUBMIT_PATH, SUBMIT_BASELINE_PATH, VALIDATE_PATH})
 _OTHER_ROUTE: Final = "<other>"
 #: The only methods a log line names; any other is logged as `_OTHER_METHOD`, so no
 #: client text reaches the log.
@@ -215,7 +217,9 @@ class StoreHandler(store_deadline.DeadlineHandler):
         target = words[1] if len(words) > 1 else ""
         if target.startswith("/") and not target.startswith("//"):
             return True
-        self.answer_error(HTTPStatus.BAD_REQUEST, "the target must be an absolute path")
+        self.answer_error(
+            HTTPStatus.BAD_REQUEST, "the target must be an absolute path", close=True
+        )
         return False
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
@@ -286,7 +290,9 @@ class StoreHandler(store_deadline.DeadlineHandler):
         if len(hosts) == 1 and hosts[0] in self.store().accepted_hosts():
             return True
         self.answer_error(
-            HTTPStatus.FORBIDDEN, "host is not this server's loopback origin"
+            HTTPStatus.FORBIDDEN,
+            "host is not this server's loopback origin",
+            close=True,
         )
         return False
 
@@ -320,18 +326,25 @@ class StoreHandler(store_deadline.DeadlineHandler):
         path = self.route()
         if path in routes:
             routes[path]()
-        elif path in (SUBMIT_PATH, VALIDATE_PATH):
-            self.answer_error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
+        elif path in (SUBMIT_PATH, SUBMIT_BASELINE_PATH, VALIDATE_PATH):
+            self.answer_error(
+                HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed", close=True
+            )
         else:
-            self.answer_error(HTTPStatus.NOT_FOUND, "no such path")
+            self.answer_error(HTTPStatus.NOT_FOUND, "no such path", close=True)
 
     def do_GET(self) -> None:  # noqa: N802 - the base class's dispatch name
         """GET: the token check."""
         self.dispatch({VALIDATE_PATH: self.validate_token})
 
     def do_POST(self) -> None:  # noqa: N802 - the base class's dispatch name
-        """POST: a submission."""
-        self.dispatch({SUBMIT_PATH: self.submit_listens})
+        """POST: a submission or a baseline."""
+        self.dispatch(
+            {
+                SUBMIT_PATH: self.submit_listens,
+                SUBMIT_BASELINE_PATH: self.submit_baseline,
+            }
+        )
 
     def refuse_method(self) -> None:
         """Any method but GET and POST: 405 on every path, after the host check."""
@@ -350,7 +363,7 @@ class StoreHandler(store_deadline.DeadlineHandler):
         self.send_json(HTTPStatus.OK, {"code": 200, "message": message, "valid": valid})
 
     def read_body(self) -> bytes | None:
-        """The body, or None after answering a length that is missing, bad, or over the cap.
+        """The authenticated body, or None after answering 400, 401, or 413.
 
         The cap is checked before a byte is read. Under an `Authorization` header with
         the token's shape, the body is read before the token is checked, so a client
@@ -397,50 +410,65 @@ class StoreHandler(store_deadline.DeadlineHandler):
                 close=True,
             )
             return None
+        if not self.token_is_valid():
+            self.answer_error(HTTPStatus.UNAUTHORIZED, "missing or invalid token")
+            return None
         return body
+
+    def answer_store_unavailable(self, error: Exception) -> None:
+        """Log only the failure's type name and answer 503."""
+        self.store().write_log(f"error {type(error).__name__}")
+        self.answer_error(HTTPStatus.SERVICE_UNAVAILABLE, "store unavailable")
+
+    def answer_refusal(self, error: str, findings: Sequence[contract.Finding]) -> None:
+        """400 with the contract findings for a refused body."""
+        items = [{"path": f.path, "message": f.message} for f in findings]
+        payload = {"code": 400, "error": error, "findings": items}
+        self.send_json(HTTPStatus.BAD_REQUEST, payload)
 
     def submit_listens(self) -> None:
         """Read, authenticate, then ingest one body; 503 when the store fails."""
         body = self.read_body()
         if body is None:
             return
-        if not self.token_is_valid():
-            self.answer_error(HTTPStatus.UNAUTHORIZED, "missing or invalid token")
-            return
-        try:
-            result = self.ingest(body)
-        except _STORE_FAILURES as error:
-            self.store().write_log(f"error {type(error).__name__}")
-            self.answer_error(HTTPStatus.SERVICE_UNAVAILABLE, "store unavailable")
-            return
-        self.answer_result(result)
-
-    def ingest(self, body: bytes) -> store_ingest.IngestResult:
-        """Ingest `body` on a connection opened for this request alone."""
         server = self.store()
-        with closing(store_db.connect(server.database)) as conn:
-            return store_ingest.ingest(
-                conn, body, now=int(server.clock()), registry=server.registry
-            )
-
-    def answer_result(self, result: store_ingest.IngestResult) -> None:
-        """400 with the findings for a refused body, else 200 with the counts."""
-        if result.refused:
-            findings = [{"path": f.path, "message": f.message} for f in result.findings]
-            self.send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"code": 400, "error": "invalid listen record", "findings": findings},
-            )
+        try:
+            with closing(store_db.connect(server.database)) as conn:
+                result = store_ingest.ingest(
+                    conn, body, now=int(server.clock()), registry=server.registry
+                )
+        except _STORE_FAILURES as error:
+            self.answer_store_unavailable(error)
             return
-        self.send_json(
-            HTTPStatus.OK,
-            {
-                "status": "ok",
-                "accepted": result.accepted,
-                "repeats": result.repeats,
-                "conflicts": result.conflicts,
-            },
-        )
+        if result.refused:
+            self.answer_refusal("invalid listen record", result.findings)
+            return
+        payload = {
+            "status": "ok",
+            "accepted": result.accepted,
+            "repeats": result.repeats,
+            "conflicts": result.conflicts,
+        }
+        self.send_json(HTTPStatus.OK, payload)
+
+    def submit_baseline(self) -> None:
+        """Read, authenticate, then load one baseline; 400 if refused, 503 on store failure."""
+        body = self.read_body()
+        if body is None:
+            return
+        server = self.store()
+        try:
+            with closing(store_db.connect(server.database)) as conn:
+                result = store_import.load_baseline(
+                    conn, body, now=int(server.clock()), registry=server.registry
+                )
+        except store_import.BaselineRefused as refusal:
+            self.answer_refusal("invalid baseline", refusal.findings)
+            return
+        except _STORE_FAILURES as error:
+            self.answer_store_unavailable(error)
+            return
+        self.send_json(HTTPStatus.OK, {"status": "ok", "result": result})
 
 
 def make_server(

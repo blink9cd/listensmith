@@ -196,8 +196,9 @@ class InstallCommandTest(CliTestCase):
 
     def test_install_names_the_app_it_built_with_the_home_redacted(self) -> None:
         self.install()
-        shown = str(rl_app.app_path(self.home)).replace(str(self.home), "$HOME")
-        self.assertIn(f"app: {shown}\n", self.kit.out.getvalue())
+        self.assertIn(
+            "app: $HOME/Applications/Listensmith Relay.app\n", self.kit.out.getvalue()
+        )
         self.assertNotIn(str(self.home), self.kit.out.getvalue())
 
     def test_a_refusal_is_one_error_line_and_exit_2_with_the_home_redacted(
@@ -320,7 +321,7 @@ class ServeTest(CliTestCase):
         bind: str,
         token: str,
         relay: rl_relay.Relay,
-        local_name: str,
+        local_name: str | None,
         static: dict[str, tuple[bytes, str]],
         log: TextIO,
         health: rl_health.StatusBoard,
@@ -339,22 +340,23 @@ class ServeTest(CliTestCase):
         self.assertIs(out, self.host.out)
         return 0
 
-    def serve(self, fetch: Any = None, build: rl_cli.BuildServer | None = None) -> int:
+    def serve(
+        self,
+        fetch: Any = None,
+        build: rl_cli.BuildServer | None = None,
+        bind: str | None = "",
+    ) -> int:
         return rl_cli.serve(
-            self.host,
-            bind="",
-            fetch=fetch,
-            build=build or self.build,
-            loop=self.loop,
-            has_ipv6=True,
-        )
+            self.host, bind=bind, fetch=fetch, build=build or self.build, loop=self.loop, has_ipv6=True
+        )  # fmt: skip
 
-    def test_serve_with_no_config_exits_2_saying_so(self) -> None:
-        self.assertEqual(self.main("serve"), 2)
-        self.assertIn("not installed", self.kit.err.getvalue())
-        self.assertIn(
-            "run `python listensmith.py relay install` first", self.kit.err.getvalue()
-        )
+    def test_serve_with_no_config_uses_loopback_defaults(self) -> None:
+        token = self.make_token()
+        self.assertEqual(self.serve(bind=None), 0)
+        (kw,) = self.built
+        default_port = contract.load_defaults().relay_port
+        self.assertEqual((kw["bind"], kw["port"], kw["token"]), ("127.0.0.1", default_port, token))  # fmt: skip
+        self.assertEqual((kw["local_name"], kw["relay"].tracks.roots), (None, ()))
 
     def test_serve_with_no_token_is_refused(self) -> None:
         self.install()
@@ -481,8 +483,7 @@ class ServeTest(CliTestCase):
         """The address `serve` binds, given `bind`, over a config binding loopback."""
         self.assertEqual(self.main("install", "--music-root", str(self.music), "--local-name", LOCAL, "--bind", "127.0.0.1"), 0)  # fmt: skip
         self.make_token()
-        code = rl_cli.serve(self.host, bind=bind, fetch=None, build=self.build, loop=self.loop, has_ipv6=True)  # fmt: skip
-        self.assertEqual(code, 0)
+        self.assertEqual(self.serve(bind=bind), 0)
         return str(self.built[0]["bind"])
 
     def test_serve_with_no_bind_takes_the_config_s(self) -> None:

@@ -23,10 +23,20 @@ import icons  # on sys.path once _ic_fixtures is imported
 
 #: The project's front module, which marks an export's root.
 _FRONT = "listensmith.py"
-#: The Scrobbler's two outputs, which an export of listensmith does not hold.
-_SCROBBLER = [
+#: The outputs of the other projects, the Scrobbler's two and lyricsmith's and tagsmith's
+#: three each, which an export of listensmith does not hold.
+_OTHERS = [
     "projects/apple_music_toolbox/scrobbler/icon/app-icon.svg",
     "projects/apple_music_toolbox/scrobbler/icon/app-icon-small.svg",
+    "projects/lyricsmith/dock/icon/app-icon.svg",
+    "projects/lyricsmith/dock/icon/app-icon-small.svg",
+    "projects/tagsmith/dock/icon/app-icon.svg",
+    "projects/tagsmith/dock/icon/app-icon-small.svg",
+    "projects/albumsmith/dock/icon/app-icon.svg",
+    "projects/albumsmith/dock/icon/app-icon-small.svg",
+    "projects/lyricsmith/dock/icon/menu-icon.svg",
+    "projects/tagsmith/dock/icon/menu-icon.svg",
+    "projects/albumsmith/dock/icon/menu-icon.svg",
 ]
 
 
@@ -96,7 +106,7 @@ class ExportWriteTest(ExportCase):
             self.root, ic_outputs.write_all(self.root, run=self.recorder)
         )
         self.assertTrue((self.root / "icons" / "png-sources.json").is_file())
-        self.assertEqual(_SCROBBLER, ic_outputs.skipped(self.root))
+        self.assertEqual(_OTHERS, ic_outputs.skipped(self.root))
         manifest = ic_outputs.read_manifest(self.root)
         self.assertEqual([], ic_outputs.stale(self.root, manifest))
 
@@ -107,4 +117,4 @@ class ExportWriteTest(ExportCase):
                     ["--mode", mode, "--root", str(self.root)], run=self.recorder
                 )
             self.assertEqual(icons.EXIT_OK, code, out.getvalue())
-        self.assertIn("icons: 8 current, 0 stale, 2 skipped", out.getvalue())
+        self.assertIn("icons: 12 current, 0 stale, 11 skipped", out.getvalue())

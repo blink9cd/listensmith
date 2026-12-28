@@ -114,3 +114,17 @@ func aFetchCanceledBeforeItsAnswerNeverSucceeds() async throws {
   _ = await waitUntil(seconds: 2) { outcomes.anyFetched }
   #expect(!outcomes.anyFetched)
 }
+
+@MainActor
+@Test
+func aFetchCanceledWhileItsAnswerWaitsForTheMainThreadSaysNothing() async throws {
+  let server = try LoopbackServer(reply: reply("200 OK", body: "{\"kind\":\"none\"}"))
+  defer { server.stop() }
+  let outcomes = Outcomes()
+  let handle = try fetch(from: server, maxBytes: 1024, into: outcomes)
+  // The main thread is held up, as on a loaded Mac, so the answer arrives and waits for it.
+  usleep(1_000_000)
+  handle.cancel()
+  _ = await waitUntil(seconds: 1) { !outcomes.all.isEmpty }
+  #expect(outcomes.all.isEmpty)
+}

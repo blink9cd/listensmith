@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+import struct MenubarKitCore.Acknowledgments
 import enum MenubarKitCore.CommandOutcome
 import enum MenubarKitCore.SectionFill
 
@@ -144,7 +145,8 @@ func withoutATrackTheSongSectionIsEmptyWithItsLine(
 private func board(_ tool: Tool, rows: String) -> HealthBoard {
   var board = HealthBoard()
   let output = Sample.status(tool.rawValue, exit: 0, rows: rows)
-  board.record(HealthJudge.row(for: tool, outcome: .exited(code: 0, output: output, errorTail: "")))
+  board.record(
+    HealthJudge.answer(for: tool, outcome: .exited(code: 0, output: output, errorTail: ""))!)
   return board
 }
 
@@ -188,7 +190,7 @@ private let relayRows = """
   var board = HealthBoard()
   let output = Sample.status("store", exit: 1, summary: "queue has 3 waiting")
   board.record(
-    HealthJudge.row(for: .store, outcome: .exited(code: 1, output: output, errorTail: "")))
+    HealthJudge.answer(for: .store, outcome: .exited(code: 1, output: output, errorTail: ""))!)
   let model = MenuModel.build(
     settings: Sample.settings, board: board, feed: FeedState(status: .connected, latest: nil),
     now: 0,
@@ -198,7 +200,7 @@ private let relayRows = """
     Issue.record("a configured menu should be ready")
     return
   }
-  #expect(ready.health == board.rows)
+  #expect(ready.health == board.rows.map { HealthLine($0, given: Acknowledgments()) })
 }
 
 @Test func missingSettingsGiveOneExplainingRow() {
@@ -207,10 +209,8 @@ private let relayRows = """
   #expect(model.content == .unconfigured(MenuText.noSettings))
 }
 
-@Test func theMissingSettingsRowNamesTheCommandThatRuns() {
-  // There is no `listensmith` command: the dispatcher runs under python, as the
-  // contract's DISPATCHER_COMMAND says.
-  #expect(MenuText.noSettings == "Not set up yet: run python listensmith.py monitor install")
+@Test func theMissingSettingsRowGuidesToSetupAndDoctor() {
+  #expect(MenuText.noSettings == "Not set up yet: open Setup & Doctor")
 }
 
 @Test func unreadableSettingsSayWhy() {

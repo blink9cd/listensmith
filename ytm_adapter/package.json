@@ -1,0 +1,19 @@
+{
+  "name": "listensmith-ytm-adapter",
+  "private": true,
+  "type": "module",
+  "description": "Chromium Manifest V3 extension that reports YouTube Music playback to ListenSmith store and relay.",
+  "scripts": {
+    "check": "prettier --check . && html-validate \"extension/*.html\" && stylelint \"extension/*.css\" && eslint .",
+    "test": "node --experimental-test-coverage --test-coverage-include=\"extension/src/**/*.js\" --test-coverage-include-all --test-coverage-branches=100 --test-coverage-lines=100 --test-coverage-functions=100 --test \"tests/test_*.mjs\""
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "globals": "17.11.0",
+    "html-validate": "11.10.0",
+    "jsdom": "30.0.1",
+    "prettier": "3.9.6",
+    "stylelint": "17.14.1"
+  }
+}

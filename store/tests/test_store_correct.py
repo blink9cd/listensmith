@@ -224,6 +224,16 @@ class ApplyAmendTests(unittest.TestCase):
         self.assertEqual(METADATA, before)
         self.assertIsNot(result["additional_info"], METADATA["additional_info"])
 
+    def test_non_dict_additional_info_raises_value_error(self) -> None:
+        for bad in ([1, 2], "bad", None):
+            with self.subTest(amend_info=bad), self.assertRaises(ValueError):
+                store_correct.apply_amend(METADATA, {"additional_info": bad})
+            bad_meta: dict[str, object] = {**METADATA, "additional_info": bad}
+            with self.subTest(meta_info=bad), self.assertRaises(ValueError):
+                store_correct.apply_amend(
+                    bad_meta, {"additional_info": {"ls_genre": "Drone"}}
+                )
+
 
 class MakeCorrectionTests(unittest.TestCase):
     """Making a correction: checked first, then one transaction."""
@@ -356,6 +366,31 @@ class UndoCorrectionTests(unittest.TestCase):
         self.assertEqual(
             store_correct.list_corrections(self.conn)[0].undone_at, NOW + 3
         )
+
+    def test_correction_of_rejects_non_object_or_invalid_amend_json(self) -> None:
+        bad_amends = (
+            "[1,2]",
+            "42",
+            "{not-json",
+            '{"additional_info": [1, 2]}',
+            '{"additional_info": null}',
+            '{"additional_info": "bad"}',
+        )
+        for bad_amend in bad_amends:
+            row = (FIX_1, "scrobbler", PLAY_A, "amend", bad_amend, NOW, None)
+            with self.subTest(amend=bad_amend), self.assertRaises(ValueError):
+                store_correct.correction_of(row)
+        good_row = (
+            FIX_1,
+            "scrobbler",
+            PLAY_A,
+            "amend",
+            '{"additional_info": {"ls_genre": "Ambient"}}',
+            NOW,
+            None,
+        )
+        parsed = store_correct.correction_of(good_row)
+        self.assertEqual(parsed.amend, {"additional_info": {"ls_genre": "Ambient"}})
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

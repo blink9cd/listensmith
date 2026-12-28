@@ -46,7 +46,9 @@ function drawOn(root, name, extra) {
 
 /** The root's tiles, each as its view's class. */
 function tileViews(root) {
-  return [...root.children].map((tile) => tile.className);
+  return [...root.querySelectorAll(":scope > .tile")].map(
+    (tile) => tile.className,
+  );
 }
 
 /** Each note drawn, as its tile's class and its words. */
@@ -193,7 +195,7 @@ test("a view with no key has no Track facts", () => {
   });
   // The cell stays, with its note; only Status is drawn.
   assert.deepEqual(tiles, ["status"]);
-  assert.equal(root.children.length, 2);
+  assert.equal(root.querySelectorAll(":scope > .tile").length, 2);
   assert.deepEqual(notes(root), [
     ["tile tile-facts", "No play counts for this track"],
   ]);
@@ -348,6 +350,23 @@ test("Status: each piece as given; before an answer, says so", () => {
     status: parseStatus(statuses.four),
   });
   assert.equal(root.querySelectorAll(".status-piece").length, 4);
+});
+
+test("Status: a slow piece's time gains its day once midnight passes", () => {
+  const { root } = makeRoot();
+  const answered = new Date(2026, 2, 1, 23, 50).getTime();
+  const slow = { as_of: answered / 1000, verdict: "healthy" };
+  const status = parseStatus({
+    format: 1,
+    pieces: [{ name: "Store", verdict: "healthy", rows: [], slow }],
+  });
+  const noteAt = (minutes) => {
+    const epochMs = answered + minutes * 60000;
+    drawOn(root, "playing-timed", { cells: ["status"], status, epochMs });
+    return text(root.querySelector(".status-slow"));
+  };
+  assert.ok(noteAt(5).endsWith("as of 11:50 PM"));
+  assert.ok(noteAt(15).endsWith("as of yesterday at 11:50 PM"));
 });
 
 test("Lyrics over cover: the cover full-bleed, the lyrics over it", () => {

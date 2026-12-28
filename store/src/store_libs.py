@@ -24,8 +24,8 @@ from pathlib import Path
 
 #: The shared libraries the store reaches: UTF-8 standard streams, the `--help`
 #: formatter, the atomic file replacement, the kernel-released run lock, the
-#: tree-killing subprocess runner, the scheduler artifacts and the confirmed LaunchAgent
-#: install.
+#: tree-killing subprocess runner, the scheduler artifacts, the confirmed LaunchAgent
+#: install, and the status report types every tray shares.
 LIBRARIES = (
     "stdio_utf8",
     "help_formatter",
@@ -33,7 +33,10 @@ LIBRARIES = (
     "run_lock",
     "bounded_run",
     "os_schedule_gen",
+    "schtasks_agent",
+    "agent_scheduler",
     "launchd_agent",
+    "status_report",
 )
 
 #: The contract's module, which marks the folder `contract_folder` returns.

@@ -36,7 +36,7 @@ FROM listens ORDER BY submission_client, play_id, piece
 """
 
 Listen = dict[str, object]
-_Row = tuple[str, str, int, int, int | None, int, int]
+_Row = tuple[str, str, int, int | None, int | None, int, int]
 
 
 @dataclass(frozen=True)
@@ -47,14 +47,19 @@ class Play:
     play_id: str
     listened_at: int  # the first piece's: a play's start
     pieces: int
-    heard_ms: int  # summed over pieces
+    heard_ms: int | None  # summed over pieces, or None when uncaptured
     length_ms: int | None
     track: Mapping[str, object]  # the first piece's track_metadata, corrected
     counted: bool  # computed now, never stored
 
 
-def is_counted(heard_ms: int, length_ms: int | None) -> bool:
-    """Counted at half the track or four minutes; under 30 seconds long, at 90% heard."""
+def is_counted(heard_ms: int | None, length_ms: int | None) -> bool:
+    """Counted at half the track or four minutes; under 30 seconds long, at 90% heard.
+
+    When `heard_ms` is None (a foreign listen without duration played), return True.
+    """
+    if heard_ms is None:
+        return True
     if length_ms is not None and length_ms < SHORT_TRACK_MS:
         return heard_ms >= SHORT_TRACK_SHARE * length_ms
     if length_ms is None:
@@ -100,7 +105,8 @@ def play_of(
         track = store_correct.apply_amend(
             track, cast(Mapping[str, object], correction.amend)
         )
-    heard = sum(row[3] for row in held)
+    heard_parts = [row[3] for row in held if row[3] is not None]
+    heard: int | None = sum(heard_parts) if heard_parts else None
     return Play(
         submission_client=client,
         play_id=play_id,

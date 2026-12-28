@@ -28,14 +28,17 @@ from typing import Final
 
 import rl_files
 import rl_lrc
+import rl_ttml
 from rl_tags import FileTags
 from rl_types import Lyrics, TimedLyrics, UntimedLyrics
 
 #: The largest `.txt` read: the `.lrc` cap, 1 MiB.
 MAX_SIDECAR_BYTES: Final = rl_lrc.MAX_LRC_BYTES
 #: The sidecar suffixes, and the problem class each names when present but unreadable.
+TTML_SUFFIX: Final = ".ttml"
 LRC_SUFFIX: Final = ".lrc"
 TXT_SUFFIX: Final = ".txt"
+TTML_UNREADABLE: Final = "ttml_unreadable"
 LRC_UNREADABLE: Final = "lrc_unreadable"
 TXT_UNREADABLE: Final = "txt_unreadable"
 
@@ -57,6 +60,17 @@ def _present(audio: Path, suffix: str) -> Path | None:
     """
     path = audio.with_suffix(suffix)
     return path if os.path.lexists(path) else None
+
+
+def _ttml(audio: Path, on_problem: Callable[[str], None]) -> TimedLyrics | None:
+    """The `.ttml` beside `audio`; `ttml_unreadable` named when present but unread."""
+    path = _present(audio, TTML_SUFFIX)
+    if path is None:
+        return None
+    lyrics = rl_ttml.read_ttml(path)
+    if lyrics is None:
+        on_problem(TTML_UNREADABLE)
+    return lyrics
 
 
 def _lrc(
@@ -99,6 +113,9 @@ def lyrics_for(
     `on_problem` is called with a sidecar's problem class when it exists but cannot be
     read; it never receives a path or any lyric text.
     """
+    ttml = _ttml(audio, on_problem)
+    if ttml is not None:
+        return ttml
     lrc = _lrc(audio, on_problem)
     if isinstance(lrc, TimedLyrics):
         return lrc

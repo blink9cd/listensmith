@@ -1,0 +1,18 @@
+{
+  "allow_non_loopback": false,
+  "allowed_players": [
+    "foobar2000.exe",
+    {
+      "app_id": "RetroPlayer.exe",
+      "name": "Retro Player"
+    }
+  ],
+  "device": "Studio PC",
+  "device_type": "desktop",
+  "ignored_players": [
+    "CustomBrowser.exe"
+  ],
+  "include_default_players": true,
+  "relay_url": "http://127.0.0.1:47832",
+  "store_url": "http://127.0.0.1:47831"
+}

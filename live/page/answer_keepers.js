@@ -26,16 +26,23 @@ function sameJson(a, b) {
 
 /**
  * Which answers the drawn tiles want: the recent albums while idle or while
- * a Recent wall tile is shown, Status and Track facts while theirs are.
+ * a Recent wall or History tile is shown, Status while its tile is shown, and
+ * Track facts while not idle and a Track facts, Album, or Artist and album
+ * tile is shown.
  * @param {string} step  the step drawn (steps.js)
  * @param {string[]} tiles  the views drawn, as draw() answers
  * @returns {{recent: boolean, status: boolean, facts: boolean}}
  */
 export function wantedAnswers(step, tiles) {
+  const notIdle = step !== "idle";
   return {
-    recent: step === "idle" || tiles.includes("wall"),
+    recent: !notIdle || tiles.includes("wall") || tiles.includes("history"),
     status: tiles.includes("status"),
-    facts: tiles.includes("facts"),
+    facts:
+      notIdle &&
+      (tiles.includes("facts") ||
+        tiles.includes("album") ||
+        tiles.includes("artist-album")),
   };
 }
 

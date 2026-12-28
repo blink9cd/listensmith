@@ -131,14 +131,19 @@ def _ip_literal(host: str) -> str | None:
 
 
 def host_is_allowed(
-    host_header: str, *, port: int, local_name: str, loopback_peer: bool = False
+    host_header: str,
+    *,
+    port: int,
+    local_name: str | None,
+    loopback_peer: bool = False,
 ) -> bool:
     """Whether a read's `Host` names the relay: an IP literal or `local_name`, with `:port`.
 
     An IP literal must lie in `HOME_NETWORKS`, judged as a peer is. `local_name`
-    matches case-insensitively, as DNS names do, and so does `localhost`, accepted only
-    when `loopback_peer` says the reader is on the Mac itself. Any other name is
-    refused, which is what stops a rebinding page: its `Host` carries the attacker's name.
+    matches case-insensitively when set, as DNS names do, and so does `localhost`,
+    accepted only when `loopback_peer` says the reader is on the host itself. Any other
+    name is refused, which is what stops a rebinding page: its `Host` carries the
+    attacker's name.
     """
     host = _split_port(host_header, port)
     if host is None or not host:
@@ -149,7 +154,7 @@ def host_is_allowed(
     name = host.casefold()
     if loopback_peer and name == _LOCALHOST:
         return True
-    return bool(local_name) and name == local_name.casefold()
+    return bool(local_name and name == local_name.casefold())
 
 
 def host_is_loopback_origin(host_header: str, *, port: int) -> bool:
@@ -173,8 +178,20 @@ def read_is_same_origin(headers: Message, host_header: str) -> bool:
     return all(str(origin).strip().casefold() == own for origin in origins)
 
 
+def control_is_same_origin(headers: Message, host_header: str) -> bool:
+    """Whether a browser `POST` carries explicit same-origin proof (`Origin` or `Sec-Fetch-Site`)."""
+    if not read_is_same_origin(headers, host_header):
+        return False
+    sites = [
+        str(site).strip().casefold()
+        for site in (headers.get_all("Sec-Fetch-Site") or [])
+    ]
+    origins = headers.get_all("Origin") or []
+    return bool(origins) or "same-origin" in sites
+
+
 def read_refusal(
-    peer: str, headers: Message, *, port: int, local_name: str
+    peer: str, headers: Message, *, port: int, local_name: str | None
 ) -> str | None:
     """Why a read from `peer` with `headers` is refused, or None when it is allowed."""
     if not peer_is_private(peer):

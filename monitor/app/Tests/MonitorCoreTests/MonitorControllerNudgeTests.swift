@@ -20,7 +20,8 @@ private final class Rig {
     controller = MonitorController(
       settings: settings, runner: FakeRunner(), source: source, clock: FakeClock(),
       fetcher: fetcher, poster: poster, tokens: tokens,
-      preferences: FakePreferenceStore(values: values), hostName: Sample.hostName)
+      preferences: FakePreferenceStore(values: values),
+      acknowledgmentStore: FakeAcknowledgmentStore(), hostName: Sample.hostName)
     controller.onChange = { [unowned self] in self.changes += 1 }
     controller.start()
   }
@@ -179,7 +180,8 @@ func lyricsWithoutTimingShowNoRow(lyrics: Data) {
   var controller: MonitorController? = MonitorController(
     settings: .loaded(Sample.settings), runner: FakeRunner(), source: source,
     clock: FakeClock(), fetcher: fetcher, poster: poster, tokens: FakeTokenReader(),
-    preferences: FakePreferenceStore(), hostName: Sample.hostName)
+    preferences: FakePreferenceStore(), acknowledgmentStore: FakeAcknowledgmentStore(),
+    hostName: Sample.hostName)
   controller?.start()
   source.send(Sample.frame())
   fetcher.answer(.fetched(Sample.timedLyrics))

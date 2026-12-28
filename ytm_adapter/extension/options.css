@@ -1,0 +1,139 @@
+/* Options page styling for the ListenSmith YouTube Music adapter. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f4f5f7;
+  --border: #cfd5df;
+  --text: #16181d;
+  --muted: #5a6270;
+  --accent: #1d4ed8;
+  --accent-text: #ffffff;
+  --ok-text: #166534;
+  --err-text: #991b1b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181d;
+    --surface: #20242c;
+    --border: #343b48;
+    --text: #f1f3f5;
+    --muted: #9aa3b2;
+    --accent: #3b82f6;
+    --accent-text: #ffffff;
+    --ok-text: #86efac;
+    --err-text: #fca5a5;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+.container {
+  max-width: 520px;
+  margin: 28px auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: var(--surface);
+}
+
+.heading {
+  margin: 0 0 6px;
+  font-size: 19px;
+}
+
+.intro {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.field input,
+.field select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.port-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.btn {
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-primary {
+  border: 0;
+  background-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn-secondary {
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+.message {
+  margin-top: 12px;
+  min-height: 20px;
+  font-size: 13px;
+  white-space: pre-line;
+}
+
+.message-ok {
+  color: var(--ok-text);
+}
+
+.message-error {
+  color: var(--err-text);
+}

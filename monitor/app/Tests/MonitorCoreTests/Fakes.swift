@@ -1,5 +1,8 @@
 import Foundation
 import Testing
+
+import protocol MenubarKitCore.AcknowledgmentStore
+import struct MenubarKitCore.Acknowledgments
 import protocol MenubarKitCore.Cancellable
 import struct MenubarKitCore.Command
 import enum MenubarKitCore.CommandOutcome
@@ -113,6 +116,11 @@ final class FakeRunner: CommandRunner {
     }
     let done = waiting.remove(at: index).1
     done(outcome)
+  }
+
+  /// Whether a command naming `marker` waits for its answer.
+  func isWaiting(for marker: String) -> Bool {
+    waiting.contains { $0.0.arguments.joined(separator: " ").contains(marker) }
   }
 
   /// Answer every waiting command, oldest first, with `outcome`.
@@ -366,4 +374,13 @@ enum Sample {
       + "\"duration_seconds\":\(duration)},\"key\":\"\(key)\",\"art\":false"
       + "\(endedKey)\(offsetKey)}\n\n"
   }
+}
+
+/// Acknowledgments kept in memory, never in the user's defaults.
+@MainActor
+final class FakeAcknowledgmentStore: AcknowledgmentStore {
+  var kept = Acknowledgments()
+
+  func load() -> Acknowledgments { kept }
+  func save(_ acknowledgments: Acknowledgments) { kept = acknowledgments }
 }

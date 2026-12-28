@@ -92,7 +92,7 @@ def plist_bytes(host: Host) -> bytes:
     )
 
 
-def absolute_root(host: Host, root: Path) -> Path:
+def absolute_root(host: Host, root: Path) -> Path:  # pragma: only-on posix
     """`root` as the agent will read it: `~` is the host's home, and relative is the cwd's.
 
     The agent runs from the script's folder, so a relative path kept as typed would name
@@ -103,7 +103,9 @@ def absolute_root(host: Host, root: Path) -> Path:
     return root.resolve()
 
 
-def music_roots(host: Host, roots: Sequence[Path]) -> tuple[Path, ...]:
+def music_roots(
+    host: Host, roots: Sequence[Path]
+) -> tuple[Path, ...]:  # pragma: only-on posix
     """The roots given, else linernotes' albums folder; each must be a folder."""
     if not roots:
         albums = ln_paths.read_albums_dir(host.home)
@@ -127,7 +129,7 @@ def scrobbler_file(host: Host, named: Path | None) -> Path | None:
     return chosen
 
 
-def mac_local_name(host: Host) -> str:
+def mac_local_name(host: Host) -> str:  # pragma: only-on posix
     """The Mac's `LocalHostName`, lower-cased, with `.local`: the name a tablet reaches."""
     hint = "give --local-name NAME"
     try:
@@ -147,7 +149,7 @@ def mac_local_name(host: Host) -> str:
 
 def kept_settings(
     home: Path,
-) -> tuple[int, int, str, tuple[str, ...]]:
+) -> tuple[int, int, str, tuple[str, ...]]:  # pragma: only-on posix
     """The settings a reinstall keeps from the config in `home`, else the defaults.
 
     The port, idle window, bind, and credit-line patterns. So a reinstall (new roots, say)
@@ -191,7 +193,7 @@ def require_store_token(host: Host) -> None:
 def _finish_install(
     host: Host, config: rl_config.RelayConfig
 ) -> None:  # pragma: only-on posix
-    """Build the macOS app bundle, write config and logs, and load the launchd agent."""
+    """Build the macOS app bundle, write config and logs, load the agent, and retire any legacy copy."""
     rl_app.install_app(host)
     rl_config.write_config(host.home, config, host.run)
     store_config.make_private_folder(logs_dir(host.home).parent)
@@ -202,6 +204,7 @@ def _finish_install(
         plist_path=plist_path(host.home),
         plist=plist_bytes(host),
     )
+    rl_app.retire_legacy(host)
 
 
 def install(
@@ -238,11 +241,13 @@ def install(
 
 
 def uninstall(host: Host) -> bool:  # pragma: only-on posix
-    """Unload the agent, remove its plist, then the app; whether there was an app.
+    """Unload the agent, remove its plist, remove the app, and retire any legacy copy.
 
-    The config stays.
+    Whether there was an app at `rl_app.app_path`. The config stays.
     """
     launchd_agent.uninstall_agent(
         host.launchctl, label=LABEL, plist_path=plist_path(host.home)
     )
-    return rl_app.remove_app(host.home)
+    removed = rl_app.remove_app(host.home)
+    rl_app.retire_legacy(host)
+    return removed

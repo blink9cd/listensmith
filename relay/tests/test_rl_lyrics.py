@@ -15,6 +15,14 @@ import rl_tags
 from rl_types import Line, TimedLyrics, UntimedLyrics
 
 
+#: An invented timed `.ttml` and the lyrics it parses to.
+TTML_TIMED = (
+    '<tt xmlns="http://www.w3.org/ns/ttml">'
+    '<body><div><p begin="00:01.000" end="00:02.500">'
+    '<span begin="00:01.000" end="00:01.700">Harbor</span> '
+    '<span begin="00:01.800" end="00:02.500">bells</span>'
+    "</p></div></body></tt>"
+)
 #: An invented timed `.lrc` and the lyrics it parses to.
 LRC_TIMED = "[00:12.00]Lanterns low\n[00:15.50]over the harbor\n"
 TIMED = TimedLyrics(
@@ -49,6 +57,21 @@ class LyricsCase(unittest.TestCase):
 
 
 class OrderTest(LyricsCase):
+    def test_a_timed_ttml_beats_a_timed_lrc(self) -> None:
+        self.put(".ttml", TTML_TIMED)
+        self.put(".lrc", LRC_TIMED)
+        result = self.lyrics(FULL)
+        self.assertIsInstance(result, TimedLyrics)
+        assert isinstance(result, TimedLyrics)
+        self.assertEqual(result.lines[0].text, "Harbor bells")
+        self.assertEqual(self.problems, [])
+
+    def test_an_unreadable_ttml_falls_through_to_lrc_and_is_named(self) -> None:
+        self.put(".ttml", "<tt><broken")
+        self.put(".lrc", LRC_TIMED)
+        self.assertEqual(self.lyrics(FULL), TIMED)
+        self.assertEqual(self.problems, ["ttml_unreadable"])
+
     def test_a_timed_lrc_beats_sylt_even_when_sylt_exists(self) -> None:
         self.put(".lrc", LRC_TIMED)
         self.put(".txt", TXT)

@@ -7,7 +7,8 @@
 // another cell left out), and picking one sets the cell. A changed
 // layout keeps the first cells. Each change goes to the address's
 // `?cells=` and the browser's storage together (setup_store.js),
-// and Copy link (copy_link.js) copies the address. The setup shown at
+// display toggles go to storage alone, and Copy link (copy_link.js) copies
+// the address. The setup shown at
 // start is the address's, else the kept one, else Cover and Lyrics. Each
 // action rebuilds the panel and puts focus back on the control it came from
 // (a picked view's, on its cell). The DOM is built with DOM calls alone,
@@ -23,11 +24,19 @@ import {
 } from "./layouts.js";
 import { layoutDrawings } from "./picker_drawings.js";
 import { LAYOUT_NAMES, VIEW_NAMES } from "./picker_names.js";
-import { forgetSwaps, readCells, writeCells } from "./setup_store.js";
+import {
+  forgetSwaps,
+  readCells,
+  readDisplayPrefs,
+  writeCells,
+  writeDisplayPrefs,
+} from "./setup_store.js";
 
 /** @typedef {import("./layouts.js").Shape} Shape */
+/** @typedef {import("./setup_store.js").DisplayPrefs} DisplayPrefs */
 /** @typedef {import("./setup_store.js").SetupStore} SetupStore */
 /** @typedef {import("./copy_link.js").CopySeams} CopySeams */
+/** @typedef {keyof DisplayPrefs} DisplayKey */
 
 /** How long a tap shows the picker's button. */
 export const PICKER_BUTTON_MS = 4000;
@@ -36,6 +45,20 @@ export const PICKER_BUTTON_MS = 4000;
 const TITLE = "Layout";
 /** The name of a cell's list of views, for a screen reader. */
 const VIEWS_LABEL = "Views";
+/** The title of the display preferences section. */
+const DISPLAY_TITLE = "Display";
+/**
+ * Per-device visual display options, in panel order.
+ * @type {ReadonlyArray<readonly [DisplayKey, string]>}
+ */
+const DISPLAY_OPTIONS = Object.freeze([
+  ["adaptiveColor", "Adaptive colors"],
+  ["ambientBackdrop", "Ambient backdrop"],
+  ["vinylSleeve", "Vinyl sleeve"],
+  ["karaokeFill", "Karaoke fill"],
+  ["focusLyrics", "Focus lyrics"],
+  ["visualStats", "Visual stats"],
+]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** The icon's four squares: a 2 by 2 grid in a 24-unit box. */
@@ -58,11 +81,12 @@ const GRID_SQUARE = "8";
 
 /**
  * What the panel calls back with: a layout chosen, a cell tapped, a view
- * picked for a cell.
+ * picked for a cell, or a display option toggled.
  * @typedef {object} PanelActions
  * @property {(shape: Shape) => void} layout
  * @property {(index: number) => void} cell
  * @property {(index: number, view: string) => void} view
+ * @property {(key: DisplayKey, index: number) => void} toggle
  */
 
 /**
@@ -217,16 +241,41 @@ function viewList(doc, cells, index, act) {
 }
 
 /**
+ * Per-device display toggles in `DISPLAY_OPTIONS` order.
+ * @param {Document} doc
+ * @param {DisplayPrefs} display
+ * @param {PanelActions} act
+ * @returns {HTMLElement}
+ */
+function displaySection(doc, display, act) {
+  const section = doc.createElement("div");
+  section.className = "picker-display";
+  const heading = doc.createElement("h3");
+  heading.className = "picker-section-title";
+  heading.textContent = DISPLAY_TITLE;
+  section.append(heading);
+  DISPLAY_OPTIONS.forEach(([key, label], index) => {
+    const toggle = button(doc, "picker-toggle", label, () =>
+      act.toggle(key, index),
+    );
+    toggle.setAttribute("aria-pressed", String(display[key]));
+    section.append(toggle);
+  });
+  return section;
+}
+
+/**
  * The panel: its title, the layouts, the current layout's cells, an open
- * cell's list of views, and Copy link.
+ * cell's list of views, Display options, and Copy link.
  * @param {Document} doc
  * @param {string[]} cells  the setup shown
  * @param {number | null} opened  the cell whose list is open, if any
+ * @param {DisplayPrefs} display  the current display preferences
  * @param {PanelActions} act
  * @param {CopySeams} copy
  * @returns {HTMLElement}
  */
-function pickerPanel(doc, cells, opened, act, copy) {
+function pickerPanel(doc, cells, opened, display, act, copy) {
   const panel = doc.createElement("section");
   panel.className = "picker";
   panel.setAttribute("aria-label", TITLE);
@@ -241,7 +290,7 @@ function pickerPanel(doc, cells, opened, act, copy) {
   if (opened !== null) {
     panel.append(viewList(doc, cells, opened, act));
   }
-  panel.append(copyLinkControl(doc, copy));
+  panel.append(displaySection(doc, display, act), copyLinkControl(doc, copy));
   return panel;
 }
 
@@ -269,15 +318,25 @@ function cellFocus(index) {
 }
 
 /**
- * Report each tap on the page to `onTap`, except one in the lyrics pane,
- * which tells its own taps apart from its drags (lyrics_pane.js).
+ * The display toggle button at `index`.
+ * @param {number} index
+ * @returns {Focus}
+ */
+function toggleFocus(index) {
+  return { selector: ".picker-toggle", index };
+}
+
+/**
+ * Report each tap on the page to `onTap`, except in the lyrics pane (which
+ * tells its own taps apart from drags, lyrics_pane.js) or the time bar
+ * (where drag-to-scrub releases must not open the Layout picker).
  * @param {HTMLElement} root
  * @param {() => void} onTap
  */
 export function listenTaps(root, onTap) {
   root.addEventListener("click", (event) => {
     const target = /** @type {Element} */ (event.target);
-    if (!target.closest(".lyrics-pane")) {
+    if (!target.closest(".lyrics-pane, .time-bar")) {
       onTap();
     }
   });
@@ -312,6 +371,7 @@ function startingCells(seams) {
  */
 export function startPicker(doc, seams) {
   let cells = startingCells(seams);
+  let display = readDisplayPrefs(seams.storage);
   /** @type {CopySeams} */
   const copy = {
     address: seams.address,
@@ -336,7 +396,7 @@ export function startPicker(doc, seams) {
    */
   const draw = (focus) => {
     panel?.remove();
-    panel = pickerPanel(doc, cells, opened, act, copy);
+    panel = pickerPanel(doc, cells, opened, display, act, copy);
     seams.parent.append(panel);
     if (focus) {
       const controls = /** @type {NodeListOf<HTMLElement>} */ (
@@ -378,6 +438,13 @@ export function startPicker(doc, seams) {
         cells.map((v, i) => (i === index ? view : v)),
         cellFocus(index),
       ),
+    toggle: (key, index) => {
+      display = { ...display, [key]: !display[key] };
+      // Kept for this page even when the storage refuses it.
+      writeDisplayPrefs(seams.storage, display);
+      draw(toggleFocus(index));
+      seams.redraw();
+    },
   };
   const shown = pickerButton(doc, seams.host, open);
   seams.parent.append(shown.node);
@@ -399,5 +466,7 @@ export function startPicker(doc, seams) {
     },
     /** @returns {string[]} the setup to draw */
     cells: () => cells,
+    /** @returns {DisplayPrefs} the display preferences to draw with */
+    display: () => ({ ...display }),
   };
 }

@@ -132,6 +132,18 @@ class LoadTest(unittest.TestCase):
         self.assertIs(sys.modules["monitor"].main, loaded)
         self.assertIn("menu-bar", listensmith._SUMMARIES["monitor"])
 
+    def test_the_windows_role_loads_windows_main(self) -> None:
+        self.assertEqual(listensmith.COMMANDS["windows"], "windows_adapter")
+        loaded = listensmith._load_main("windows")
+        self.assertIs(sys.modules["windows_adapter"].main, loaded)
+        self.assertIn("Windows", listensmith._SUMMARIES["windows"])
+
+    def test_the_podcasts_role_loads_podcasts_main(self) -> None:
+        self.assertEqual(listensmith.COMMANDS["podcasts"], "podcasts_adapter")
+        loaded = listensmith._load_main("podcasts")
+        self.assertIs(sys.modules["podcasts_adapter"].main, loaded)
+        self.assertIn("Podcasts", listensmith._SUMMARIES["podcasts"])
+
 
 def _words(text: str) -> str:
     """`text` with every run of whitespace collapsed to one space."""

@@ -22,8 +22,7 @@ final class StatusWindowController {
     state.controller.refreshHealth()
     let window = window ?? makeWindow(state: state)
     self.window = window
-    window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    DockWindowCoordinator.shared.present(window)
   }
 
   /// A window holding the status view. It is kept, not released, when closed, so showing
@@ -57,7 +56,7 @@ struct StatusView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
           ForEach(state.controller.statusSections(), id: \.title) { section in
-            SectionView(section: section)
+            SectionView(section: section, podcastsAppBundle: state.podcastsAppBundle)
           }
         }
         .padding(12)
@@ -67,9 +66,10 @@ struct StatusView: View {
   }
 }
 
-/// One tool's verdict, rows, reasons, and any problem.
+/// One tool's verdict, rows, reasons, and any problem, note, or remediation control.
 private struct SectionView: View {
   let section: StatusSection
+  let podcastsAppBundle: URL
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -80,6 +80,9 @@ private struct SectionView: View {
       }
       if let problem = section.problem {
         Text(problem).foregroundStyle(.orange)
+      }
+      if let note = section.note {
+        Text(note).foregroundStyle(.secondary)
       }
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
         ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
@@ -92,6 +95,24 @@ private struct SectionView: View {
       // Verbatim: the text is the tool's, and a localized key would render Markdown in it.
       ForEach(Array(section.reasonLines.enumerated()), id: \.offset) { _, line in
         Text(verbatim: line)
+      }
+      if section.remediation == .podcastsFullDiskAccess {
+        Text(
+          "macOS does not prompt for Full Disk Access. "
+            + "Reveal the app in Finder and drag it into the list, or click + there."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+          Button("Open Full Disk Access Settings") {
+            SystemActions.openFullDiskAccessSettings()
+          }
+          Button("Reveal App in Finder") {
+            SystemActions.revealInFinder(podcastsAppBundle)
+          }
+          .disabled(!FileManager.default.fileExists(atPath: podcastsAppBundle.path))
+        }
+        .padding(.top, 4)
       }
     }
   }

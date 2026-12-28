@@ -1,0 +1,186 @@
+/* Compact popup styling for the ListenSmith YouTube Music adapter. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f4f5f7;
+  --border: #d8dce3;
+  --text: #16181d;
+  --muted: #5a6270;
+  --accent: #1d4ed8;
+  --accent-text: #ffffff;
+  --ok-bg: #dcfce7;
+  --ok-text: #166534;
+  --err-bg: #fee2e2;
+  --err-text: #991b1b;
+  --warn-bg: #fef3c7;
+  --warn-text: #92400e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181d;
+    --surface: #20242c;
+    --border: #313744;
+    --text: #f1f3f5;
+    --muted: #9aa3b2;
+    --accent: #3b82f6;
+    --accent-text: #ffffff;
+    --ok-bg: #14532d;
+    --ok-text: #bbf7d0;
+    --err-bg: #7f1d1d;
+    --err-text: #fecaca;
+    --warn-bg: #78350f;
+    --warn-text: #fde68a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 280px;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+.popup {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.notice {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background-color: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+.section {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.section-heading {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.label {
+  color: var(--muted);
+}
+
+.count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge-idle {
+  background-color: var(--border);
+  color: var(--text);
+}
+
+.badge-ok {
+  background-color: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.badge-error {
+  background-color: var(--err-bg);
+  color: var(--err-text);
+}
+
+.track-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-artist {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-state {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: capitalize;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.btn {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--accent);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}

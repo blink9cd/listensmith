@@ -98,15 +98,13 @@ class JsonTests(unittest.TestCase):
             },
         )
 
-    def test_the_worst_reason_sets_the_verdict_and_the_first_the_summary(
-        self,
-    ) -> None:
+    def test_the_worst_reason_sets_the_verdict_and_the_summary(self) -> None:
         report = StatusReport(
             (("agent", "loaded"), ("token", "refused")), (ATTENTION, JUDGE)
         )
         made = store_report.report_json(report, tool="relay")
         self.assertEqual((made["exit_code"], made["verdict"]), (2, "cannot judge"))
-        self.assertEqual(made["summary"], "a")
+        self.assertEqual(made["summary"], "b")
         self.assertEqual(
             made["reasons"],
             [
@@ -115,6 +113,47 @@ class JsonTests(unittest.TestCase):
             ],
         )
         self.assertEqual(made["rows"], [["agent", "loaded"], ["token", "refused"]])
+
+    def test_what_the_monitor_is_told_beyond_the_text(self) -> None:
+        whole = store_report.MonitorReason(
+            store_report.NEEDS_ATTENTION, "run `x`", cause="c", partial=True, plain="p"
+        )
+        bare = store_report.MonitorReason(store_report.NEEDS_ATTENTION, "a")
+        report = StatusReport((), (whole, bare))
+        made = store_report.report_json(report, tool="relay")
+        self.assertEqual(made["summary"], "p")
+        self.assertEqual(
+            made["reasons"],
+            [
+                {
+                    "kind": "needs attention",
+                    "text": "p",
+                    "cause": "c",
+                    "partial": True,
+                },
+                {"kind": "needs attention", "text": "a"},
+            ],
+        )
+        self.assertIn(
+            "- needs attention: run `x`", store_report.format_lines(STEM, report)
+        )
+
+    def test_several_causes_and_what_still_stands_are_told_where_there_are_any(
+        self,
+    ) -> None:
+        found = store_report.Found()
+        self.assertNotIn("standing", store_report.report_json(found.report(), tool="x"))
+        several = store_report.MonitorReason(
+            store_report.NEEDS_ATTENTION, "a", causes=("c", "d")
+        )
+        found.row("lookups", "2", several)
+        found.standing.append("e")
+        made = store_report.report_json(found.report(), tool="x")
+        self.assertEqual(
+            made["reasons"],
+            [{"kind": "needs attention", "text": "a", "causes": ["c", "d"]}],
+        )
+        self.assertEqual(made["standing"], ["e"])
 
     def test_the_verdict_is_the_text_forms_in_lower_case(self) -> None:
         for reasons in ((), (ATTENTION,), (JUDGE,)):
@@ -137,6 +176,11 @@ class FoundTests(unittest.TestCase):
         self.assertEqual(
             report.reasons, (Reason(store_report.NEEDS_ATTENTION, "invented"),)
         )
+
+    def test_a_row_takes_a_reason_as_it_is(self) -> None:
+        found = store_report.Found()
+        found.row("token", "refused", JUDGE)
+        self.assertEqual(found.report().reasons, (JUDGE,))
 
 
 class BudgetTests(unittest.TestCase):

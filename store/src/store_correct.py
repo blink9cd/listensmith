@@ -166,7 +166,12 @@ def apply_amend(
         if key != INFO_KEY:
             put(result, key, copy.deepcopy(value))
             continue
-        info = store_db.as_object(result.get(INFO_KEY, {}))
+        raw_info = result.get(INFO_KEY, {})
+        if not isinstance(raw_info, dict):
+            raise ValueError("track_metadata additional_info must be a JSON object")
+        if not isinstance(value, dict):
+            raise ValueError("amend additional_info must be a JSON object")
+        info = store_db.as_object(raw_info)
         for info_key, info_value in store_db.as_object(value).items():
             put(info, info_key, copy.deepcopy(info_value))
         result[INFO_KEY] = info
@@ -231,7 +236,15 @@ def check_pieces(
 def correction_of(row: _ROW) -> Correction:
     """A `corrections` row, its amend parsed back to an object."""
     id_, client, play_id, kind, amend, made_at, undone_at = row
-    parsed = None if amend is None else store_db.as_object(json.loads(amend))
+    if amend is None:
+        parsed: dict[str, object] | None = None
+    else:
+        raw = json.loads(amend)
+        if not isinstance(raw, dict):
+            raise ValueError("correction amend must be a JSON object")
+        if INFO_KEY in raw and not isinstance(raw[INFO_KEY], dict):
+            raise ValueError("correction amend additional_info must be a JSON object")
+        parsed = store_db.as_object(raw)
     return Correction(id_, client, play_id, kind, parsed, made_at, undone_at)
 
 
@@ -320,3 +333,80 @@ def list_corrections(conn: sqlite3.Connection) -> list[Correction]:
         f"SELECT {_COLUMNS} FROM corrections ORDER BY made_at, rowid"
     ).fetchall()
     return [correction_of(row) for row in rows]
+
+
+#: Default number of recent plays returned by `recent_plays`.
+DEFAULT_RECENT_LIMIT: Final = 50
+
+
+@dataclass(frozen=True)
+class RecentPlay:
+    """One recent play in the store, with any active amend applied to its display fields."""
+
+    submission_client: str
+    play_id: str
+    listened_at: int
+    artist_name: str
+    track_name: str
+    release_name: str | None
+    piece_count: int
+    active_correction: Correction | None
+
+
+def recent_plays(
+    conn: sqlite3.Connection, *, limit: int = DEFAULT_RECENT_LIMIT
+) -> list[RecentPlay]:
+    """Up to `limit` most recent distinct plays, newest first, with active corrections."""
+    rows = conn.execute(
+        """
+        SELECT l.submission_client, l.play_id, g.latest_at, g.piece_count,
+               l.artist_name, l.track_name, l.release_name
+        FROM (
+            SELECT submission_client, play_id,
+                   MAX(listened_at) AS latest_at,
+                   MAX(id) AS latest_id,
+                   MIN(piece) AS first_piece,
+                   COUNT(*) AS piece_count
+            FROM listens
+            GROUP BY submission_client, play_id
+            ORDER BY latest_at DESC, latest_id DESC
+            LIMIT ?
+        ) AS g
+        JOIN listens AS l
+          ON l.submission_client = g.submission_client
+         AND l.play_id = g.play_id
+         AND l.piece = g.first_piece
+        ORDER BY g.latest_at DESC, g.latest_id DESC
+        """,
+        (limit,),
+    ).fetchall()
+    active = active_corrections(conn)
+    result: list[RecentPlay] = []
+    for client, play_id, latest_at, piece_count, artist, track, release in rows:
+        correction = active.get((client, play_id))
+        eff_artist, eff_track, eff_release = artist, track, release
+        if correction is not None and correction.amend is not None:
+            base: dict[str, object] = {
+                "artist_name": artist,
+                "track_name": track,
+            }
+            if release is not None:
+                base["release_name"] = release
+            amended = apply_amend(base, correction.amend)
+            eff_artist = str(amended.get("artist_name", artist))
+            eff_track = str(amended.get("track_name", track))
+            raw_release = amended.get("release_name")
+            eff_release = None if raw_release is None else str(raw_release)
+        result.append(
+            RecentPlay(
+                submission_client=client,
+                play_id=play_id,
+                listened_at=latest_at,
+                artist_name=eff_artist,
+                track_name=eff_track,
+                release_name=eff_release,
+                piece_count=piece_count,
+                active_correction=correction,
+            )
+        )
+    return result

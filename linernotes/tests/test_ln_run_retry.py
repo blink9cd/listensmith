@@ -65,6 +65,26 @@ class RetryDueTest(RunCase):
             ],
         )
 
+    def test_a_due_failed_provider_cover_rebuilds_provider_and_artwork_url(
+        self,
+    ) -> None:
+        key = ln_names.catalog_cover_key("spTrack1", "spotify")
+        art = "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef"
+        ln_cache.mark_cover_failed(
+            self.cache, key=key, reason="timeout", now=NOW - 2 * self.DAY,
+            artist="Marigold Static", album="Night Transit", catalog_id="spTrack1",
+            catalog_provider="spotify", artwork_url=art,
+        )  # fmt: skip
+        _, requests = self.run_pass()
+        self.assertEqual(
+            requests,
+            [
+                CoverRequest(
+                    key, "Marigold Static", "Night Transit", "spTrack1", "spotify", art
+                )
+            ],
+        )
+
     def test_a_failure_not_yet_due_is_left_alone(self) -> None:
         self.fail_cover("catalog-1700000001", at=NOW)
         ln_cache.mark_artist_failed(

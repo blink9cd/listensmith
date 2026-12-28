@@ -130,6 +130,8 @@ class Kit(HostKit):
     disabled: set[str] = field(default_factory=set)
     #: The switch verbs (`SWITCH_VERBS`) that fail when run.
     failing: set[str] = field(default_factory=set)
+    #: The launchctl verbs, any of them, that run past their bound.
+    hanging: set[str] = field(default_factory=set)
     #: Each switch call's argv, in order.
     switch_calls: list[list[str]] = field(default_factory=list)
     #: Each `launchctl kickstart` argv, in order.
@@ -181,6 +183,9 @@ def make_kit(test: unittest.TestCase) -> Kit:
     package = base.checkout / PACKAGE
     package.mkdir(parents=True)
     kit = Kit(**shared, layout=layout, paths=layout.paths(base.home), package=package)
+    # Match the temporary folder's owner so app_location.require_app_folder accepts it;
+    # host.launchctl.uid stays the invented UID for gui/4242/... answers.
+    kit.host = dataclasses.replace(kit.host, uid=base.home.lstat().st_uid)
     touch(base.host.script)
     _answer_print_with_text(kit)
     return kit
@@ -226,6 +231,8 @@ def _answer_print_with_text(kit: Kit) -> None:
     answer = kit.launchd.run
 
     def run(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        if list(argv)[1] in kit.hanging:
+            raise subprocess.TimeoutExpired(list(argv), timeout)
         if list(argv)[1] in SWITCH_VERBS:
             return answer_switch(kit, list(argv))
         if list(argv)[1] == "kickstart":

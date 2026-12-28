@@ -8,12 +8,15 @@ launchd or reads the real ~/Library.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
+import plistlib
 import subprocess
 import sys
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -91,12 +94,12 @@ class ReportJsonTest(unittest.TestCase):
             },
         )
 
-    def test_the_worst_reason_sets_the_verdict_and_the_first_the_summary(self) -> None:
+    def test_the_worst_reason_sets_the_verdict_and_the_summary(self) -> None:
         made = json.loads(mk_status.report_json(_report(ATTENTION, UNJUDGED)))
         self.assertEqual(list(made), KEYS)
         self.assertEqual(made["exit_code"], 2)
         self.assertEqual(made["verdict"], "cannot judge")
-        self.assertEqual(made["summary"], ATTENTION.text)
+        self.assertEqual(made["summary"], UNJUDGED.text)
         self.assertEqual(
             made["reasons"],
             [
@@ -269,6 +272,34 @@ class CheckAppTest(StatusCase):
         self.assertEqual(verify[:3], ["codesign", "--verify", "--strict"])
         self.assertEqual(Path(verify[-1]), self.kit.paths.app_bundle)
 
+    def test_a_legacy_copy_adds_an_attention_reason(self) -> None:
+        self.kit.install_app()
+        legacy = self.kit.home / "legacy" / "Example.app"
+        (legacy / "Contents").mkdir(parents=True)
+        (legacy / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": self.kit.layout.bundle_id})
+        )
+        rows, reasons = mk_status.check_app(
+            self.kit.host,
+            self.kit.paths.app_bundle,
+            legacy=(legacy, self.kit.layout.bundle_id, ()),
+        )
+        self.assertEqual(dict(rows), {"app": "signed"})
+        self.assertEqual(len(reasons), 1)
+        self.assertEqual(reasons[0].kind, mk_status.NEEDS_ATTENTION)
+        self.assertIn(str(legacy), reasons[0].text)
+
+    def test_no_legacy_copy_adds_no_reason(self) -> None:
+        self.kit.install_app()
+        legacy = self.kit.home / "legacy" / "Example.app"
+        rows, reasons = mk_status.check_app(
+            self.kit.host,
+            self.kit.paths.app_bundle,
+            legacy=(legacy, self.kit.layout.bundle_id, ()),
+        )
+        self.assertEqual(dict(rows), {"app": "signed"})
+        self.assertEqual(reasons, [])
+
 
 class CheckAppPinTest(StatusCase):
     """`check_app` against a recorded signer, a named executable, and a hung codesign."""
@@ -360,7 +391,7 @@ class CheckAppPinTest(StatusCase):
             self.app(),
             (
                 {"app": "unchecked"},
-                ["cannot judge: codesign did not finish within 10 s"],
+                ["cannot judge: codesign did not finish in time"],
             ),
         )
 
@@ -427,6 +458,26 @@ class FormatLinesTest(unittest.TestCase):
             mk_status.format_lines(_report(), stem=None),
             mk_status.format_lines(_report()),
         )
+
+
+class StatusReportBootstrapTest(unittest.TestCase):
+    """Importing mk_status without menubar_kit.py still resolves status_report."""
+
+    def test_mk_status_imports_without_status_report_preloaded(self) -> None:
+        status_dir = str(
+            Path(mk_status.__file__).resolve().parents[2] / "status_report"
+        )
+        stripped = [entry for entry in sys.path if entry != status_dir]
+        with mock.patch.object(sys, "path", stripped):
+            saved = sys.modules.pop("status_report", None)
+            try:
+                reloaded = importlib.reload(mk_status)
+                self.assertEqual(reloaded.JSON_FORMAT, 1)
+                self.assertIn(status_dir, sys.path)
+            finally:
+                if saved is not None:
+                    sys.modules["status_report"] = saved
+                    importlib.reload(mk_status)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

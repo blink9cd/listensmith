@@ -48,7 +48,7 @@ def relation_url(mbid: str) -> str:
 
 class ParserTest(unittest.TestCase):
     COMMANDS = (
-        "bulk", "watch", "fetch", "review", "override", "show",
+        "bulk", "watch", "fetch", "review", "override", "show", "list",
         "status", "install", "uninstall",
     )  # fmt: skip
 

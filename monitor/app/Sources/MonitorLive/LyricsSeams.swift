@@ -32,7 +32,11 @@ public final class URLSessionFetcher: HTTPFetcher {
       url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSeconds)
     let task = Task.detached {
       let outcome = await BoundedRead.body(of: request, session: session, maxBytes: maxBytes)
-      await done(outcome)
+      // Asked on the main actor, where the handle is canceled, so no cancel can fall between.
+      try? await MainActor.run {
+        try Task.checkCancellation()
+        done(outcome)
+      }
     }
     return TaskHandle(task: task)
   }

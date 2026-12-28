@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "listensmith"
-version = "0.4.0"
+version = "1.0.0"
 description = "A local listen log, a now-playing relay, and a synced-lyrics display, built on one published record contract."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -77,12 +77,13 @@ convention = "pep257"
 "**/test_*.py" = ["D"]
 
 [tool.coverage.report]
-# The Windows arms. listensmith runs on macOS, and its shared libraries keep these
-# branches so that a type check for Windows passes and so that they stay usable there. A
-# suite run on macOS or Linux cannot execute them, so they are left out of its coverage
-# figure. The block's `else:`, the arm these suites do run, is still measured.
+# Windows-only branches. Suites run on macOS or Linux cannot execute `win32` arms, so
+# they are excluded from non-Windows coverage figures; the `else:` arm is still measured.
 # `exclude_also` adds to coverage.py's own patterns, so `# pragma: no cover` still works.
-exclude_also = ['if sys\.platform == "win32":']
+exclude_also = [
+  'if sys\.platform == "win32":',
+  '# pragma: only-on posix',
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -124,6 +125,7 @@ mypy_path = [
   # the three libraries its modules put on sys.path.
   "$MYPY_CONFIG_FILE_DIR/swift_gate/src",
   "$MYPY_CONFIG_FILE_DIR/pyproject_config",
+  "$MYPY_CONFIG_FILE_DIR/pyproject_config/src",
   "$MYPY_CONFIG_FILE_DIR/venv_prune",
   "$MYPY_CONFIG_FILE_DIR/nested_checkout",
   # The subdirectory conventions pyproject_config's suite imports.
@@ -133,20 +135,60 @@ mypy_path = [
   # tests/, whose fixtures its own suites import.
   "$MYPY_CONFIG_FILE_DIR/menubar_kit",
   "$MYPY_CONFIG_FILE_DIR/menubar_kit/src",
+  "$MYPY_CONFIG_FILE_DIR/status_report",
   "$MYPY_CONFIG_FILE_DIR/menubar_kit/tests",
+  "$MYPY_CONFIG_FILE_DIR/schtasks_agent",
+  "$MYPY_CONFIG_FILE_DIR/schtasks_agent/src",
+  "$MYPY_CONFIG_FILE_DIR/agent_scheduler",
+  "$MYPY_CONFIG_FILE_DIR/agent_scheduler/src",
+  "$MYPY_CONFIG_FILE_DIR/tray_kit",
+  "$MYPY_CONFIG_FILE_DIR/tray_kit/src",
+  "$MYPY_CONFIG_FILE_DIR/tray_kit/tests",
+  "$MYPY_CONFIG_FILE_DIR/desktop_notify",
   # listensmith's own folders: the contract, which every role validates against, and each
-  # role's private src/, which its entry point and its suites put on sys.path.
+  # role's private src/ and root folder, which its entry point and its suites put on
+  # sys.path.
   "$MYPY_CONFIG_FILE_DIR/contract",
+  "$MYPY_CONFIG_FILE_DIR/icons/src",
+  "$MYPY_CONFIG_FILE_DIR/icons",
   "$MYPY_CONFIG_FILE_DIR/store/src",
+  "$MYPY_CONFIG_FILE_DIR/store",
   # relay/tests/test_rl_soak.py imports the shared soak helpers from store/tests.
   "$MYPY_CONFIG_FILE_DIR/store/tests",
   "$MYPY_CONFIG_FILE_DIR/linernotes/src",
+  "$MYPY_CONFIG_FILE_DIR/linernotes",
+  "$MYPY_CONFIG_FILE_DIR/linernotes/tests",
   "$MYPY_CONFIG_FILE_DIR/relay/src",
   "$MYPY_CONFIG_FILE_DIR/relay",
+  "$MYPY_CONFIG_FILE_DIR/relay/tests",
+  "$MYPY_CONFIG_FILE_DIR/relay/samples",
   # The Monitor's command line: its private src/, and its entry module, which its suites
   # import.
   "$MYPY_CONFIG_FILE_DIR/monitor/src",
   "$MYPY_CONFIG_FILE_DIR/monitor",
+  "$MYPY_CONFIG_FILE_DIR/monitor/tests",
+  "$MYPY_CONFIG_FILE_DIR/recap/src",
+  "$MYPY_CONFIG_FILE_DIR/recap",
+  "$MYPY_CONFIG_FILE_DIR/importers/src",
+  "$MYPY_CONFIG_FILE_DIR/importers",
+  "$MYPY_CONFIG_FILE_DIR/insights/src",
+  "$MYPY_CONFIG_FILE_DIR/insights",
+  "$MYPY_CONFIG_FILE_DIR/lastfm/src",
+  "$MYPY_CONFIG_FILE_DIR/lastfm",
+  "$MYPY_CONFIG_FILE_DIR/compare/src",
+  "$MYPY_CONFIG_FILE_DIR/compare",
+  "$MYPY_CONFIG_FILE_DIR/studio/src",
+  "$MYPY_CONFIG_FILE_DIR/studio",
+  "$MYPY_CONFIG_FILE_DIR/spotify_adapter/src",
+  "$MYPY_CONFIG_FILE_DIR/spotify_adapter",
+  "$MYPY_CONFIG_FILE_DIR/podcasts_adapter/src",
+  "$MYPY_CONFIG_FILE_DIR/podcasts_adapter",
+  "$MYPY_CONFIG_FILE_DIR/windows_adapter/src",
+  "$MYPY_CONFIG_FILE_DIR/windows_adapter",
+  "$MYPY_CONFIG_FILE_DIR/tray/src",
+  "$MYPY_CONFIG_FILE_DIR/tray",
+  "$MYPY_CONFIG_FILE_DIR/ytm_adapter",
+  "$MYPY_CONFIG_FILE_DIR/ytm_adapter/smoke",
 ]
 
 [[tool.mypy.overrides]]
@@ -155,20 +197,24 @@ mypy_path = [
 module = ["jsonschema", "jsonschema.*"]
 ignore_missing_imports = true
 
-# The two Swift packages, the Monitor's and the menu-bar kit's, are gated by swift_gate,
-# which ships here: run python swift_gate/swift_gate.py --path monitor/app, and again with
-# --path menubar_kit/swift, on macOS. Each run reads this table from the nearest
-# pyproject.toml, this one.
+# The four Swift packages — the Monitor's, the menu-bar kit's, the Spotify adapter's, and
+# the Podcasts adapter's — are gated by swift_gate, which ships here: run
+# python swift_gate/swift_gate.py --path <package> for each of monitor/app,
+# menubar_kit/swift, spotify_adapter/app, and podcasts_adapter/app on macOS. Each run
+# reads this table from the nearest pyproject.toml, this one.
 [tool.swift_gate]
-# The one macOS deployment floor both packages declare, exactly.
+# The one macOS deployment floor all four packages declare, exactly.
 macos_floor = "14"
 # The real-host seams: the Monitor's live layer (the event stream, and SwiftUI and
-# AppKit) and its executable, and the kit's views (its process runner, file watch, clock,
-# and SwiftUI rows). They hold no logic a test could reach, and MonitorLiveTests and the
-# kit's MenubarKitViewsSmokeTests smoke-test them instead, so they stay out of the
-# region-coverage bar. Relative to this file's directory.
+# AppKit) and its executable, the kit's views (its process runner, file watch, clock,
+# and SwiftUI rows), and the Spotify and Podcasts adapter executables. They hold no logic
+# a test could reach, and MonitorLiveTests and the kit's MenubarKitViewsSmokeTests
+# smoke-test the Monitor and kit seams instead, so they stay out of the region-coverage
+# bar. Relative to this file's directory.
 exclude = [
   "monitor/app/Sources/MonitorLive",
   "monitor/app/Sources/listensmith-monitor",
   "menubar_kit/swift/Sources/MenubarKitViews",
+  "spotify_adapter/app/Sources/SpotifyApp",
+  "podcasts_adapter/app/Sources/PodcastsApp",
 ]

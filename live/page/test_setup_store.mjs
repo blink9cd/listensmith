@@ -6,11 +6,15 @@ import test from "node:test";
 
 import {
   CELLS_KEY,
+  DEFAULT_DISPLAY_PREFS,
+  DISPLAY_KEY,
   SWAPS_KEY,
   browserStorage,
   forgetSwaps,
   readCells,
+  readDisplayPrefs,
   writeCells,
+  writeDisplayPrefs,
 } from "./setup_store.js";
 import { memoryStorage, refusingStorage } from "./live_test_helpers.mjs";
 
@@ -66,4 +70,90 @@ test("browserStorage is the window's, or null when the browser refuses it", () =
     },
   };
   assert.equal(browserStorage(locked), null);
+});
+
+test("display prefs key and frozen defaults", () => {
+  assert.equal(DISPLAY_KEY, "listensmith.live.display");
+  assert.deepEqual(DEFAULT_DISPLAY_PREFS, {
+    adaptiveColor: true,
+    ambientBackdrop: true,
+    vinylSleeve: false,
+    karaokeFill: false,
+    focusLyrics: false,
+    visualStats: true,
+  });
+  assert.equal(Object.isFrozen(DEFAULT_DISPLAY_PREFS), true);
+});
+
+test("readDisplayPrefs returns defaults when storage is null or empty", () => {
+  assert.deepEqual(readDisplayPrefs(null), DEFAULT_DISPLAY_PREFS);
+  assert.deepEqual(readDisplayPrefs(memoryStorage()), DEFAULT_DISPLAY_PREFS);
+});
+
+test("writeDisplayPrefs round-trips display preferences", () => {
+  const storage = memoryStorage();
+  const prefs = {
+    adaptiveColor: false,
+    ambientBackdrop: true,
+    vinylSleeve: true,
+    karaokeFill: true,
+    focusLyrics: true,
+    visualStats: true,
+  };
+  assert.equal(writeDisplayPrefs(storage, prefs), true);
+  assert.deepEqual(readDisplayPrefs(storage), prefs);
+
+  const allOff = {
+    adaptiveColor: false,
+    ambientBackdrop: false,
+    vinylSleeve: false,
+    karaokeFill: false,
+    focusLyrics: false,
+    visualStats: false,
+  };
+  assert.equal(writeDisplayPrefs(storage, allOff), true);
+  assert.deepEqual(readDisplayPrefs(storage), allOff);
+});
+
+test("readDisplayPrefs falls back per-field on corrupt, non-object, wrong-type, or unknown-key data", () => {
+  for (const stored of ["{", "[]", "null", "42"]) {
+    assert.deepEqual(
+      readDisplayPrefs(memoryStorage({ [DISPLAY_KEY]: stored })),
+      DEFAULT_DISPLAY_PREFS,
+    );
+  }
+  assert.deepEqual(
+    readDisplayPrefs(
+      memoryStorage({
+        [DISPLAY_KEY]:
+          '{"adaptiveColor":"yes","vinylSleeve":1,"karaokeFill":"on","focusLyrics":0,"visualStats":"yes"}',
+      }),
+    ),
+    DEFAULT_DISPLAY_PREFS,
+  );
+  assert.deepEqual(
+    readDisplayPrefs(
+      memoryStorage({
+        [DISPLAY_KEY]:
+          '{"extra":true,"vinylSleeve":true,"karaokeFill":true,"focusLyrics":true}',
+      }),
+    ),
+    {
+      adaptiveColor: true,
+      ambientBackdrop: true,
+      vinylSleeve: true,
+      karaokeFill: true,
+      focusLyrics: true,
+      visualStats: true,
+    },
+  );
+});
+
+test("display prefs storage calls catch refusals and null storage", () => {
+  assert.deepEqual(readDisplayPrefs(refusingStorage()), DEFAULT_DISPLAY_PREFS);
+  assert.equal(
+    writeDisplayPrefs(refusingStorage(), DEFAULT_DISPLAY_PREFS),
+    false,
+  );
+  assert.equal(writeDisplayPrefs(null, DEFAULT_DISPLAY_PREFS), false);
 });

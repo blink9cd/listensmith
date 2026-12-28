@@ -24,9 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import ln_album
 import ln_album_cache
 import ln_artist
 import ln_cache
+import ln_cover
 import ln_libs  # noqa: F401 - puts run_lock on sys.path
 import ln_names
 import ln_overrides
@@ -38,6 +40,7 @@ from ln_names import artist_key
 from ln_store_read import RecentAlbum
 from ln_types import (
     AlbumOverride,
+    AlbumRequest,
     ArtistOverride,
     ArtistSeed,
     Context,
@@ -253,15 +256,18 @@ def album_info(paths: Paths, artist: str, album: str) -> AlbumInfo | None:
 
 
 def _cover_keys(
-    catalog_id: str | None, artist: str | None, album: str | None
+    catalog_id: str | None,
+    artist: str | None,
+    album: str | None,
+    catalog_provider: str | None = None,
 ) -> list[str]:
     """The keys a cover may be held under: the catalog one first, then the names'."""
     keys = []
     if catalog_id is not None:
         try:
-            keys.append(ln_names.catalog_cover_key(catalog_id))
+            keys.append(ln_names.catalog_cover_key(catalog_id, catalog_provider))
         except ValueError:
-            pass  # not digits: no catalog cover can be held under it; try the names
+            pass  # unusable catalog ID or provider; try the names
     if artist and album:
         keys.append(ln_names.album_cover_key(artist, album))
     return keys
@@ -288,11 +294,12 @@ def cover_for(
     paths: Paths,
     *,
     catalog_id: str | None = None,
+    catalog_provider: str | None = None,
     artist: str | None = None,
     album: str | None = None,
 ) -> Path | None:
     """The held cover for a listen, by catalog ID and then by names; None when none is."""
-    keys = _cover_keys(catalog_id, artist, album)
+    keys = _cover_keys(catalog_id, artist, album, catalog_provider)
     if not keys:
         return None
     covers = dict(ln_overrides.load(paths).covers)
@@ -349,5 +356,85 @@ def fetch_now(
         ctx = open_context(paths, fetch, now)
         try:
             return ln_artist.fetch_artist(ctx, seed, retry_failed=retry_failed)
+        finally:
+            ctx.cache.close()
+
+
+def fetch_album_now(
+    home: Path,
+    artist: str,
+    album: str,
+    *,
+    fetch: Fetcher | None = None,
+    now: Callable[[], int] = ln_run.epoch_now,
+    retry_failed: bool = False,
+) -> Outcome:
+    """Fetch album notes for `(artist, album)` under the run lock; "skipped" if held."""
+    if fetch is None:  # pragma: no cover - real network seam
+        import ln_host
+
+        fetch = ln_host.real_fetch(home)
+    paths = ln_paths.paths_for(home)
+    store_config.make_private_folder(paths.root)
+    key = ln_names.album_cover_key(artist, album)
+    lock = run_lock.acquire(paths.lock, mode=store_config.FILE_MODE)
+    if lock is None:
+        return Outcome(key, f"{artist} — {album}", "skipped", LOCK_HELD)
+    with lock:
+        ctx = open_context(paths, fetch, now)
+        try:
+            request = AlbumRequest(key=key, artist=artist, album=album)
+            return ln_album.fetch_album(
+                ctx, request, groups={}, retry_failed=retry_failed
+            )
+        finally:
+            ctx.cache.close()
+
+
+def fetch_cover_now(
+    home: Path,
+    *,
+    catalog_provider: str | None = None,
+    catalog_id: str | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    artwork_url: str | None = None,
+    fetch: Fetcher | None = None,
+    now: Callable[[], int] = ln_run.epoch_now,
+    retry_failed: bool = False,
+) -> Outcome:
+    """Fetch a cover now under the run lock; "skipped" when held, settled, or unaskable."""
+    request = ln_cover.cover_request_for(
+        catalog_provider=catalog_provider,
+        catalog_id=catalog_id,
+        artist=artist,
+        album=album,
+        artwork_url=artwork_url,
+    )
+    if request is None:
+        return Outcome(
+            "",
+            f"{artist or '?'} / {album or '?'}",
+            "skipped",
+            ln_cover.NOTHING_TO_LOOK_UP,
+        )
+    if fetch is None:  # pragma: no cover - real network seam
+        import ln_host
+
+        fetch = ln_host.real_fetch(home)
+    paths = ln_paths.paths_for(home)
+    store_config.make_private_folder(paths.root)
+    lock = run_lock.acquire(paths.lock, mode=store_config.FILE_MODE)
+    if lock is None:
+        return Outcome(
+            request.key,
+            f"{request.artist or '?'} / {request.album or '?'}",
+            "skipped",
+            LOCK_HELD,
+        )
+    with lock:
+        ctx = open_context(paths, fetch, now)
+        try:
+            return ln_cover.fetch_cover(ctx, request, retry_failed=retry_failed)
         finally:
             ctx.cache.close()

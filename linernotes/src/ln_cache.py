@@ -1,22 +1,12 @@
-"""linernotes' SQLite cache: what was found per artist, cover and album, and when to ask again.
+"""linernotes' SQLite cache: artist, cover, album, and song lookups plus retry clocks.
 
-The cache is a record of lookups, not a source of truth: deleting it costs only the time
-to fetch again. Per artist it holds a state (`sure`, `review`, `no_match` or `failed`) with
-the facts found; per cover the same with `held`, `review` or `failed`; per album and per
-song (their notes, whose rows `ln_album_cache` and `ln_song_cache` read and write) the
-artist's four states; and one cursor that
-remembers how far into the store the last run read. A failed row carries a retry time that
-doubles from a day to a cap of a week; a `sure`, `review` or `no_match` row is held and never
-asked again until an override clears it.
+Rebuildable record of lookups: per artist/album/song (`sure`, `review`, `no_match`,
+`failed`), per cover (`held`, `review`, `failed`), plus the listen-store cursor. Failed
+rows double their retry wait from a day up to a week; held rows wait for an override.
+Older schemas migrate in one transaction (`ln_cache_keys`).
 
-Schemas 2 to 5 changed the artist and album keys (`ln_names`), and schema 6 added the
-albums and songs tables, which an older cache gains when it is opened. Opening an older cache moves
-each row to the key its stored names now give, in one transaction (`ln_cache_keys`, which
-says which rows are dropped to be fetched again).
-
-Entry point assumptions: imported only. The caller names the database file; the folder is
-made owner-only and the file owner-only, with `store_config`'s modes, before SQLite creates
-its sidecars.
+Entry point assumptions: imported only; folder and file are made owner-only before SQLite
+creates its sidecars.
 """
 
 from __future__ import annotations
@@ -35,22 +25,14 @@ import ln_libs  # noqa: F401 - keeps the import order uniform across modules
 import store_config
 from ln_types import Verdict
 
-#: 2: the artist and album keys keep every script's letters and the qualifiers.
-#: 3: they delete variation selectors, so an emoji drawn two ways is one name.
-#: 4: they compose again what casefold splits off a letter, so a key keys to itself.
-#: 5: a name the folds erase ("\u02bc" alone) keys by its own text, no longer as "".
-#: 6: the albums and songs tables (album and song notes) are added; no key changes.
-#: 7: the albums and songs tables gain a `candidates` column for review ties.
-SCHEMA_VERSION: Final = 7
+#: Schema history: 2-5 key normalization; 6 albums/songs; 7 candidates; 8 cover provider/url.
+SCHEMA_VERSION: Final = 8
 RETRY_FIRST_S: Final = 86_400
 RETRY_CAP_S: Final = 7 * 86_400
-BUSY_TIMEOUT_MS: Final = 10_000
+BUSY_TIMEOUT_MS: Final = 30_000
 MS_PER_SECOND: Final = 1000
-#: The cursor row that remembers how far into the store the last run read.
 CURSOR_NAME: Final = "store_listen_id"
-#: The `meta` keys the watch loop writes and `status` reads: the epoch seconds of the
-#: last good pass, and of the last failed one with its exception's type name (never its
-#: message, which may hold a path).
+#: Watch-loop pass timestamps and failure type name (never message) read by `status`.
 PASS_OK_AT: Final = "last_pass_ok_at"
 PASS_FAILED_AT: Final = "last_pass_failed_at"
 PASS_FAILED_REASON: Final = "last_pass_failed_reason"
@@ -71,6 +53,7 @@ CREATE TABLE IF NOT EXISTS candidates(
   PRIMARY KEY (artist_key, mbid));
 CREATE TABLE IF NOT EXISTS covers(
   key TEXT PRIMARY KEY, artist TEXT, album TEXT, catalog_id TEXT,
+  catalog_provider TEXT, artwork_url TEXT,
   state TEXT NOT NULL CHECK (state IN ('held','review','failed')),
   file TEXT, source_url TEXT, reason TEXT,
   fetched_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER);
@@ -93,9 +76,10 @@ CREATE TABLE IF NOT EXISTS songs(
 #: retry needs and what `status` reports (the reason and when it was recorded).
 DUE_FAILURES: Final = (
     "SELECT * FROM (SELECT 'artist' AS kind, key, name, NULL AS album, NULL AS catalog_id, "
-    "retry_at, reason, fetched_at "
+    "NULL AS catalog_provider, NULL AS artwork_url, retry_at, reason, fetched_at "
     "FROM artists WHERE state='failed' AND (retry_at IS NULL OR retry_at <= :now) "
-    "UNION ALL SELECT 'cover', key, artist, album, catalog_id, retry_at, reason, fetched_at "
+    "UNION ALL SELECT 'cover', key, artist, album, catalog_id, catalog_provider, "
+    "artwork_url, retry_at, reason, fetched_at "
     "FROM covers WHERE state='failed' AND (retry_at IS NULL OR retry_at <= :now)) "
     "ORDER BY coalesce(retry_at, 0), kind, key"
 )
@@ -107,7 +91,8 @@ _ARTIST_FIELDS: Final = (
     "photo_author", "photo_source", "photo_nonfree", "reason", "attempts", "retry_at",
 )  # fmt: skip
 _COVER_FIELDS: Final = (
-    "artist", "album", "catalog_id", "file", "source_url", "reason", "attempts", "retry_at",
+    "artist", "album", "catalog_id", "catalog_provider", "artwork_url",
+    "file", "source_url", "reason", "attempts", "retry_at",
 )  # fmt: skip
 
 
@@ -125,6 +110,8 @@ class DueFailure:
     album: str | None  # covers, albums and songs
     catalog_id: str | None  # covers only
     title: str | None = None  # songs only
+    catalog_provider: str | None = None  # covers only
+    artwork_url: str | None = None  # covers only
 
 
 @dataclass(frozen=True)
@@ -152,9 +139,11 @@ def _connect(path: Path) -> sqlite3.Connection:
         path, timeout=BUSY_TIMEOUT_MS / MS_PER_SECOND, isolation_level=None
     )
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
     conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    mode = conn.execute("PRAGMA journal_mode").fetchone()
+    if mode is None or str(mode[0]).lower() != "wal":
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 
@@ -198,34 +187,46 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str) ->
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
 
-def _upgrade(conn: sqlite3.Connection, version: int) -> None:
-    """Bring a cache at schema `version` up to `SCHEMA_VERSION`, atomically."""
-    if version >= SCHEMA_VERSION:
-        return
+def _upgrade(conn: sqlite3.Connection) -> None:
+    """Bring an older cache up to `SCHEMA_VERSION`, atomically."""
     with transaction(conn):
         ln_cache_keys.upgrade_keys(conn)
-        _add_column_if_missing(conn, "albums", "candidates")
-        _add_column_if_missing(conn, "songs", "candidates")
+        for table, column in (
+            ("albums", "candidates"), ("songs", "candidates"),
+            ("covers", "catalog_provider"), ("covers", "artwork_url"),
+        ):  # fmt: skip
+            _add_column_if_missing(conn, table, column)
         set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+
+
+def _stored_version(conn: sqlite3.Connection) -> str | None:
+    """Stored `schema_version` when `meta` already exists, else None (read-only)."""
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+    ).fetchone()
+    if has_meta is None:
+        return None
+    row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    return None if row is None else str(row["value"])
 
 
 def open_cache(path: Path) -> sqlite3.Connection:
     """The cache at `path`, created with its schema; a newer schema is a CacheError."""
     conn = _connect(path)
     try:
+        stored = _stored_version(conn)
+        if stored is not None and _check_version(stored) == SCHEMA_VERSION:
+            return conn
         for statement in _SCHEMA.split(";"):
             if statement.strip():
                 conn.execute(statement)
-        row = conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'"
-        ).fetchone()
-        if row is None:
+        if stored is None:
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
             )
         else:
-            _upgrade(conn, _check_version(str(row["value"])))
+            _upgrade(conn)
     except BaseException:
         conn.close()
         raise
@@ -480,7 +481,13 @@ def due_failures(conn: sqlite3.Connection, now: int) -> list[DueFailure]:
     """Every failed artist and cover whose retry time has come, the longest-waiting first."""
     return [
         DueFailure(
-            row["kind"], row["key"], row["name"], row["album"], row["catalog_id"]
-        )
+            row["kind"],
+            row["key"],
+            row["name"],
+            row["album"],
+            row["catalog_id"],
+            catalog_provider=row["catalog_provider"],
+            artwork_url=row["artwork_url"],
+        )  # fmt: skip
         for row in conn.execute(DUE_FAILURES, {"now": now})
     ]

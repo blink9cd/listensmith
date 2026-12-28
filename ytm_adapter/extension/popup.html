@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ListenSmith YouTube Music</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <h1 class="title">ListenSmith</h1>
+        <label class="toggle">
+          <input id="enabled" type="checkbox" />
+          <span>Enabled</span>
+        </label>
+      </header>
+
+      <p id="token-notice" class="notice" hidden>
+        Token not configured: open Options.
+      </p>
+
+      <section class="section" aria-label="Service status">
+        <div class="row">
+          <span class="label">Store</span>
+          <span id="store-status" class="badge badge-idle">Idle</span>
+        </div>
+        <div class="row">
+          <span class="label">Relay</span>
+          <span id="relay-status" class="badge badge-idle">Idle</span>
+        </div>
+      </section>
+
+      <section class="section" aria-label="Current track">
+        <div class="section-heading">Current Track</div>
+        <div id="track-title" class="track-title">Nothing playing</div>
+        <div id="track-artist" class="track-artist"></div>
+        <div id="track-state" class="track-state">idle</div>
+      </section>
+
+      <section class="section" aria-label="Queue counts">
+        <div class="row">
+          <span class="label">Pending</span>
+          <span id="pending-count" class="count">0</span>
+        </div>
+        <div class="row">
+          <span class="label">Refused</span>
+          <span id="refused-count" class="count">0</span>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <button id="open-options" class="btn" type="button">Options</button>
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

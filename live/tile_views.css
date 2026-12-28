@@ -109,6 +109,16 @@
   overflow-wrap: anywhere;
 }
 
+.song-label {
+  flex: none;
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(0.75rem, 2.8cqmin, 1rem);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .album-meta,
 .song-artist {
   flex: none;
@@ -218,6 +228,13 @@
   color: var(--ink-dim);
 }
 
+/* Why a slow piece shows an older answer: quiet, since slow is not broken. */
+.status-slow {
+  margin: 0 0 0.4em;
+  color: var(--ink-dim);
+  font-size: clamp(0.8rem, 3cqmin, 1.1rem);
+}
+
 .status-rows {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -261,13 +278,43 @@
   inset: 0;
 }
 
+.lyrics-over:not(.is-bare) .lyrics-over-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse at center,
+      rgb(0 0 0 / 36%) 0%,
+      rgb(0 0 0 / 52%) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 48%) 0%,
+      rgb(0 0 0 / 48%) 45%,
+      rgb(0 0 0 / 62%) 100%
+    );
+  pointer-events: none;
+}
+
 .lyrics-over-backdrop > img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: blur(28px) brightness(0.42);
+  filter: blur(28px) brightness(0.55);
   transform: scale(1.15);
+  animation: cover-drift 28s ease-in-out infinite alternate;
+}
+
+@keyframes cover-drift {
+  0% {
+    transform: scale(1.16) translate3d(-1.5%, -1%, 0);
+  }
+
+  100% {
+    transform: scale(1.24) translate3d(1.5%, 1%, 0);
+  }
 }
 
 /* With no lyrics, the cover alone: sharp and whole, as the
@@ -276,6 +323,13 @@
   object-fit: contain;
   filter: none;
   transform: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyrics-over-backdrop > img {
+    animation: none;
+  }
 }
 
 .lyrics-over > .lyrics-pane {

@@ -25,6 +25,8 @@ test("a well-formed answer is kept, its fields copied", () => {
     album: 48,
     artist: 130,
     firstPlayed: 1794657600,
+    monthly: [],
+    albumTracks: {},
   });
   // One counted play has a first play: the relay never pairs them otherwise.
   assert.deepEqual(parseFacts(answers.single), {
@@ -32,12 +34,16 @@ test("a well-formed answer is kept, its fields copied", () => {
     album: null,
     artist: 1,
     firstPlayed: 1794657600,
+    monthly: [],
+    albumTracks: {},
   });
   assert.deepEqual(parseFacts(answers.zero), {
     track: 0,
     album: 47,
     artist: 129,
     firstPlayed: null,
+    monthly: [],
+    albumTracks: {},
   });
 });
 
@@ -50,7 +56,37 @@ test("an absent album or first play reads as none", () => {
     album: null,
     artist: 130,
     firstPlayed: null,
+    monthly: [],
+    albumTracks: {},
   });
+});
+
+test("monthly and album_tracks are parsed tolerantly and default cleanly", () => {
+  const rich = parseFacts({
+    ...answers.counted,
+    monthly: [0, 3, -1, "bad", 2.5, null, 7],
+    album_tracks: {
+      "harbor lights at noon": 12,
+      "tide tables": 4,
+      "": 5,
+      negative: -2,
+      float: 1.5,
+      text: "9",
+    },
+  });
+  assert.deepEqual(rich.monthly, [0, 3, 7]);
+  assert.deepEqual(rich.albumTracks, {
+    "harbor lights at noon": 12,
+    "tide tables": 4,
+  });
+
+  const malformed = parseFacts({
+    ...answers.counted,
+    monthly: "not-an-array",
+    album_tracks: ["not-an-object"],
+  });
+  assert.deepEqual(malformed.monthly, []);
+  assert.deepEqual(malformed.albumTracks, {});
 });
 
 test("a malformed answer is refused", () => {
@@ -240,4 +276,18 @@ test("asked and given no good answer, the lines' place says there are no counts"
   const counted = factsPanel(doc, view, lines, true);
   assert.equal(counted.querySelector(".facts-none"), null);
   assert.equal(counted.querySelectorAll(".facts-line").length, lines.length);
+});
+
+test("factsPanel mounts a sparkline only when monthly has positive counts", () => {
+  const { root } = makeRoot();
+  const doc = root.ownerDocument;
+  const view = views["playing-timed"];
+  const lines = factsLines(parseFacts(answers.counted), LATER);
+
+  const withSpark = factsPanel(doc, view, lines, false, [0, 2, 5, 1]);
+  const svg = withSpark.querySelector(".facts-body > svg.facts-sparkline");
+  assert.ok(svg);
+
+  const allZero = factsPanel(doc, view, lines, false, [0, 0, 0]);
+  assert.equal(allZero.querySelector("svg.facts-sparkline"), null);
 });

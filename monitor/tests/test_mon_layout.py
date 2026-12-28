@@ -35,10 +35,16 @@ _KEYS = frozenset(
         "app_name",
         "executable",
         "data_dir",
+        "app_dir",
         "settings_file",
         "signing_config",
         "launch_agents_dir",
         "token_file",
+        "spotify_plist",
+        "spotify_status_file",
+        "podcasts_plist",
+        "podcasts_status_file",
+        "podcasts_app_bundle",
     }
 )
 #: An invented home; nothing is ever made under it.
@@ -85,11 +91,16 @@ class LayoutFileTest(unittest.TestCase):
         self.assertEqual(Path(token_file), expected)
 
     def test_every_path_is_under_the_home(self) -> None:
-        paths = mon_layout.load_layout().paths(_HOME)
+        layout = mon_layout.load_layout()
+        self.assertEqual(layout.app_dir, "Applications")
+        paths = layout.paths(_HOME)
         data = _HOME / "Library/Application Support/listensmith/monitor"
+        apps = _HOME / "Applications"
         self.assertEqual(paths.data_dir, data)
+        self.assertEqual(paths.app_dir, apps)
         self.assertEqual(paths.settings_file, data / "settings.json")
-        self.assertEqual(paths.app_bundle, data / "Listensmith Monitor.app")
+        self.assertEqual(paths.app_bundle, apps / "Listensmith Monitor.app")
+        self.assertEqual(paths.legacy_bundle, data / "Listensmith Monitor.app")
         self.assertEqual(paths.logs_dir, data / "logs")
         self.assertEqual(paths.out_log, data / "logs" / "out.log")
         self.assertEqual(paths.err_log, data / "logs" / "err.log")

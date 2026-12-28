@@ -7,6 +7,9 @@ last successful export, and the database. Each check adds a row and, when someth
 wrong, a reason. The server probe never sends the real token: whatever holds the port
 is sent `PROBE_TOKEN`, which no token file can hold, and the store's well-formed refusal
 of it (`valid: false`) is what "the server answers" means; a 503 is the store, busy.
+Whatever time earlier checks took, the server is always really asked once, so a dead one is
+never taken for a slow one; and a git too slow to check the config costs only that check,
+since the config's own values still say what to ask.
 The database's counts are rows only: an empty store is healthy, since no client may
 have written yet. The database is opened through `store_db.open_readonly`, so status never
 creates, migrates or writes it.
@@ -17,8 +20,9 @@ line, never a traceback, when the check itself fails. Every launchctl and git ca
 server probe, and the database's wait for a lock are clamped to what remains of
 `SESSION_BUDGET_S` (`Budget`); the database's queries, once it is open, are not, so on a
 large store the hook's own timeout is the last bound. A reason never holds a listen's
-content. The report's frame (its reasons, exit codes, lines, budget and times) is
-`store_report`'s; this module holds the store's checks.
+content. The server's first try alone may run past the budget, by `FIRST_TRY_FLOOR_S`. The
+report's frame (its reasons, exit codes, lines, budget and times) is `store_report`'s; this
+module holds the store's checks.
 
 Entry point assumptions: imported by the store's modules, with `src/` on `sys.path`.
 """
@@ -44,6 +48,7 @@ import store_export
 import store_report
 import store_server
 import store_token
+import store_win_agent
 from store_config import ConfigError, StoreConfig
 from store_host import Host
 
@@ -53,8 +58,11 @@ PROBE_TIMEOUT_S: Final = 2.0
 #: Each try's wait for the server: a store starved by a busy machine answers late, not
 #: never, so a try that times out is followed by a longer one. Their
 #: 14 s fit inside `store_report.JSON_BUDGET_S`, all the time `status --json` (which the
-#: Monitor runs under its 20 s limit) spends on blocking calls; a budget clamps each one.
+#: Monitor runs under a limit of its own) spends on blocking calls; a budget clamps each one.
 PROBE_TIMEOUTS_S: Final = (PROBE_TIMEOUT_S, 2 * PROBE_TIMEOUT_S, 4 * PROBE_TIMEOUT_S)
+#: The least the first try waits, even past the budget: a refused port answers at once, so a
+#: dead server is always seen, and a silent one costs at most this.
+FIRST_TRY_FLOOR_S: Final = 1.0
 #: The most of the probe's answer that is read.
 MAX_PROBE_BYTES: Final = 4096
 #: The token the probe sends: never the real one, which another account listening on
@@ -73,12 +81,15 @@ OUT_OF_RANGE_RECORD: Final = (
 )
 
 
+def _partial(text: str) -> store_report.MonitorReason:
+    """`text` as a needs-attention reason that kept a later check from being made."""
+    return store_report.MonitorReason(store_report.NEEDS_ATTENTION, text, partial=True)
+
+
 def check_agent(found: store_report.Found, host: Host, name: str, label: str) -> None:
-    """The row of one agent's state; anything but loaded needs attention."""
-    state = launchd_agent.agent_state(host.launchctl, label)
-    loaded = state is launchd_agent.AgentState.LOADED
-    problem = None if loaded else f"the {name} agent is {state.value}, not loaded"
-    found.row(f"{name} agent", state.value, problem)
+    """The row of one agent's state, and a reason for anything but loaded."""
+    reading = launchd_agent.print_service(host.launchctl, label)
+    found.agent(f"{name} agent", reading)
 
 
 class Answer(enum.Enum):
@@ -96,14 +107,13 @@ def probe(port: int, timeout: float) -> Answer:
 
     A connection or answer that takes longer than `timeout` is `LATE`; a refused one, or
     any other failure, is `SILENT`, since nothing that refuses will answer a second try.
+    `timeout` must be positive: a socket given no time fails at once, as a dead one does.
 
     The store's answer to `PROBE_TOKEN` is a JSON object whose `valid` is `false`;
     anything else, an acceptance included, is not the store. A 503 is read as the store
     past `MAX_HANDLERS`, which answers before reading the request, so it holds no `valid`;
     another program answering 503 reads the same, and either way the row needs attention.
     """
-    if timeout <= 0:
-        return Answer.SILENT
     connection = http.client.HTTPConnection(
         store_server.LOOPBACK_HOST, port, timeout=timeout
     )
@@ -134,16 +144,17 @@ def probe(port: int, timeout: float) -> Answer:
 def probe_patiently(port: int, budget: store_report.Budget) -> Answer:
     """`probe`, retried at each of `PROBE_TIMEOUTS_S` while it is late and budget remains.
 
-    Never `LATE`: a server late at every wait, or one the budget ran out on, is `SILENT`.
+    The first try is made even on a spent budget, so `LATE` is always a server that was
+    asked, at every wait the budget had time for.
     """
-    for limit in PROBE_TIMEOUTS_S:
-        timeout = budget.timeout(limit)
-        if timeout <= 0:
+    first, *retries = PROBE_TIMEOUTS_S
+    answer = probe(port, max(budget.timeout(first), FIRST_TRY_FLOOR_S))
+    for limit in retries:
+        wait = budget.timeout(limit)
+        if answer is not Answer.LATE or wait <= 0:
             break
-        answer = probe(port, timeout)
-        if answer is not Answer.LATE:
-            return answer
-    return Answer.SILENT
+        answer = probe(port, wait)
+    return answer
 
 
 def not_the_store(where: str) -> str:
@@ -162,11 +173,15 @@ def check_server(
     config: StoreConfig,
     budget: store_report.Budget,
 ) -> None:
-    """The token's row and the server's: a refused token, or no store's answer, needs attention."""
+    """The token's row and the server's.
+
+    A refused token, or no store's answer, needs attention; a server that only answers
+    late cannot be judged.
+    """
     try:
         store_token.read_token(store_token.token_path(host.home), uid=host.uid)
     except store_token.TokenError as error:
-        found.row("token", "refused", str(error))
+        found.row("token", "refused", _partial(str(error)))
         found.row("server", "not asked: no token")
         return
     found.row("token", "readable")
@@ -174,6 +189,9 @@ def check_server(
     answer = probe_patiently(config.port, budget)
     if answer is Answer.SILENT:
         found.row("server", "no answer", f"the server does not answer on {where}")
+    elif answer is Answer.LATE:
+        why = f"the server on {where} did not answer in time"
+        found.late("server", answer.value, why)
     elif answer is Answer.STORE:
         found.row("server", f"answers on {where}")
     elif answer is Answer.BUSY:
@@ -185,7 +203,12 @@ def check_server(
 def check_destination(found: store_report.Found, config: StoreConfig) -> None:
     """The destination's row; none set needs attention."""
     if config.export_destination is None:
-        found.row("export destination", _NONE, store_config.NO_DESTINATION)
+        reason = store_report.MonitorReason(
+            store_report.NEEDS_ATTENTION,
+            store_config.NO_DESTINATION,
+            plain=store_config.NO_DESTINATION_PLAIN,
+        )
+        found.row("export destination", _NONE, reason)
     else:
         found.row("export destination", str(config.export_destination))
 
@@ -193,31 +216,38 @@ def check_destination(found: store_report.Found, config: StoreConfig) -> None:
 def check_last_export(
     found: store_report.Found, host: Host, config: StoreConfig
 ) -> None:
-    """The last export's row; none, or one older than the window, needs attention."""
+    """The last export's row; none, or one older than the window, needs attention.
+
+    A stale one is named by when it was made, so a later stale spell is a new failure.
+    """
     now = host.now()
     try:
         last = store_export.read_last_success(store_config.state_dir(config))
     except OSError as error:
         problem = f"the export record cannot be read ({type(error).__name__})"
-        found.row("last export", "unreadable", problem)
+        found.row("last export", "unreadable", _partial(problem))
         return
     if last is None:
         found.row("last export", _NONE, "no successful export is recorded")
         return
     when = store_report.local_time_text(last, now)
     if when is None:
-        found.row("last export", "unreadable", OUT_OF_RANGE_RECORD)
+        found.row("last export", "unreadable", _partial(OUT_OF_RANGE_RECORD))
         return
     hours = int((now.timestamp() - last) // _SECONDS_PER_HOUR)
     stale = hours >= EXPORT_STALE_HOURS
-    age_note = f"the last successful export is {hours} hours old" if stale else None
-    found.row("last export", when, age_note)
+    reason = store_report.MonitorReason(
+        store_report.NEEDS_ATTENTION,
+        f"the last successful export is {hours} hours old",
+        cause=f"no export since {last}",
+    )
+    found.row("last export", when, reason if stale else None)
 
 
 def database_rows(
     conn: sqlite3.Connection, now: datetime
-) -> tuple[list[store_report.Row], int]:
-    """The database's rows, and its conflict count."""
+) -> tuple[list[store_report.Row], store_report.Reason | None]:
+    """The database's rows, and the reason its conflicts give, if it has any."""
     listens, newest = conn.execute(
         "SELECT count(*), max(listened_at) FROM listens"
     ).fetchone()
@@ -236,7 +266,28 @@ def database_rows(
         ("baselines", str(baselines)),
         ("conflicts", str(conflicts)),
     ]
-    return rows, int(conflicts)
+    return rows, _conflict_reason(conn, int(conflicts))
+
+
+def _conflict_reason(
+    conn: sqlite3.Connection, count: int
+) -> store_report.Reason | None:
+    """Why `count` conflicts need attention, None for none, named by the newest of them.
+
+    So settling an older one moves the count and is no new failure.
+    """
+    if not count:
+        return None
+    newest = conn.execute(
+        "SELECT submission_id, payload_index FROM conflicts "
+        "ORDER BY submission_id DESC, payload_index DESC LIMIT 1"
+    ).fetchone()
+    noun = "conflict waits" if count == 1 else "conflicts wait"
+    return store_report.MonitorReason(
+        store_report.NEEDS_ATTENTION,
+        f"{count} {noun} to be settled",
+        cause=f"conflicts up to {newest[0]}.{newest[1]}",
+    )
 
 
 def check_database(
@@ -245,7 +296,10 @@ def check_database(
     config: StoreConfig,
     budget: store_report.Budget,
 ) -> None:
-    """The database's rows, read only; conflicts, or a database that fails, need attention."""
+    """The database's rows, read only; conflicts, or a database that fails, need attention.
+
+    One locked past the wait cannot be judged: a writer held it, and nothing is wrong.
+    """
     path = store_config.database_path(config)
     try:
         conn = store_db.open_readonly(
@@ -255,28 +309,112 @@ def check_database(
             found.row("listens", "no database yet")
             return
         try:
-            rows, conflicts = database_rows(conn, host.now())
+            rows, conflict = database_rows(conn, host.now())
         finally:
             conn.close()
     except sqlite3.Error as error:
+        if store_db.lock_timed_out(error):
+            why = "the database was not read: another process held its lock"
+            found.late("listens", "not read in time", why)
+            return
         problem = f"the database cannot be read ({type(error).__name__})"
-        found.row("listens", "unreadable", problem)
+        found.row("listens", "unreadable", _partial(problem))
         return
     for label, value in rows:
         found.row(label, value)
-    if conflicts:
-        noun = "conflict waits" if conflicts == 1 else "conflicts wait"
+    if conflict is not None:
+        found.reasons.append(conflict)
+
+
+def read_config(found: store_report.Found, host: Host) -> StoreConfig | None:
+    """The config, or None, with its row and reason, when it cannot be read or is refused.
+
+    One that only git was too slow to check still says where the store is, so it is used,
+    with a late reason, and the checks after it are asked as ever.
+    """
+    try:
+        try:
+            return store_config.load_config(host.home, host.run)
+        except store_config.ConfigTimeout as error:
+            why = f"the config was not checked: {error}"
+            found.late("config", "not checked", why)
+            return store_config.read_config_file(host.home)
+    except ConfigError as error:
+        found.row("config", "unreadable")
         found.reasons.append(
             store_report.Reason(
-                store_report.NEEDS_ATTENTION, f"{conflicts} {noun} to be settled"
+                store_report.CANNOT_JUDGE, f"the config cannot be read: {error}"
             )
         )
+        return None
+
+
+def _check_windows_server(
+    found: store_report.Found,
+    config: StoreConfig,
+    budget: store_report.Budget,
+    *,
+    task_state: str,
+) -> None:
+    """Probe the configured loopback port on Windows without calling launchctl."""
+    where = f"{store_server.LOOPBACK_HOST}:{config.port}"
+    answer = probe_patiently(config.port, budget)
+    if answer is Answer.STORE:
+        found.row("server", f"running on {where}")
+    elif answer is Answer.SILENT:
+        if task_state == "disabled":
+            found.row("server", "stopped")
+        elif task_state == "absent":
+            found.row(
+                "server",
+                "stopped",
+                f"the server is not running on {where} and task "
+                f"{store_win_agent.STORE_TASK_NAME} is not installed",
+            )
+        else:
+            found.row("server", "stopped", f"the server is not running on {where}")
+    elif answer is Answer.LATE:
+        why = f"the server on {where} did not answer in time"
+        found.late("server", answer.value, why)
+    elif answer is Answer.BUSY:
+        found.row("server", f"busy on {where}", busy_store(where))
+    else:
+        found.row("server", "answers, not as the store", not_the_store(where))
+
+
+def _gather_windows_status(
+    host: Host, *, budget_s: float | None = None
+) -> store_report.StatusReport:
+    """Windows status: Task Scheduler state, config, loopback probe, and database counts."""
+    found = store_report.Found()
+    budget = store_report.Budget(host.launchctl.clock, budget_s)
+    host = store_report.budgeted(host, budget)
+    task_state = store_win_agent.read_windows_task_state(host)
+    if task_state == "unknown":
+        found.row(
+            "task",
+            task_state,
+            store_report.Reason(
+                store_report.CANNOT_JUDGE,
+                f"the scheduled task {store_win_agent.STORE_TASK_NAME} could not be queried",
+            ),
+        )
+    else:
+        found.row("task", task_state)
+    config = read_config(found, host)
+    if config is None:
+        return found.report()
+    _check_windows_server(found, config, budget, task_state=task_state)
+    check_database(found, host, config, budget)
+    return found.report()
 
 
 def gather_status(
     host: Host, *, budget_s: float | None = None
 ) -> store_report.StatusReport:
     """Every check of the status table, each adding a row and, when wrong, a reason."""
+    if host.platform == "win32":
+        return _gather_windows_status(host, budget_s=budget_s)
     plist = store_agents.plist_path(host.home, store_agents.SERVER_LABEL)
     if not plist.exists():
         return store_report.StatusReport(
@@ -287,15 +425,8 @@ def gather_status(
     found.row("server plist", store_report.redact_home(str(plist), host.home))
     budget = store_report.Budget(host.launchctl.clock, budget_s)
     host = store_report.budgeted(host, budget)
-    try:
-        config = store_config.load_config(host.home, host.run)
-    except ConfigError as error:
-        found.row("config", "unreadable")
-        found.reasons.append(
-            store_report.Reason(
-                store_report.CANNOT_JUDGE, f"the config cannot be read: {error}"
-            )
-        )
+    config = read_config(found, host)
+    if config is None:
         return found.report()
     check_agent(found, host, "server", store_agents.SERVER_LABEL)
     check_server(found, host, config, budget)
@@ -318,6 +449,11 @@ def session_lines(host: Host) -> list[str]:
         STEM,
         DETAILS,
         host.home,
-        installed=lambda: store_agents.plist_path(host.home, server).exists(),
-        gather=lambda: gather_status(host, budget_s=store_report.SESSION_BUDGET_S),
+        installed=lambda: (
+            host.platform == "win32"
+            or store_agents.plist_path(host.home, server).exists()
+        ),
+        gather=lambda: gather_status(
+            store_report.session_host(host), budget_s=store_report.SESSION_BUDGET_S
+        ),
     )

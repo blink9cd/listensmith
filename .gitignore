@@ -17,3 +17,6 @@ build/
 # SwiftPM build output and its per-package state, beside the Monitor's app package.
 .build/
 .swiftpm/
+# .NET build output beside the Windows adapter's C# projects.
+bin
+obj

@@ -6,11 +6,14 @@ import MonitorCore
 import SwiftUI
 
 import struct MenubarKitCore.BarState
+import enum MenubarKitCore.LaunchContext
 import enum MenubarKitViews.BarLabelDrawing
 import struct MenubarKitViews.BarLabelImage
 
-/// Listensmith Monitor: one menu-bar extra, and no window until Show Full Status opens one.
+/// Listensmith Monitor: one menu-bar extra, plus a standalone window when reopened from
+/// Spotlight or Applications so every control stays reachable when the menu bar is full.
 public struct MonitorApp: App {
+  @NSApplicationDelegateAdaptor(MonitorAppDelegate.self) private var appDelegate
   @StateObject private var state = AppState.live()
 
   /// The app, its state made and started on first use.
@@ -29,6 +32,73 @@ public struct MonitorApp: App {
         .id(state.revision)
     }
     .menuBarExtraStyle(.window)
+  }
+}
+
+/// Opens a standalone Monitor window hosting `MenuView` when the app is reopened from
+/// Spotlight or Applications — keeping all controls and settings reachable even when a
+/// crowded menu bar hides the status item behind the notch.
+@MainActor
+final class MonitorWindowController {
+  /// The app's one controller.
+  static let shared = MonitorWindowController()
+  /// The window's starting size.
+  static let size = NSSize(width: 380, height: 600)
+
+  private var window: NSWindow?
+
+  /// Show the Monitor window over `state`, in front.
+  func show(state: AppState) {
+    let window = window ?? makeWindow(state: state)
+    self.window = window
+    DockWindowCoordinator.shared.present(window)
+  }
+
+  /// A window holding `MenuView`. Kept, not released, when closed so reopening reuses it.
+  private func makeWindow(state: AppState) -> NSWindow {
+    let window = NSWindow(
+      contentRect: NSRect(origin: .zero, size: Self.size),
+      styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered,
+      defer: false)
+    window.title = Layout.displayName
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(
+      rootView: MenuView(state: state, inWindow: true)
+        .frame(minWidth: 340, minHeight: 420))
+    window.center()
+    return window
+  }
+}
+
+/// Reopens the standalone Monitor window when the user launches the already-running app
+/// from Spotlight or Applications.
+final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
+  /// Live state wired by `AppState.live()`.
+  @MainActor static weak var sharedState: AppState?
+
+  /// Show the standalone Monitor window on interactive launch, staying quiet when started by
+  /// `launchd`.
+  @MainActor
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    guard !LaunchContext.isLaunchAgent() else { return }
+    if let state = Self.sharedState {
+      MonitorWindowController.shared.show(state: state)
+    }
+  }
+
+  /// Bring an already-open Dock window to the front on reopen, or open the standalone
+  /// Monitor window when no Dock windows are open.
+  @MainActor
+  func applicationShouldHandleReopen(
+    _ sender: NSApplication, hasVisibleWindows flag: Bool
+  ) -> Bool {
+    if DockWindowCoordinator.shared.reopenExistingWindow() {
+      return true
+    }
+    if let state = Self.sharedState {
+      MonitorWindowController.shared.show(state: state)
+    }
+    return true
   }
 }
 

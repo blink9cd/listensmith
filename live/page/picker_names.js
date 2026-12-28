@@ -21,4 +21,5 @@ export const VIEW_NAMES = Object.freeze({
   wall: "Recent wall",
   status: "Status",
   song: "Song",
+  history: "History",
 });

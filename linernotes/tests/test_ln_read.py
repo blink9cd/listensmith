@@ -413,6 +413,25 @@ class AlbumInfoTest(ReadCase):
         self.assertIsNone(ln_read.album_info(self.paths, ARTIST, self.ALBUM))
         self.assertFalse(self.paths.cache_db.exists())
 
+    def test_fetch_album_now_skips_when_lock_held_and_runs_under_lock(self) -> None:
+        from unittest import mock
+
+        def _fake_fetch(_url: str, _timeout: float) -> bytes:
+            return b"{}"
+
+        with mock.patch.object(ln_read.run_lock, "acquire", return_value=None):
+            held = ln_read.fetch_album_now(
+                self.home, ARTIST, self.ALBUM, fetch=_fake_fetch
+            )
+        self.assertEqual(held.state, "skipped")
+        self.assertEqual(held.detail, ln_read.LOCK_HELD)
+
+        # Without a settled artist MBID, fetch_album returns skipped (not_identified).
+        outcome = ln_read.fetch_album_now(
+            self.home, ARTIST, self.ALBUM, fetch=_fake_fetch
+        )
+        self.assertEqual(outcome.state, "skipped")
+
 
 if __name__ == "__main__":  # pragma: no cover - direct entry
     unittest.main()

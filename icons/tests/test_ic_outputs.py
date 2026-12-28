@@ -13,6 +13,7 @@ from pathlib import Path
 import _ic_fixtures  # also puts src/ on sys.path
 import _ic_fuzz_profile  # noqa: F401 - loads the deterministic profile before @given
 import ic_art
+import ic_menu
 import ic_outputs
 from _ic_fixtures import RecordingRun, png_chunk, tiny_png
 from hypothesis import given
@@ -42,6 +43,8 @@ class TargetsTest(unittest.TestCase):
         for folder in (
             "projects/listensmith/monitor",
             "projects/listensmith/relay",
+            "projects/listensmith/podcasts_adapter",
+            "projects/listensmith/tray",
             "projects/apple_music_toolbox/scrobbler",
         ):
             self.assertIn(f"{folder}/icon/app-icon.svg", targets)
@@ -51,6 +54,57 @@ class TargetsTest(unittest.TestCase):
             "projects/listensmith/monitor/icon/launcher-icon-small.svg", targets
         )
         self.assertEqual(ic_art.favicon_svg(), targets[_FAVICON])
+
+    def test_lyricsmith_has_its_app_icon_at_both_details_and_its_menu_icon(
+        self,
+    ) -> None:
+        targets = ic_outputs.svg_targets()
+        folder = "projects/lyricsmith/dock/icon"
+        self.assertEqual(
+            ic_art.app_icon_svg("lyricsmith", small=False),
+            targets[f"{folder}/app-icon.svg"],
+        )
+        self.assertEqual(
+            ic_art.app_icon_svg("lyricsmith", small=True),
+            targets[f"{folder}/app-icon-small.svg"],
+        )
+        self.assertEqual(
+            ic_menu.menu_icon_svg("lyricsmith"), targets[f"{folder}/menu-icon.svg"]
+        )
+
+    def test_tagsmith_has_its_app_icon_at_both_details_and_its_menu_icon(
+        self,
+    ) -> None:
+        targets = ic_outputs.svg_targets()
+        folder = "projects/tagsmith/dock/icon"
+        self.assertEqual(
+            ic_art.app_icon_svg("tagsmith", small=False),
+            targets[f"{folder}/app-icon.svg"],
+        )
+        self.assertEqual(
+            ic_art.app_icon_svg("tagsmith", small=True),
+            targets[f"{folder}/app-icon-small.svg"],
+        )
+        self.assertEqual(
+            ic_menu.menu_icon_svg("tagsmith"), targets[f"{folder}/menu-icon.svg"]
+        )
+
+    def test_albumsmith_has_its_app_icon_at_both_details_and_its_menu_icon(
+        self,
+    ) -> None:
+        targets = ic_outputs.svg_targets()
+        folder = "projects/albumsmith/dock/icon"
+        self.assertEqual(
+            ic_art.app_icon_svg("albumsmith", small=False),
+            targets[f"{folder}/app-icon.svg"],
+        )
+        self.assertEqual(
+            ic_art.app_icon_svg("albumsmith", small=True),
+            targets[f"{folder}/app-icon-small.svg"],
+        )
+        self.assertEqual(
+            ic_menu.menu_icon_svg("albumsmith"), targets[f"{folder}/menu-icon.svg"]
+        )
 
     def test_the_small_svg_holds_the_small_art(self) -> None:
         targets = ic_outputs.svg_targets()

@@ -328,7 +328,7 @@ class BadFileTest(TagsCase):
         link.symlink_to(target)
         tags = rl_tags.read_tags(link)
         self.assertEqual(parts(tags), parts(EMPTY))
-        self.assertEqual(tags.problems, ("ELOOP",))
+        self.assertEqual(tags.problems, (errno.errorcode[errno.ELOOP],))
 
     def test_an_fstat_error_gives_empty_tags_and_closes_the_file(self) -> None:
         path = self.mp3(uslt=UNSYNCED)

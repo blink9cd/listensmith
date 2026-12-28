@@ -33,7 +33,7 @@ COMMANDS = ("serve", "import", "export", "correct", "status", "install", "uninst
 #: One row of store.md's command table: the command and its Exit cell.
 _COMMAND_ROW = re.compile(r"^\| `(?P<command>[a-z]+)` \|.*\| (?P<exits>[^|]*) \|$")
 #: An exit code as a help text states it.
-_STATED_CODE = re.compile(r"\b([0-2])\b")
+_STATED_CODE = re.compile(r"\b([0-2]|75)\b")
 #: The Monitor's source holding its limit on a status command, from the project root.
 _STATUS_COMMANDS = Path("monitor/app/Sources/MonitorCore/StatusCommands.swift")
 #: That limit's declaration, in seconds.
@@ -45,7 +45,7 @@ def documented_exit_codes() -> dict[str, set[str]]:
     text = (Path(store.__file__).resolve().parent / "store.md").read_text("utf-8")
     rows = (_COMMAND_ROW.match(line) for line in text.splitlines())
     return {
-        row["command"]: set(re.findall(r"`([0-2])`", row["exits"]))
+        row["command"]: set(re.findall(r"`([0-2]|75)`", row["exits"]))
         for row in rows
         if row is not None and row["command"] in COMMANDS
     }

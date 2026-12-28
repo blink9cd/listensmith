@@ -181,6 +181,45 @@ test("a retry due after its tile took another key does nothing", () => {
   assert.equal(covers(pane)[0], `/cover/${next}`);
 });
 
+test("swapping a tile away and back before its retry fires never appends a duplicate img", () => {
+  const host = fakeHost();
+  const { dom, pane } = build("many", LOOK, GRID, host.after);
+  const first = pane.querySelector(".wall-tile");
+  first.querySelector("img").dispatchEvent(new dom.window.Event("error"));
+  assert.equal(host.pending(), 1);
+  // Swap away cancels the pending retry timer.
+  updateWall(
+    pane,
+    recent.many,
+    { ...LOOK, sinceMs: SWAP_INTERVAL_MS },
+    host.after,
+  );
+  assert.equal(host.pending(), 0);
+  // Swapping back to the original key before COVER_RETRY_MS elapses keeps a single img.
+  updateWall(pane, recent.many, LOOK, host.after);
+  host.advance(COVER_RETRY_MS);
+  assert.equal(first.querySelectorAll("img").length, 1);
+});
+
+test("a detached img firing a late error after an A-B-A swap does not schedule a duplicate retry", () => {
+  const host = fakeHost();
+  const { dom, pane } = build("many", LOOK, GRID, host.after);
+  const first = pane.querySelector(".wall-tile");
+  const original = first.querySelector("img");
+  // Swap away to key B, then back to key A; `original` is now detached.
+  updateWall(
+    pane,
+    recent.many,
+    { ...LOOK, sinceMs: SWAP_INTERVAL_MS },
+    host.after,
+  );
+  updateWall(pane, recent.many, LOOK, host.after);
+  original.dispatchEvent(new dom.window.Event("error"));
+  assert.equal(host.pending(), 0);
+  host.advance(COVER_RETRY_MS);
+  assert.equal(first.querySelectorAll("img").length, 1);
+});
+
 test("a retry due after the wall came down does nothing", () => {
   const host = fakeHost();
   const { dom, pane } = build("few", LOOK, GRID, host.after);

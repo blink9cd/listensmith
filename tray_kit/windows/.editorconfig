@@ -1,0 +1,24 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+
+[*.cs]
+# File-scoped namespaces place using directives at the top of the file; SA1200 assumes block-scoped namespaces.
+dotnet_diagnostic.SA1200.severity = none
+# Repository standards omit copyright file headers.
+dotnet_diagnostic.SA1633.severity = none
+# Modern C# omits redundant this. prefixes, which also conflicts with IDE0003.
+dotnet_diagnostic.SA1101.severity = none
+
+[Tests/**.cs]
+# Test methods and fixtures do not ship public API documentation and use descriptive underscore names.
+dotnet_diagnostic.SA1600.severity = none
+dotnet_diagnostic.CS1591.severity = none
+dotnet_diagnostic.CA1707.severity = none
+# Test projects are executables for xunit.v3 and expose public test classes for runner discovery.
+dotnet_diagnostic.CA1515.severity = none

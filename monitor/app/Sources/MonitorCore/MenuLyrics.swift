@@ -15,12 +15,14 @@ extension MenuModel {
     guard case .ready(let ready) = content else { return self }
     let shown = Self.shownTrack(latest)
     let withSection = ReadyMenu(
-      nowPlaying: ready.nowPlaying, health: ready.health, pageURL: ready.pageURL,
+      nowPlaying: ready.nowPlaying, health: ready.health,
+      pageURL: ready.pageURL,
       tabletAddress: ready.tabletAddress,
       lyrics: preferences.showMenuLyrics
         ? Self.lyricsSection(lyrics, shown: shown, now: now, following: following) : nil,
       lyricsTiming: preferences.showLyricsTiming
-        ? Self.timingRow(lyrics, shown: shown, offsetMs: offsetMs) : nil)
+        ? Self.timingRow(lyrics, shown: shown, offsetMs: offsetMs) : nil,
+      lyricsCached: shown?.view.lyricsCached ?? false)
     return MenuModel(
       attention: attention, content: .ready(withSection),
       barLine: preferences.showBarLine ? Self.barLine(lyrics, shown: shown, now: now) : nil)

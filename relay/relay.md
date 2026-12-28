@@ -59,6 +59,12 @@ written as `$HOME`, and exit 2.
 | 2 | `install [--music-root DIR ...] [--local-name NAME] [--bind ADDRESS] [--scrobbler FILE]` | Build Listensmith Relay.app, write `relay.toml`, and load the agent. |
 | 3 | `uninstall` | Unload the agent and remove the app; the config stays. |
 | 4 | `status [--session-check \| --json]` | The relay's health and the page's two addresses. `--session-check` always exits 0. |
+| 5 | `now [--json]` | Show the relay's current now-playing view from `GET /now`. |
+| 6 | `player --action {playpause,next,previous,seek} [--position SECONDS]` | Send a Music.app playback control command to the running relay. |
+| 7 | `lyrics-offset --step {earlier,later,reset} [--key KEY]` | Nudge or reset a track's saved lyrics offset (defaults to the current track). |
+| 8 | `lookup-prefs [--auto-fetch-lyrics {on,off}] [--online-lookup-notes {on,off}] [--json]` | Read or update online lookup preferences on the running relay. |
+| 9 | `lyrics-never-search [--key KEY]` | Mark a track so the relay never auto-searches lyrics for it (defaults to the current track). |
+| 10 | `open [--print-only]` | Open the relay's loopback live page URL in the default browser, or print it. |
 
 | Option | Command | Meaning |
 | --- | --- | --- |
@@ -68,16 +74,25 @@ written as `$HOME`, and exit 2.
 | `--local-name NAME` | `install` | The Mac's `.local` name, the one a tablet reaches the page by. |
 | `--scrobbler FILE` | `install` | The scrobbler's `scrobbler.py` for the Scrobbler row on `/status`; pass it if you run the scrobbler, which does not ship here; omitted when left out. |
 | `--session-check` | `status` | One line per problem, nothing when healthy or not installed; always exit 0. |
-| `--json` | `status` | The health as one JSON object, for a program; the same exit codes. Not with `--session-check`. |
+| `--json` | `status`, `now`, `lookup-prefs` | Print the answer as JSON, for a program; the same exit codes. On `status`, not with `--session-check`. |
+| `--action ACTION` | `player` | Playback command: `playpause`, `next`, `previous`, or `seek`. |
+| `--position SECONDS` | `player` | Seek target in seconds (`0` to `86400`), required only with `--action seek`. |
+| `--step STEP` | `lyrics-offset` | Offset step: `earlier`, `later`, or `reset`. |
+| `--key KEY` | `lyrics-offset`, `lyrics-never-search` | Track key from `now`; defaults to the currently playing track when omitted. |
+| `--auto-fetch-lyrics {on,off}` | `lookup-prefs` | Enable or disable automatic background lyrics lookup. |
+| `--online-lookup-notes {on,off}` | `lookup-prefs` | Enable or disable automatic online album/song notes lookup. |
+| `--print-only` | `open` | Print `http://127.0.0.1:<port>/` without launching a browser. |
 
 ### serve
 
-`serve` reads the config (with none it says "not installed" and exits 2), the token
-and the page's files, once (one that cannot be read is its own `ERROR:` line and
-exit 2, before anything binds), then the contract's `stale_after_seconds`, builds the
+`serve` reads `~/.config/listensmith/relay.toml` when present; when absent, it falls back
+to zero-config streaming-only loopback defaults (`127.0.0.1:47832`, empty `roots`, and no
+`local_name`, accepting `127.0.0.1` and `localhost` `Host` headers). It then reads the
+token and the page's files, once (one that cannot be read is its own `ERROR:` line
+and exit 2, before anything binds), then the contract's `stale_after_seconds`, builds the
 feed, the track table, the hub, and the relay, and serves. Every log line goes to
 stderr, as the store's do. `--no-fetch` starts no fetch worker, so an artist's info is
-never fetched and nothing leaves the Mac; the sample runs this way.
+never fetched and nothing leaves the host; the sample runs this way.
 
 With no `--bind` and no `bind` in the config, the relay listens on every interface,
 dual-stack: one IPv6 socket
@@ -119,8 +134,10 @@ a signed copy of the interpreter, rather than under the virtual environment's `p
   bundle, relinked with `install_name_tool -change` from the version-stamped framework path
   `otool -L` names to the stable `<sys.base_prefix>/Python`, and signed with the signing
   setting's identity, `~/.config/swift_gate/signing.toml`, the file swift_gate's `--sign`
-  and the Monitor read. It lives in the relay's folder in the store's data folder,
-  beside `logs/`. Both paths are read from the running interpreter, never named here.
+  and the Monitor read. It lives in `~/Applications` (where macOS keeps an app record,
+  and so a Login Items row, for it); the relay's folder in the store's data folder keeps
+  its `logs/` and staging work folders. Both interpreter paths are read from the running
+  interpreter, never named here.
 - **Its Login Items row.** The agent's plist names Listensmith Relay.app
   (`AssociatedBundleIdentifiers`), so System Settings' Login Items lists it under that app.
 - **Its packages.** The agent's plist sets `PYTHONPATH` to the site-packages of the
@@ -134,13 +151,25 @@ a signed copy of the interpreter, rather than under the virtual environment's `p
   the build's own global site-packages (Homebrew's, with its `.pth` files) loads too. So a
   module in either that shares a name with one the relay imports wins, and the confirm
   run, which only imports, cannot tell.
-- **Its build.** `install` rebuilds it every time, in a staging folder beside it, and runs
-  the staged copy once, as the agent will, importing `mutagen`, `referencing`, `ssl`, and
-  `sqlite3`; only a copy that passes is swapped in, in one atomic step, so a failed build
-  leaves the installed app as it was. It refuses an interpreter that is not a framework
-  build or has no launcher, and an absent signing setting, before building anything. The
-  identity never appears in any output, and `codesign`, `sips`, and `iconutil` run from
-  `/usr/bin`, never from whichever program of that name is first on `PATH`.
+- **Its build.** `install` checks `~/Applications` (making it when missing, never
+  chmodding it, refusing a link, another user's, a group- or world-writable folder, or
+  another volume), rebuilds the app every time in a staging folder in the relay's data
+  folder, and runs the staged copy once, as the agent will, importing `mutagen`,
+  `referencing`, `ssl`, and `sqlite3`; only a copy that passes is swapped into
+  `~/Applications`, in one atomic step, and registered with LaunchServices
+  (`lsregister -f`), so a failed build leaves the installed app as it was. It refuses an
+  interpreter that is not a framework build or has no launcher, and an absent signing
+  setting, before building anything. The identity never appears in any output, and
+  `codesign`, `sips`, `iconutil`, and `lsregister` run from their fixed system paths,
+  never from whichever program of that name is first on `PATH`.
+- **Earlier copy.** Earlier versions installed Listensmith Relay.app in the relay's
+  folder inside the store's data folder. Once `install` has confirmed the agent on the new
+  path (or `uninstall` has removed the agent and the app), it retires that earlier copy —
+  unregistering it with `lsregister -u` and deleting it — only when its
+  `CFBundleIdentifier` is `local.listensmith.relay` and no readable agent plist in
+  `~/Library/LaunchAgents` still names it. If an earlier copy remains, `status` reports it
+  as needing attention (exit 1) and says why it was kept or to run `install` again to
+  retire it.
 - **Its icon.** The bundle carries `AppIcon.icns` in its `Resources` folder, named by
   `CFBundleIconFile`. The build makes it from the committed drawings in `icon/`
   (`app-icon.svg`, with `app-icon-small.svg` for the smallest sizes) through signed_app's
@@ -158,9 +187,11 @@ a signed copy of the interpreter, rather than under the virtual environment's `p
   in a `PYTHONPATH` folder, and that code runs under both grants. Homebrew's Python.app,
   which held the grants before the app, was just as open. Code already running as the
   same user is outside what the relay defends against.
-- **Your part.** The first run under the app may show a firewall prompt and an iCloud
-  Drive prompt naming "Listensmith Relay"; you answer both at the Mac. Whether those
-  grants survive the next Homebrew upgrade is not yet measured.
+- **Your part.** The move to `~/Applications` is a new path to the firewall and TCC, so
+  the first run after it is supervised and any firewall or iCloud Drive prompt naming
+  "Listensmith Relay" is yours to answer at the Mac; no command here reads or changes
+  firewall or privacy settings. Whether those grants survive the next Homebrew upgrade is
+  not yet measured.
 - **Icons.** The page's tab icon and home-screen icon are `live/icon.svg` and
   `live/apple-touch-icon.png`, served from `/live/`. The app's own icon is in its bundle.
 
@@ -196,13 +227,30 @@ and logs to `relay/logs/relay.{out,err}.log` in the store's data folder. `instal
 the app's path and the page's addresses. `uninstall` unloads the agent, removes its plist,
 then the app, and says so; the config stays.
 
+### Windows runtime parity
+
+On Windows, `serve`, `install`, `uninstall`, and `status` run without `os.getuid()` or
+`launchctl`. `serve` starts directly on `127.0.0.1:47832` with empty `roots` and no
+`local_name` when `relay.toml` is absent. `install` verifies the store token, registers
+`local.listensmith.relay` in Windows Task Scheduler under `\LocalAgents\` running
+`pythonw.exe <listensmith.py> relay serve`, starts the task, and polls `GET /now` on
+`127.0.0.1:<port>` until it answers (`exit 0`, or `exit 1` on readiness timeout). It does
+not write `relay.toml` and refuses `--music-root`, `--local-name`, `--bind`, and
+`--scrobbler` with exit `2`.
+`uninstall` removes the Task Scheduler task while keeping `relay.toml`. `status` reports
+the Task Scheduler task state alongside the `GET /now` loopback probe (`exit 0` running,
+or disabled and stopped; `exit 1` enabled/absent and stopped; `exit 2` unreadable
+`relay.toml`; or `exit 75` timed out).
+
 ### status
 
 `status` checks the agent's plist and the config (either absent is not installed, an
 unreadable config cannot be judged: both print "CANNOT JUDGE", exit 2), then the agent
-(anything but loaded needs attention), the app (a plist that cannot be read, a plist whose
-program is not Listensmith Relay.app's executable, or an app that is missing needs
-attention, and says to run `install` again), each music root (a non-folder needs
+(anything but loaded needs attention; no answer in time cannot be judged), the app (a plist that cannot be read, a plist whose
+program is not Listensmith Relay.app's executable, an app that is missing, or an earlier
+copy left in the relay's data folder needs attention, and says to run `install` again; `--json`
+says instead that Claude can do it on request),
+each music root (a non-folder needs
 attention), and the token (unreadable needs attention). It prints the verdict, each reason, the page's
 addresses, `http://<local_name>:<port>/` for the tablet and `http://127.0.0.1:<port>/`
 on the Mac (with a `bind`, only that loopback address), then a table of rows, among them `bind`, the config's
@@ -213,22 +261,30 @@ fails is one line naming its type, never a traceback, and every git and launchct
 is clamped to what remains of `SESSION_BUDGET_S`, so a hook run at the start of each
 session stays quick.
 
+In a session check a launchctl call also gets the short `SESSION_CALL_TIMEOUT_S`; in every form, an agent
+launchctl gave no answer about in time reads `was not checked`, which cannot be judged.
+A config git was too slow to check reads `was not checked` too, and the checks after it go on
+with the values it states. When running out of time is the only thing wrong (that call, or
+git's while the config is checked), `status` exits 75 in both forms; any other problem keeps its own code (*Status* in
+[store.md](../store/store.md)).
+
 `--json` prints the same report as the one JSON object the store's `status --json`
 prints (*The JSON form* in [store.md](../store/store.md)), with `tool` `relay` and each
 page address a `["page", <address>]` row after the others, and exits with the text form's
 code; `--json` with `--session-check` is refused, exit 2. Its git and launchctl calls
-are clamped to the store's `JSON_BUDGET_S`, under the Monitor's 20-second limit on a
-status command.
+are clamped to the store's `JSON_BUDGET_S`, under the Monitor's 60-second limit on a
+status command, and the launchctl call to `BUDGETED_CALL_TIMEOUT_S` as well.
 
 ## The config
 
-`~/.config/listensmith/relay.toml`, which `install` writes. A missing file means the relay
-is not installed.
+`~/.config/listensmith/relay.toml`, which `install` writes on macOS. A missing file means
+the relay is not installed on macOS `status`, while `serve` (and Windows `status`) falls
+back to loopback streaming defaults (`127.0.0.1:47832`, `roots = []`, no `local_name`).
 
 | Key | Required | Rule |
 | --- | --- | --- |
-| `roots` | yes | A list of at least one absolute folder, the music the relay reads lyrics and art from. |
-| `local_name` | yes | One lower-case DNS label ending `.local`, the name a page's `Host` header may carry. |
+| `roots` | no | A list of absolute folders (empty `[]` allowed for streaming-only hosts; `[]` when unset), the music the relay reads lyrics and art from. |
+| `local_name` | no | One lower-case DNS label ending `.local`, the name a page's `Host` header may carry; omitted when unset (`127.0.0.1` and `localhost` still work on loopback). |
 | `port` | no | What the contract's `check_defaults` accepts as `relay_port`, beside the store's port as `store_port` (its `store.toml`'s, else the contract default): 1024 to 49151, and not the store's; the contract's `relay_port` when unset. |
 | `idle_after_seconds` | no | 60 to 86400; five minutes when unset. |
 | `bind` | no | `127.0.0.1`, which `serve` then listens on alone, as `install --bind` checks it; every interface when unset. `install` writes it from `--bind`, keeps it on a reinstall without `--bind`, and leaves it out after `--bind ""`. |
@@ -255,7 +311,7 @@ a file is in a work tree exactly when its folder is.
 
 | Route | Peer | `Host` | Else |
 | --- | --- | --- | --- |
-| `POST /1/submit-listens`, `POST /1/lyrics-offset` | loopback | `127.0.0.1:<port>`, `[::1]:<port>`, or `localhost:<port>` | 403 |
+| `POST /1/submit-listens`, `POST /1/lyrics-offset`, `POST /1/now-playing-supplement` | loopback | `127.0.0.1:<port>`, `[::1]:<port>`, or `localhost:<port>` | 403 |
 | every `GET` | a home network | an IP literal, or the configured `.local` name in any case, with `:<port>`; also `localhost:<port>` from loopback | 403 |
 
 Every read takes the same checks, `/track-facts/<key>` and `/status` included: they are
@@ -337,6 +393,7 @@ client and never into a log, because they can quote client text.
 | --- | --- |
 | `/`, `/live/<file>` | One of `STATIC_FILES` (page files and the two icon images), read once at start (a missing one stops the start), `Cache-Control: no-cache`; JS as `text/javascript`, images as `image/svg+xml` and `image/png`. Nothing else under `live/` is reachable. |
 | `/events` | A `build` event at once, `{"id"}` naming the page's files as read (`rl_resources.build_id`: a short SHA-256 of their names and bytes, so unchanged files keep their id across a restart), then the current view, then each newer frame, then `: keepalive` after `KEEPALIVE_S` of quiet, until the page goes. Past `MAX_CLIENTS` open streams, 503. |
+| `/now` | A one-shot JSON snapshot of the current view (`view_json(relay.current_view())`), `application/json` and `Cache-Control: no-store`, under the same `read_is_allowed()` guard as `/events`. |
 | `/recent` | The idle screen's cover wall: `{"albums": [{"key"}], "last": {"title", "artist", "ago_seconds"}}`, the store's newest albums newest first, at most `RECENT_MAX`, each under an opaque key the recent table (`rl_recent`) mints and keeps while it holds the album, and the newest listen's title, artist, and seconds since it was heard. `last` is absent when the store holds no listen; an absent, locked, or unreadable store answers `{"albums": []}`. Read at most once per `RECENT_TTL_S` and shared by every request in that window (*How many at once*), `no-store`. |
 | `/cover/<key>` | A listed album's art, read on each request in the art order (*Art* in [relay-reads.md](relay-reads.md)) from its newest listen's file, with the art's sniffed type and cache header; 404 when the key is unknown or the album has none, and 503 when every cover read slot stays taken (*How many at once*). |
 | `/lyrics/<key>` | `{"kind": "timed", "lines": [{"ms", "text", "words": [{"ms", "text"}]}]}`, `{"kind": "untimed", "text"}`, or `{"kind": "none"}`, timed stamps shifted by the `.lrc` tag and the saved nudge (*The lyrics nudge*). Encoded once per resolved track and nudge (`Tracks.lyrics_body`) and reused, so many peers cannot each force a fresh encode of a large answer; the kept answer counts against the table's byte budget. |
@@ -346,7 +403,7 @@ client and never into a log, because they can quote client text.
 | `/album/<key>` | `{"format": 1, "artist", "album", "year"?, "summary"?, "page_url"?, "tracks": [..]}`, linernotes' album notes as the track table read them (`rl_answers.album_json`; a part not held is left out, `tracks` is `[]` when unknown); 404 unless the view's `album` is true. |
 | `/song/<key>` | `{"format": 1, "artist", "title", "writers": [..], "producers": [..], "featuring": [..], "summary"?, "page_url"?}`, linernotes' song notes (`rl_answers.song_json`; each list always, `[]` when unknown); 404 unless the view's `song` is true. |
 | `/track-facts/<key>` | `{"format": 1, "track", "album", "artist", "first_played"}`: counted plays (`store_count.is_counted`, corrections applied) of the shown track, its album, and its artist since the store began, and the epoch seconds the track's first counted play started; `album` is `null` for a track whose record names no album, `first_played` `null` before a counted play. *Track facts* below says how it is counted and read. 404 for a key the table no longer holds; 503 `{"code": 503, "error": "store unreadable"}` while the store has never been read, rather than zero plays. |
-| `/status` | `{"format": 1, "pieces": [{"tool", "name", "verdict", "summary", "rows": [[label, value]]}]}`: each piece's own `status --json`, the newest gathered answer, in the Monitor's order with its display names (*The status board* below); `"pieces": []` before the first gather. Never 404. |
+| `/status` | `{"format": 1, "pieces": [{"tool", "name", "verdict", "summary", "rows": [[label, value]]}]}`: each piece's own `status --json`, the newest gathered answer, in the Monitor's order with its display names (*The status board* below); a slow piece adds `"slow": {"as_of", "verdict", "overdue_hours"}`; `"pieces": []` before the first gather. Never 404. |
 
 A key the table no longer holds answers 404, as does a `/cover` key the recent table has
 dropped. Every answer carries
@@ -437,7 +494,7 @@ zero plays, since that is true.
 the interpreter being the relay's own (under the agent, Listensmith Relay.app, whose
 `PYTHONPATH` each command inherits). Each command
 runs through `bounded_run`'s `stream_bounded`, which kills its whole tree past
-`COMMAND_TIMEOUT_S` (20 s, the Monitor's limit), on the board's one refresher thread, never a
+`COMMAND_TIMEOUT_S` (60 s, the Monitor's limit), on the board's one refresher thread, never a
 request's; its output is read to `MAX_ANSWER_BYTES` at most, and past that the tree is killed
 and the answer refused. `/status` answers
 the newest gather at once and, when that is `STATUS_TTL_S` (30 s) old or older, asks the
@@ -450,16 +507,42 @@ then is abandoned with its thread, a daemon, and `close` kills that command's tr
 (`TreeRunner.cancel`). The kill must be the board's: each command runs in a session of its
 own, beyond launchd's kill of the relay's process group, and the daemon thread that would
 have killed it at its timeout dies with the relay first. Each answer is read as the
-Monitor's `HealthJudge` reads one: one that times out, cannot start, is not status JSON
+Monitor's `HealthJudge` reads one: one that cannot start, is not status JSON
 (past `MAX_ANSWER_CHARS` characters included), names another tool, or disagrees with its
 exit code is a `cannot judge` piece whose summary says why in the Monitor's words, with no
 rows. Any other failure of one command is that piece's `cannot judge`, named by class, so
 the refresher lives on.
 
+Slow is not broken, as in the Monitor (`rl_patience`). A command stopped at its limit, or a
+tool's own answer with exit 75, says nothing about its piece, so the piece keeps its last
+answer, good or bad, with its verdict and rows, and gains `slow`:
+
+| Part of `slow` | What it holds |
+| --- | --- |
+| `as_of` | When the last answer came, epoch seconds; `null` when there was none. |
+| `verdict` | That answer's verdict; `null` when there was none. |
+| `overdue_hours` | Whole hours counted without an answer, from the first; `null` before that. |
+
+With no earlier answer the verdict is `waiting`. Once an hour counts without one it is
+`needs attention`, whose summary keeps the words of a last failure. Any answer the tool
+itself gives, a failure included, ends the wait and shows once its gather is done.
+
+The hour is counted on a clock that stops while the Mac sleeps. The board asks only while a
+page watches, so the time after an answer may be time when nobody asked: the first slow
+check after an answer adds at most `MAX_STEP_S` (7 minutes), and an answer from yesterday
+is not overdue the moment a page opens. From one slow check to the next the awake time
+counts in full, whether or not a page asked in between, so a hung piece turns
+`needs attention` even when a page opens only briefly, now and then. A piece that never
+answered counts from its first slow check.
+
+The answers are held in memory, so after a restart a slow piece reads `waiting` until it
+answers. `format` stays 1: a page that does not know `slow` draws the verdict and the rows
+as ever.
+
 ### The log
 
 One line per answer: the method (`GET`, `POST`, or `<other>`), the route class (`submit`,
-`lyrics-offset`, `page`, `live`, `events`, `recent`, `status`, `lyrics`, `art`, `artist`,
+`supplement`, `lyrics-offset`, `page`, `live`, `events`, `now`, `recent`, `status`, `lyrics`, `art`, `artist`,
 `artist-photo`, `album`, `song`, `track-facts`, `cover`, or `<other>`), and the status, as the store's is. An event stream whose page goes away ends quietly: the stream
 catches the socket error and returns, since a tablet on Wi-Fi drops its stream routinely.
 A client that vanishes mid-answer on any other route (a reset, a broken pipe, an abort) is
@@ -680,6 +763,7 @@ modules share `sys.path` with them.
 | `rl_config` | `relay.toml`, read, checked, and written. |
 | `rl_credits` | `hide_credits`: credit lines dropped from served lyrics (item 48). |
 | `rl_record` | A submission body into a `NowRecord`, or the contract's findings. |
+| `rl_supplement` | `POST /1/now-playing-supplement`: validates podcast episode notes, show descriptions, and timed transcripts, and merges them into the active track. |
 | `rl_lrc` | The `.lrc` reader, and its `[offset:]` tag. |
 | `rl_offsets` | The lyrics nudge: the saved table, the request, and how stamps shift. |
 | `rl_feed` | The feed state, and the end rule (`is_ended`, `seconds_to_end`). |
@@ -699,6 +783,7 @@ modules share `sys.path` with them.
 | `rl_answers` | The JSON `/album/<key>`, `/song/<key>`, and `/track-facts/<key>` answer. |
 | `rl_facts` | Track facts: the store's counted plays, tallied by track, album, and artist, read again when the store changes. |
 | `rl_health` | The `/status` board: each piece's `status --json`, gathered on its own thread. |
+| `rl_patience` | `LastAnswers`: what a slow piece shows, its last answer, `waiting`, or overdue. |
 | `rl_server` | The HTTP server: the writes' checks, the read checks, the log, and `serve_until_stopped`. |
 | `rl_reads` | `serve_read`, the answer each read route gives once `rl_server` allows it. |
 | `rl_serving` | The connection bound, the bind fallback, the problem logger, and the tick thread; log lines and stop signals are the store's `store_serving`. |

@@ -167,6 +167,42 @@ class SubmitTest(fx.ServerCase):
         self.assertEqual(self.call("POST", "/nothing", body=b"").status, 404)
         self.assertEqual(self.call("POST", "//x", body=b"").status, 400)
 
+    def test_early_errors_before_body_read_close_http11_connection(self) -> None:
+        """M7: unread POST/PUT bodies must not desync an HTTP/1.1 keep-alive connection."""
+        prev_handler = self.server.RequestHandlerClass
+        self.addCleanup(setattr, self.server, "RequestHandlerClass", prev_handler)
+        self.server.RequestHandlerClass = type(
+            "KeepAliveLoopback",
+            (fx.PeerHandler,),
+            {"injected_peer": fx.LOOPBACK, "protocol_version": "HTTP/1.1"},
+        )
+        smuggled = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        cases = (
+            ("POST", "/nothing", b" 404 "),
+            ("POST", "/", b" 405 "),
+            ("PUT", "/", b" 405 "),
+            ("POST", "//bad", b" 400 "),
+        )
+        for method, target, expected_status in cases:
+            with self.subTest(method=method, target=target):
+                head = (
+                    f"{method} {target} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.port}\r\n"
+                    "Connection: keep-alive\r\n"
+                    f"Content-Length: {len(smuggled)}\r\n\r\n"
+                ).encode("ascii")
+                with socket.create_connection(
+                    (fx.LOOPBACK, self.port), timeout=fx.TIMEOUT_S
+                ) as sock:
+                    sock.sendall(head + smuggled)
+                    answer = read_to_end(sock)
+                first_line = answer.split(b"\r\n", 1)[0]
+                self.assertTrue(first_line.startswith(b"HTTP/1.1"))
+                self.assertIn(expected_status, first_line)
+                self.assertIn(b"Connection: close", answer)
+                # Only one HTTP response — the smuggled body was never parsed.
+                self.assertEqual(answer.count(b"HTTP/1."), 1)
+
     def test_get_on_the_submit_path_is_405(self) -> None:
         self.assertEqual(self.call("GET", rl_server.SUBMIT_PATH).status, 405)
 

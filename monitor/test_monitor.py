@@ -37,13 +37,18 @@ import atomic_write  # noqa: E402 - on sys.path once monitor is imported
 #: The number of test methods each grouped file under tests/ must yield. Restated rather
 #: than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
+    "test_mon_ack.py": 24,
     "test_mon_agent.py": 15,
     "test_mon_agent_env.py": 2,
     "test_mon_bundle.py": 12,
+    "test_mon_doctor.py": 20,
     "test_mon_icon_install.py": 2,
     "test_mon_layout.py": 20,
     "test_mon_libs.py": 8,
+    "test_mon_podcasts.py": 18,
     "test_mon_scrobbler.py": 5,
+    "test_mon_slow.py": 8,
+    "test_mon_spotify.py": 16,
     "test_mon_status.py": 28,
     "test_mon_swiftlint_copy.py": 4,
 }
@@ -259,6 +264,39 @@ class StatusTest(MainCase):
             ):
                 self.assertEqual(monitor.main(["version"], prog="invented"), 2)
         self.assertTrue(err.getvalue().startswith("ERROR: "))
+
+
+class DoctorConfigureAckMainTest(MainCase):
+    """`doctor`, `configure`, `ack`, and `unack` wired through `main`."""
+
+    def test_doctor_and_configure_round_trip_through_main(self) -> None:
+        self.assertEqual(self.run_main("doctor", "--json"), 1)
+        self.kit.out.seek(0)
+        self.kit.out.truncate()
+        self.assertEqual(
+            self.run_main(
+                "configure",
+                "--python",
+                str(self.kit.python),
+                "--listensmith",
+                str(self.kit.listensmith),
+                "--relay-url",
+                "http://127.0.0.1:47832/",
+            ),
+            0,
+        )
+        self.kit.out.seek(0)
+        self.kit.out.truncate()
+        self.assertEqual(self.run_main("doctor", "--json"), 0)
+        self.assertTrue(json.loads(self.kit.out.getvalue())["ok"])
+
+    def test_ack_list_and_unack_through_main(self) -> None:
+        self.assertEqual(self.run_main("ack", "--list", "--json"), 0)
+        self.assertEqual(json.loads(self.kit.out.getvalue()), {"format": 1, "acks": {}})
+        self.kit.out.seek(0)
+        self.kit.out.truncate()
+        self.assertEqual(self.run_main("unack", "--all"), 0)
+        self.assertIn("no acknowledged problems", self.kit.out.getvalue())
 
 
 class GroupedSuiteDiscoveryTest(unittest.TestCase):

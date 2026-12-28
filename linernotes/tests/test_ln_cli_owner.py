@@ -7,7 +7,7 @@ from unittest import mock
 
 import _ln_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import ln_cache
-import ln_cli
+import ln_cli_browse
 import ln_cli_override
 import ln_names
 import ln_overrides
@@ -458,7 +458,7 @@ class ShowTest(CliCase):
 
         for license_text, nonfree in (("CC BY 4.0", False), ("non-free", True)):
             with self.subTest(license=license_text):
-                lines = ln_cli.show_lines(
+                lines = ln_cli_browse.show_lines(
                     self.paths, info(license_text, nonfree=nonfree)
                 )
                 self.assertEqual(lines[-1], f"credit: {license_text}")

@@ -54,6 +54,10 @@ Fetcher = Callable[[str, float], bytes]
 TIMEOUT_S: Final = 15.0
 MUSICBRAINZ_HOST: Final = "musicbrainz.org"
 MUSICBRAINZ_INTERVAL_S: Final = 1.0
+#: Minimum gap between Wikimedia (Wikidata/Wikipedia/Commons) requests in one process.
+WIKIMEDIA_INTERVAL_S: Final = 0.5
+_WIKIMEDIA_HOSTS: Final = frozenset({"www.wikidata.org"})
+_WIKIMEDIA_SUFFIXES: Final = (".wikipedia.org", ".wikimedia.org")
 #: The most of a pace record `PaceFile` reads; a send time is a few dozen bytes.
 PACE_MAX_BYTES: Final = 64
 #: What `PaceFile.read` answers for a record it cannot read: malformed, so `paced` waits.
@@ -104,31 +108,58 @@ DNS_HOST: Final = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*")
 class FetchFailed(Exception):
     """One failed request: `reason` is a one-line message naming the host and status."""
 
-    def __init__(self, reason: str, *, status: int | None, refused: bool) -> None:
-        """Carry the one-line `reason`, the HTTP `status` if any, and whether it was a refusal."""
+    def __init__(
+        self,
+        reason: str,
+        *,
+        status: int | None,
+        refused: bool,
+        rule_refused: bool = False,
+    ) -> None:
+        """Carry the one-line `reason`, HTTP `status`, L4 refusal flag, and rule-refusal flag."""
         super().__init__(reason)
         self.reason = reason
         self.status = status
         self.refused = refused
+        self.rule_refused = rule_refused
 
 
-def user_agent(pyproject: Path = contract.PYPROJECT) -> str:
-    """`listensmith-linernotes/<version>`, naming no contact; the version is read from `pyproject`.
+def user_agent(
+    pyproject: Path = contract.PYPROJECT, *, contact: str | None = None
+) -> str:
+    """`listensmith-linernotes/<version>`, with optional sanitized `contact`.
 
     A manifest that cannot be read gives `listensmith-linernotes/unknown`, so a broken
     pyproject costs the User-Agent its version rather than stopping the fetch.
     """
-    return f"listensmith-linernotes/{contract.project_version(pyproject)}"
+    base = f"listensmith-linernotes/{contract.project_version(pyproject)}"
+    if contact is None:
+        return base
+    clean = printable(contact, limit=REASON_MAX).strip()
+    return f"{base} ({clean})" if clean else base
 
 
-def real_fetcher(agent: str) -> Fetcher:  # pragma: no cover - real network seam
+def real_fetcher(
+    agent: str,
+    *,
+    redirect_validator: Callable[[str], bool] | None = None,
+) -> Fetcher:  # pragma: no cover - real network seam
     """A `Fetcher` over the hardened HTTPS fetch, sending `agent` as its User-Agent."""
     headers = {"User-Agent": agent, "Accept": _IMAGE_ACCEPT}
-    return lambda url, timeout: bounded_fetch.fetch_url(url, timeout, headers)
+    return lambda url, timeout: bounded_fetch.fetch_url(
+        url, timeout, headers, redirect_validator=redirect_validator
+    )
 
 
 def _is_musicbrainz(url: str) -> bool:
     return urllib.parse.urlsplit(url).hostname == MUSICBRAINZ_HOST
+
+
+def _is_wikimedia(url: str) -> bool:
+    host = urllib.parse.urlsplit(url).hostname
+    return host is not None and (
+        host in _WIKIMEDIA_HOSTS or host.endswith(_WIKIMEDIA_SUFFIXES)
+    )
 
 
 class LastSent(Protocol):
@@ -192,9 +223,11 @@ class PaceFile:
             return
 
 
-def _wait_since(last: float, now: float) -> float:
-    """What is left of the interval since `last`, never below 0 nor above one interval."""
-    return min(MUSICBRAINZ_INTERVAL_S, max(0.0, MUSICBRAINZ_INTERVAL_S - (now - last)))
+def _wait_since(
+    last: float, now: float, interval: float = MUSICBRAINZ_INTERVAL_S
+) -> float:
+    """What is left of `interval` since `last`, never below 0 nor above one interval."""
+    return min(interval, max(0.0, interval - (now - last)))
 
 
 def pace_wait(record: str | None, now: float) -> float:
@@ -229,8 +262,9 @@ def paced(
     paced like any request; the last busy answer is raised as it came.
     """
     mine: list[float | None] = [None]
+    wiki_last: list[float | None] = [None]
 
-    def send(url: str, timeout: float) -> bytes:
+    def send_musicbrainz(url: str, timeout: float) -> bytes:
         now = clock()
         wait = pace_wait(last_sent.read(), now)
         if mine[0] is not None:
@@ -241,9 +275,16 @@ def paced(
         last_sent.write(repr(mine[0]))
         return fetch(url, timeout)
 
-    def paced_fetch(url: str, timeout: float) -> bytes:
-        if not _is_musicbrainz(url):
-            return fetch(url, timeout)
+    def send_wikimedia(url: str, timeout: float) -> bytes:
+        now = clock()
+        if wiki_last[0] is not None:
+            wait = _wait_since(wiki_last[0], now, WIKIMEDIA_INTERVAL_S)
+            if wait > 0:
+                sleep(wait)
+        wiki_last[0] = clock()
+        return fetch(url, timeout)
+
+    def retry_busy(send: Fetcher, url: str, timeout: float) -> bytes:
         for scheduled in BUSY_RETRY_WAITS_S:
             try:
                 return send(url, timeout)
@@ -256,6 +297,13 @@ def paced(
             if pause > 0:
                 sleep(pause)
         return send(url, timeout)
+
+    def paced_fetch(url: str, timeout: float) -> bytes:
+        if _is_musicbrainz(url):
+            return retry_busy(send_musicbrainz, url, timeout)
+        if _is_wikimedia(url):
+            return retry_busy(send_wikimedia, url, timeout)
+        return fetch(url, timeout)
 
     return paced_fetch
 
@@ -310,7 +358,9 @@ def https_host(url: object) -> str | None:
         return None
     try:
         _ = parts.port  # read only for the ValueError a malformed port raises
-    except ValueError:
+    except (
+        ValueError
+    ):  # pragma: no cover - defensive: bounded_fetch rejects malformed ports
         return None
     return host
 
@@ -364,7 +414,10 @@ def get_bytes(fetch: Fetcher, url: str) -> bytes:
         ) from None
     except ValueError:
         raise FetchFailed(
-            f"{_where(url)} was refused by the fetch rules", status=None, refused=False
+            f"{_where(url)} was refused by the fetch rules",
+            status=None,
+            refused=False,
+            rule_refused=True,
         ) from None
     except OSError:
         raise FetchFailed(
@@ -385,11 +438,20 @@ def get_json(fetch: Fetcher, url: str) -> object:
         ) from None
 
 
-def is_image(data: bytes) -> bool:
-    """Whether `data` starts with a JPEG, PNG or WebP signature."""
-    if data.startswith((_JPEG_MAGIC, _PNG_MAGIC)):
-        return True
-    return (
+def image_extension(data: bytes) -> str | None:
+    """The file extension (`jpg`, `png`, or `webp`) for `data`'s magic bytes, or None."""
+    if data.startswith(_JPEG_MAGIC):
+        return "jpg"
+    if data.startswith(_PNG_MAGIC):
+        return "png"
+    if (
         data.startswith(_RIFF_MAGIC)
         and data[_WEBP_OFFSET : _WEBP_OFFSET + 4] == _WEBP_MAGIC
-    )
+    ):
+        return "webp"
+    return None
+
+
+def is_image(data: bytes) -> bool:
+    """Whether `data` starts with a JPEG, PNG or WebP signature."""
+    return image_extension(data) is not None

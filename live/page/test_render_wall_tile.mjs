@@ -228,11 +228,11 @@ test("idle takes every round-two view down", () => {
     facts: parseFacts(facts.counted),
     status: parseStatus(statuses.four),
   });
-  assert.equal(root.children.length, 4);
+  assert.equal(root.querySelectorAll(":scope > .tile").length, 4);
   drawOn(root, "idle", {});
-  assert.equal(root.children.length, 0);
+  assert.equal(root.querySelectorAll(":scope > .tile").length, 0);
   // Back again, each is built afresh.
   drawOn(root, "playing-timed", { cells: grid, lyrics: timedLyrics() });
-  assert.equal(root.children.length, 4);
+  assert.equal(root.querySelectorAll(":scope > .tile").length, 4);
   assert.ok(root.querySelector(".facts-panel"));
 });

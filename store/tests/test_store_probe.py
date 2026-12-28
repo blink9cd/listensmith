@@ -97,10 +97,10 @@ class PatientProbeTests(unittest.TestCase):
         self.assertIs(self.answer, Answer.STORE)
         self.assertEqual(timeouts, list(store_status.PROBE_TIMEOUTS_S[:2]))
 
-    def test_late_at_every_wait_is_no_answer(self) -> None:
+    def test_late_at_every_wait_is_late_not_silent(self) -> None:
         tries = len(store_status.PROBE_TIMEOUTS_S)
         timeouts = self.asked([Answer.LATE] * tries)
-        self.assertIs(self.answer, Answer.SILENT)
+        self.assertIs(self.answer, Answer.LATE)
         self.assertEqual(timeouts, list(store_status.PROBE_TIMEOUTS_S))
 
     def test_the_waits_grow_and_fit_a_session_check_s_budget(self) -> None:
@@ -119,12 +119,17 @@ class PatientProbeTests(unittest.TestCase):
             clock[0] += timeout
             return Answer.LATE
 
-        budget = store_report.Budget(lambda: clock[0], 3.0)
-        with mock.patch.object(store_status, "probe", side_effect=late) as one:
-            answer = store_status.probe_patiently(7, budget)
-        self.assertIs(answer, Answer.SILENT)
-        timeouts = [call.args[1] for call in one.call_args_list]
-        self.assertEqual(timeouts, [2.0, 1.0], "a spent budget asks nothing")
+        first = store_status.FIRST_TRY_FLOOR_S
+        # A spent budget ends the retries, but never costs the server its first try.
+        for budget_s, waits in ((3.0, [2.0, 1.0]), (0.0, [first]), (-5.0, [first])):
+            budget = store_report.Budget(lambda: clock[0], budget_s)
+            with (
+                self.subTest(budget_s=budget_s),
+                mock.patch.object(store_status, "probe", side_effect=late) as one,
+            ):
+                self.assertIs(store_status.probe_patiently(7, budget), Answer.LATE)
+                timeouts = [call.args[1] for call in one.call_args_list]
+                self.assertEqual(timeouts, waits)
 
     def test_a_real_store_answers_the_patient_probe(self) -> None:
         budget = store_report.Budget(time.monotonic, None)

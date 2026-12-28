@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Final
 
 import _rl_fixtures
+import app_host
 import launchd_agent
 import rl_app
 import rl_host
@@ -94,6 +95,12 @@ class LiveBuildTest(unittest.TestCase):
         out_dir = host.home.parent / "out"
         out_dir.mkdir()
         bundle = rl_app.stage_app(host, out_dir, AD_HOC)
+        self.addCleanup(
+            rl_host.run_tool,
+            [app_host.SYSTEM_TOOLS["lsregister"], "-u", str(bundle)],
+            cwd=out_dir.parent,
+            timeout=RUN_TIMEOUT_S,
+        )
         executable = bundle / "Contents" / "MacOS" / rl_app.APP.executable
         environment = rl_app.confirm_environment(INTERPRETER)
         ran = rl_host.run_tool(

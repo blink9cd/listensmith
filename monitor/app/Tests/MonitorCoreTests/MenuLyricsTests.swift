@@ -319,3 +319,36 @@ private func timingRow(_ view: RelayView?, lyrics: LyricsState, offsetMs: Int) -
   #expect(fullReady.pageURL == plainReady.pageURL)
   #expect(fullReady.tabletAddress == plainReady.tabletAddress)
 }
+
+@Test func neverSearchRowOffersOnlyForAutoFetchedCachedLyrics() {
+  let localView = RelayView(
+    state: .playing, positionSeconds: 102, rate: 1,
+    track: RelayTrack(title: "Glass Harbor", durationSeconds: 268), key: "k-7f3a",
+    lyricsCached: false)
+  let cachedView = RelayView(
+    state: .playing, positionSeconds: 102, rate: 1,
+    track: RelayTrack(title: "Glass Harbor", durationSeconds: 268), key: "k-7f3a",
+    lyricsCached: true)
+
+  func offers(_ view: RelayView?, lyrics: LyricsState, prefs: MonitorPreferences = bothOn) -> Bool {
+    guard case .ready(let ready) = model(view, lyrics: lyrics, preferences: prefs).content else {
+      return false
+    }
+    return ready.offersNeverSearch
+  }
+
+  // Local .lrc / embedded lyrics never show the never-search button.
+  #expect(!offers(localView, lyrics: timed))
+  #expect(!offers(localView, lyrics: .loaded(.untimed("words"))))
+
+  // Auto-fetched cached timed or untimed lyrics offer the never-search button.
+  #expect(offers(cachedView, lyrics: timed))
+  #expect(offers(cachedView, lyrics: .loaded(.untimed("words"))))
+
+  // Loading, missing, idle, or hidden menu lyrics never offer the button.
+  #expect(!offers(cachedView, lyrics: .loaded(.none)))
+  #expect(!offers(cachedView, lyrics: .unknown))
+  #expect(!offers(RelayView(state: .idle, lyricsCached: true), lyrics: timed))
+  let menuOff = MonitorPreferences(showBarLine: true, showMenuLyrics: false)
+  #expect(!offers(cachedView, lyrics: timed, prefs: menuOff))
+}

@@ -110,6 +110,18 @@ test("the same offset, a new key, or no key is never a retime", () => {
   assert.equal(lyricsRetimed(idle, { ...idle, lyrics_offset_ms: 250 }), false);
 });
 
+test("the same key with an incremented lyrics_rev triggers a re-fetch", () => {
+  const v0 = views["playing-timed"];
+  assert.equal("lyrics_rev" in v0, false);
+  const v1 = { ...v0, lyrics: "timed", lyrics_rev: 1 };
+  const v2 = { ...v0, lyrics: "timed", lyrics_rev: 2 };
+  assert.equal(lyricsRetimed(v0, v1), true);
+  assert.equal(lyricsRetimed(v1, v2), true);
+  assert.equal(lyricsRetimed(v1, { ...v1 }), false);
+  assert.equal(lyricsRetimed(v0, { ...v0, lyrics_rev: 0 }), false);
+  assert.equal(lyricsRetimed(v1, { ...v2, key: "k_other0000001" }), false);
+});
+
 const LYRICS = { lyrics: true, artist: true };
 
 test("only the newest lyrics request is adopted, whatever order they land in", () => {
@@ -274,4 +286,29 @@ test("settledWith adds what a resolved fetch asked for, keeping the rest", () =>
     }),
     { lyrics: true, artist: true, album: true, song: true },
   );
+});
+
+test("recordsKeeper.settle ignores stale lyrics tickets while settling other records", () => {
+  const keeper = recordsKeeper();
+  const wants = { lyrics: true, artist: true, album: false, song: true };
+  const older = keeper.ask(wants);
+  const newer = keeper.ask(wants);
+
+  // Older request settles late: lyrics must stay unsettled, artist/song settle.
+  const afterOlder = keeper.settle({}, wants, older);
+  assert.deepEqual(afterOlder, {
+    lyrics: false,
+    artist: true,
+    album: false,
+    song: true,
+  });
+
+  // Newer request settles: lyrics now becomes settled.
+  const afterNewer = keeper.settle(afterOlder, wants, newer);
+  assert.deepEqual(afterNewer, {
+    lyrics: true,
+    artist: true,
+    album: false,
+    song: true,
+  });
 });

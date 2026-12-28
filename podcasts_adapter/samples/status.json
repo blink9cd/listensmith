@@ -1,0 +1,12 @@
+{
+  "access_state": "ok",
+  "db_found": true,
+  "last_error": null,
+  "last_relay_ok_at": 1750000105.0,
+  "last_store_ok_at": 1750000100.0,
+  "queue_depth": 0,
+  "refused_count": 0,
+  "running": true,
+  "skipped_rows": 0,
+  "updated_at": 1750000110.0
+}

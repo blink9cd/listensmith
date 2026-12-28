@@ -18,7 +18,7 @@ class LibraryFolderTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.start = self.root / "projects" / "listensmith" / "icons" / "src" / "x.py"
+        self.start = self.root / "icons" / "src" / "x.py"
 
     def plant(self, folder: Path) -> Path:
         """A library folder at `folder`, marked by its module."""
@@ -26,9 +26,10 @@ class LibraryFolderTest(unittest.TestCase):
         (folder / _MARKER).touch()
         return folder
 
-    def test_this_trees_utilities_folder_is_found(self) -> None:
-        folder = self.plant(self.root / "utilities" / "inkscape_locate")
-        self.assertEqual(folder, ic_libs.library_folder(_NAME, _MARKER, self.start))
+    def test_a_folder_outside_the_root_is_not_taken(self) -> None:
+        self.plant(self.root / "utilities" / "inkscape_locate")
+        with self.assertRaisesRegex(ImportError, "inkscape_locate not found"):
+            ic_libs.library_folder(_NAME, _MARKER, self.start)
 
     def test_an_exports_vendored_folder_is_found(self) -> None:
         folder = self.plant(self.root / "inkscape_locate")

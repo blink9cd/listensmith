@@ -30,11 +30,27 @@ public final class CarbonHotkeyRegistrar: GlobalHotkeyRegistrar {
 
   private var nextID: UInt32 = 1
   private var handlers: [UInt32: @MainActor @Sendable () -> Void] = [:]
-  private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
-  private var eventHandlerRef: EventHandlerRef?
+  // Mutated only on the main actor; copied in deinit and released on the main thread.
+  nonisolated(unsafe) private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
+  nonisolated(unsafe) private var eventHandlerRef: EventHandlerRef?
+  nonisolated(unsafe) private var callbackBox: Unmanaged<CallbackBox>?
 
   /// A Carbon hotkey registrar; installs its Carbon event handler on first registration.
   public init() {}
+
+  deinit {
+    let teardown = TeardownRefs(
+      handlerRef: eventHandlerRef, box: callbackBox, refs: Array(hotKeyRefs.values))
+    guard !teardown.isEmpty else { return }
+    // Carbon HIToolbox is main-thread-only; CallbackBox holds a weak owner already zeroed here.
+    if Thread.isMainThread {
+      teardown.releaseNow()
+    } else {
+      DispatchQueue.main.async {
+        teardown.releaseNow()
+      }
+    }
+  }
 
   /// The Carbon virtual key code and modifier flags for `action`.
   static func keySpec(for action: GlobalHotkeyAction) -> KeySpec {
@@ -54,7 +70,9 @@ public final class CarbonHotkeyRegistrar: GlobalHotkeyRegistrar {
   public func register(
     _ action: GlobalHotkeyAction, handler: @escaping @MainActor @Sendable () -> Void
   ) -> any Cancellable {
-    installEventHandlerIfNeeded()
+    guard installEventHandlerIfNeeded() else {
+      return CarbonHotkeyHandle {}
+    }
     let id = nextID
     nextID += 1
     let spec = Self.keySpec(for: action)
@@ -65,28 +83,43 @@ public final class CarbonHotkeyRegistrar: GlobalHotkeyRegistrar {
     if status == noErr, let ref {
       handlers[id] = handler
       hotKeyRefs[id] = ref
-    } else {
-      Self.log.error(
-        "could not register hotkey \(action.rawValue, privacy: .public): OSStatus \(status)")
+      return CarbonHotkeyHandle { [weak self] in
+        self?.unregister(id: id)
+      }
     }
-    return CarbonHotkeyHandle { [weak self] in
-      self?.unregister(id: id)
-    }
+    Self.log.error(
+      "could not register hotkey \(action.rawValue, privacy: .public): OSStatus \(status)")
+    removeEventHandlerIfUnused()
+    return CarbonHotkeyHandle {}
   }
 
-  /// Install the application-target Carbon keyboard handler once.
-  private func installEventHandlerIfNeeded() {
-    guard eventHandlerRef == nil else { return }
+  /// Install the application-target Carbon keyboard handler once; returns whether it is active.
+  private func installEventHandlerIfNeeded() -> Bool {
+    if eventHandlerRef != nil { return true }
     var eventType = EventTypeSpec(
       eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    let userData = Unmanaged.passUnretained(self).toOpaque()
+    let retainedBox = Unmanaged.passRetained(CallbackBox(self))
     var installed: EventHandlerRef?
     let status = InstallEventHandler(
-      GetApplicationEventTarget(), carbonHotkeyCallback, 1, &eventType, userData, &installed)
-    if status == noErr {
+      GetApplicationEventTarget(), carbonHotkeyCallback, 1, &eventType, retainedBox.toOpaque(),
+      &installed)
+    if status == noErr, let installed {
       eventHandlerRef = installed
-    } else {
-      Self.log.error("could not install hotkey event handler: OSStatus \(status)")
+      callbackBox = retainedBox
+      return true
+    }
+    retainedBox.release()
+    Self.log.error("could not install hotkey event handler: OSStatus \(status)")
+    return false
+  }
+
+  /// Remove the Carbon event handler whenever no hotkeys remain registered.
+  private func removeEventHandlerIfUnused() {
+    if hotKeyRefs.isEmpty, let handlerRef = eventHandlerRef {
+      RemoveEventHandler(handlerRef)
+      eventHandlerRef = nil
+      callbackBox?.release()
+      callbackBox = nil
     }
   }
 
@@ -96,15 +129,42 @@ public final class CarbonHotkeyRegistrar: GlobalHotkeyRegistrar {
     if let ref = hotKeyRefs.removeValue(forKey: id) {
       UnregisterEventHotKey(ref)
     }
-    if hotKeyRefs.isEmpty, let handlerRef = eventHandlerRef {
-      RemoveEventHandler(handlerRef)
-      eventHandlerRef = nil
-    }
+    removeEventHandlerIfUnused()
   }
 
   /// Invoke the registered handler for `id`, if still active.
   fileprivate func dispatch(id: UInt32) {
     handlers[id]?()
+  }
+}
+
+/// Weak-owner bridge retained as Carbon `userData` until `RemoveEventHandler` completes on main.
+private final class CallbackBox: @unchecked Sendable {
+  weak var owner: CarbonHotkeyRegistrar?
+
+  init(_ owner: CarbonHotkeyRegistrar) {
+    self.owner = owner
+  }
+}
+
+/// Snapshot of Carbon refs transferred from `deinit` to the main thread for safe teardown.
+private struct TeardownRefs: @unchecked Sendable {
+  let handlerRef: EventHandlerRef?
+  let box: Unmanaged<CallbackBox>?
+  let refs: [EventHotKeyRef]
+
+  var isEmpty: Bool {
+    handlerRef == nil && box == nil && refs.isEmpty
+  }
+
+  func releaseNow() {
+    if let handlerRef {
+      RemoveEventHandler(handlerRef)
+    }
+    box?.release()
+    for ref in refs {
+      UnregisterEventHotKey(ref)
+    }
   }
 }
 
@@ -120,10 +180,10 @@ private func carbonHotkeyCallback(
   guard status == noErr, hotKeyID.signature == CarbonHotkeyRegistrar.signature else {
     return OSStatus(eventNotHandledErr)
   }
-  let registrar = Unmanaged<CarbonHotkeyRegistrar>.fromOpaque(userData).takeUnretainedValue()
+  let box = Unmanaged<CallbackBox>.fromOpaque(userData).takeUnretainedValue()
   let id = hotKeyID.id
   MainActor.assumeIsolated {
-    registrar.dispatch(id: id)
+    box.owner?.dispatch(id: id)
   }
   return noErr
 }

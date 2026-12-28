@@ -28,6 +28,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import subprocess
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -73,12 +74,18 @@ NO_DESTINATION: Final = (
     "no export destination is set; set one with "
     f"`{contract.DISPATCHER_COMMAND} store install --export-destination DIR`"
 )
+#: The same for the Monitor's reader, who is never sent to a terminal.
+NO_DESTINATION_PLAIN: Final = "no export destination is set, so nothing is exported; Claude can set one on request"
 #: The one character TOML forbids raw in a basic string that JSON leaves raw.
 _DELETE: Final = "\x7f"
 
 
 class ConfigError(Exception):
     """The config cannot be read, or holds a value the store refuses."""
+
+
+class ConfigTimeout(ConfigError):
+    """The config was not checked: git did not answer in time, so nothing was refused."""
 
 
 @dataclass(frozen=True)
@@ -292,14 +299,15 @@ def inside_work_tree(path: Path, run: launchd_agent.RunCmd) -> bool:
 
     git's own answer for a folder outside every repository is a nonzero exit saying so,
     which reads as outside. Any other failure, or a git that cannot be run or does not
-    answer in time, raises ConfigError: the check fails closed.
+    answer in time (`ConfigTimeout`), raises ConfigError: the check fails closed.
     """
     folder = nearest_existing(path)
     argv = ["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"]
     try:
         done = run(argv, GIT_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise ConfigError(
+        late = isinstance(error, subprocess.TimeoutExpired)
+        raise (ConfigTimeout if late else ConfigError)(
             f"could not ask git whether {folder} is in a work tree "
             f"({type(error).__name__})"
         ) from None
@@ -325,16 +333,22 @@ def require_utf8(name: str, path: Path, source: str) -> None:
         raise ConfigError(f"{source}: {name} is not UTF-8 text") from None
 
 
-def check_path(name: str, path: Path, run: launchd_agent.RunCmd, source: str) -> None:
-    """Refuse a path that is not UTF-8, is relative, or is inside a git work tree."""
-    require_utf8(name, path, source)
-    if not path.is_absolute():
-        raise ConfigError(f"{source}: {name} must be an absolute path")
-    if inside_work_tree(path, run):
-        raise ConfigError(
-            f"{source}: {name} {path} is inside a git work tree, where a listen "
-            "could be staged"
-        )
+def check_paths(paths: dict[str, Path], run: launchd_agent.RunCmd, source: str) -> None:
+    """Refuse a path that is not UTF-8, is relative, or is inside a git work tree.
+
+    Every path's own text is checked before git is asked about any, so a git too slow to
+    answer cannot leave a plainly wrong path unread.
+    """
+    for name, path in paths.items():
+        require_utf8(name, path, source)
+        if not path.is_absolute():
+            raise ConfigError(f"{source}: {name} must be an absolute path")
+    for name, path in paths.items():
+        if inside_work_tree(path, run):
+            raise ConfigError(
+                f"{source}: {name} {path} is inside a git work tree, where a listen "
+                "could be staged"
+            )
 
 
 def check_config(
@@ -351,9 +365,10 @@ def check_config(
     check_port(config.port, source=source, relay_port=relay_port)
     if os_schedule_gen.parse_daily_time(config.export_time) is None:
         raise ConfigError(f"{source}: export_time must be HH:MM, 24-hour")
-    check_path("data_dir", config.data_dir, run, source)
+    paths = {"data_dir": config.data_dir}
     if config.export_destination is not None:
-        check_path("export_destination", config.export_destination, run, source)
+        paths["export_destination"] = config.export_destination
+    check_paths(paths, run, source)
     return config
 
 
@@ -412,7 +427,8 @@ def make_private_folder(folder: Path, *, keep_existing: bool = False) -> None:
         return
     folder.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
     # mkdir's mode passes through the umask, and an existing folder keeps its own.
-    folder.chmod(FOLDER_MODE)
+    if sys.platform != "win32":  # pragma: only-on posix
+        folder.chmod(FOLDER_MODE)
 
 
 def write_config(home: Path, config: StoreConfig) -> None:

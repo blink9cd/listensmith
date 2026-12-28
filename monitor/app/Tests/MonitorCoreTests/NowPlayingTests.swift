@@ -62,6 +62,25 @@ func anythingElseIsNoView(text: String) {
   #expect(RelayView.decode("{\"state\": \"playing\", \"ended\": \"yes\"}") == nil)
 }
 
+// MARK: lyrics_cached, auto-fetched lyrics marker
+
+@Test func lyricsCachedDecodesTrueDefaultsFalseAndRejectsNonBoolean() throws {
+  let cached = try #require(
+    RelayView.decode("{\"state\": \"playing\", \"lyrics_cached\": true}"))
+  #expect(cached.lyricsCached)
+  #expect(cached == RelayView(state: .playing, lyricsCached: true))
+
+  let local = try #require(RelayView.decode(playingPayload))
+  #expect(!local.lyricsCached)
+  #expect(!RelayView(state: .playing).lyricsCached)
+
+  let explicitFalse = try #require(
+    RelayView.decode("{\"state\": \"playing\", \"lyrics_cached\": false}"))
+  #expect(!explicitFalse.lyricsCached)
+
+  #expect(RelayView.decode("{\"state\": \"playing\", \"lyrics_cached\": \"yes\"}") == nil)
+}
+
 @Test func elapsedCountsOnFromArrivalWhilePlaying() {
   let arrived = ArrivedView(
     view: RelayView(state: .playing, positionSeconds: 100, rate: 1), arrivedAt: 50)

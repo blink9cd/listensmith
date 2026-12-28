@@ -96,6 +96,8 @@ class FakeLaunchd:
             self.loaded.add(Path(args[3]).stem)
             return done(args, 0)
         label = args[2].rsplit("/", 1)[1]
+        if verb == "enable":
+            return done(args, 0)
         if verb == "bootout":
             self.loaded.discard(label)
             return done(args, 0)
@@ -196,7 +198,7 @@ def make_kit(test: unittest.TestCase, now: datetime = NOW) -> Kit:
         home=home,
         uid=UID,
         python=PYTHON,
-        script=home.parent / "checkout" / "store" / "store.py",
+        script=Path("/invented/checkout/store/store.py"),
         now=lambda: now,
         launchctl=launchd.launchctl(),
         run=git.run,

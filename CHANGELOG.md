@@ -2,6 +2,30 @@
 
 Notable changes to this project, newest first.
 
+## 1.0.0 - 2026-12-27
+
+### Added
+
+- Year-in-review and date-range listening analysis (`recap` role), emitting Markdown, JSON,
+  and offline HTML reports.
+- Historical listen importers (`import` role) for Spotify Extended Streaming History,
+  Last.fm scrobble archives, Apple Music Privacy Exports, and Google Takeout YouTube Music
+  watch-history exports, with deterministic deduplication.
+- Undoable metadata cleanup suggestions and offline deep-cut analytics (`insights` role):
+  On This Day, Forgotten Favorites, Album Listener vs. Track Hopper, and Skip Rate.
+- Optional read-only Last.fm enrichment cache (`lastfm` role) powering offline Obscurity
+  Score, Top Genres, and Cult Favorites, plus an optional outbound scrobbler bridge.
+- Privacy-safe taste-card export, multi-source Blend matching, and offline 3×3 / 5×5 Album
+  Collage and 9:16 Listening Receipt SVGs (`compare` role).
+- Listensmith Studio (`studio` role), a loopback-only (`127.0.0.1`) GUI dashboard and
+  guided setup (`studio init`) with full CLI parity.
+- Native `WKWebView` Dock windows in Listensmith Monitor for **Open Live Page**,
+  **Recap…**, and **Open Studio**, promoting Monitor into the Dock while open and
+  returning to menu-bar-only on close.
+- Platform adapters and Windows tray: `spotify`, `podcasts`, `windows`, `tray`, and the
+  Chromium Manifest V3 YouTube Music extension (`ytm_adapter`), along with bundled
+  `schtasks_agent`, `agent_scheduler`, `tray_kit`, and `desktop_notify` utilities.
+
 ## 0.4.0 - 2026-12-07
 
 ### Added

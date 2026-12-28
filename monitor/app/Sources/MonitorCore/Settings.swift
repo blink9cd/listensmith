@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Why a settings file was refused.
@@ -71,6 +72,19 @@ public struct MonitorSettings: Equatable, Sendable {
       scrobbler: raw.scrobbler, relayURL: relay)
   }
 
+  /// Encode these settings as indented UTF-8 JSON ending in a newline, matching
+  /// `mon_layout.settings_document` so `MonitorSettings.decode` reads them back identically.
+  public func encode() throws -> Data {
+    let raw = RawSettings(
+      format: format, python: python, listensmith: listensmith, scrobbler: scrobbler,
+      relayURL: relayURL.absoluteString)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    var data = try encoder.encode(raw)
+    data.append(0x0A)
+    return data
+  }
+
   /// `text` as an http or https base address ending in a slash, or nil.
   private static func relayBase(_ text: String) -> URL? {
     guard let components = URLComponents(string: text),
@@ -110,6 +124,24 @@ public struct MonitorSettings: Equatable, Sendable {
     return URL(string: "http://127.0.0.1:\(port)/1/lyrics-offset")!
   }
 
+  /// Where playback control commands are posted (`POST /1/player-control`), on loopback.
+  public var playerControlURL: URL? {
+    guard let port = relayURL.port else { return nil }
+    return URL(string: "http://127.0.0.1:\(port)/1/player-control")!
+  }
+
+  /// Where opt-in online lookup switches are read and updated (`GET`/`POST /1/lookup-prefs`).
+  public var lookupPrefsURL: URL? {
+    guard let port = relayURL.port else { return nil }
+    return URL(string: "http://127.0.0.1:\(port)/1/lookup-prefs")!
+  }
+
+  /// Where per-track "wrong lyrics / never search" opt-outs are posted.
+  public var lyricsNeverSearchURL: URL? {
+    guard let port = relayURL.port else { return nil }
+    return URL(string: "http://127.0.0.1:\(port)/1/lyrics-never-search")!
+  }
+
   /// `<relay>/<route>/<key>`, the key escaped into one path segment.
   private func keyedURL(route: String, key: String) -> URL {
     // Both unwraps hold for every String: percent-encoding fails only on an unpaired
@@ -125,7 +157,7 @@ public struct MonitorSettings: Equatable, Sendable {
 }
 
 /// The settings file's shape, before it is checked.
-private struct RawSettings: Decodable {
+private struct RawSettings: Codable {
   let format: Int
   let python: String
   let listensmith: String
@@ -153,15 +185,36 @@ public enum SettingsLoad: Equatable, Sendable {
   /// No usable settings.
   case failed(SettingsProblem)
 
-  /// The settings at `file`, read once.
+  /// Maximum number of bytes read from `settings.json` (64 KiB).
+  public static let maxSettingsBytes = 64 * 1024
+
+  /// The settings at `file`, read once without following symlinks and bounded to
+  /// `maxSettingsBytes`.
   public static func read(from file: URL) -> SettingsLoad {
-    guard FileManager.default.fileExists(atPath: file.path) else { return .failed(.missing) }
+    let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    if descriptor < 0 {
+      if errno == ENOENT { return .failed(.missing) }
+      return .failed(.invalid(String(cString: strerror(errno))))
+    }
+    defer { close(descriptor) }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+      return .failed(.invalid("not a regular file"))
+    }
+    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+    let data: Data
     do {
-      return .loaded(try MonitorSettings.decode(Data(contentsOf: file)))
-    } catch let error as SettingsError {
-      return .failed(.invalid(error.description))
-    } catch {
+      data = try handle.read(upToCount: Self.maxSettingsBytes + 1) ?? Data()
+    } catch {  // coverage: ignore: OS read failure on open regular file
       return .failed(.invalid(error.localizedDescription))
+    }
+    guard data.count <= Self.maxSettingsBytes else {
+      return .failed(.invalid("settings file exceeds \(Self.maxSettingsBytes)-byte limit"))
+    }
+    do {
+      return .loaded(try MonitorSettings.decode(data))
+    } catch {
+      return .failed(.invalid(error.description))
     }
   }
 }

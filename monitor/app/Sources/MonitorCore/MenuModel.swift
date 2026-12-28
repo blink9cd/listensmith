@@ -1,5 +1,6 @@
 import Foundation
 
+import struct MenubarKitCore.Acknowledgments
 import enum MenubarKitCore.BarDot
 import enum MenubarKitCore.BarSpeech
 import enum MenubarKitCore.WhenEmpty
@@ -15,7 +16,7 @@ public enum MenuText {
   /// The title of a track the relay names without one.
   public static let unknownTitle = "Unknown title"
   /// The one row when there is no settings file.
-  public static let noSettings = "Not set up yet: run python listensmith.py monitor install"
+  public static let noSettings = "Not set up yet: open Setup & Doctor"
   /// The start of the one row when the settings file was refused.
   public static let badSettingsPrefix = "The settings could not be read: "
   /// Between the album and the year.
@@ -141,6 +142,8 @@ public struct TrackLine: Equatable, Sendable {
   public let elapsedText: String
   /// The track's length, when known.
   public let durationText: String?
+  /// The track's length in seconds, when known.
+  public let durationSeconds: Double?
   /// How far through, 0 to 1, when the length is known and above zero.
   public let progress: Double?
   /// The cover, `<relay>/art/<key>`, when the relay has art.
@@ -177,8 +180,9 @@ public struct ReadyMenu: Equatable, Sendable {
 
   /// The top section.
   public let nowPlaying: NowPlayingLine
-  /// The health rows, one per tool the settings can ask, in order.
-  public let health: [HealthRow]
+  /// The health rows, one per tool the settings can ask, in order. One with everything
+  /// acknowledged stays in place, drawn quiet.
+  public let health: [HealthLine]
   /// The live page, for Open Live Page.
   public let pageURL: URL
   /// The address Copy Live Page Link puts on the pasteboard: the relay's own
@@ -191,6 +195,23 @@ public struct ReadyMenu: Equatable, Sendable {
   public let lyrics: LyricsSection?
   /// The Lyrics timing row, or nil unless the track shown has timed lyrics.
   public let lyricsTiming: LyricsTimingRow?
+  /// Whether the shown track's lyrics came from the relay's auto-fetch cache (`lyricsmith`).
+  public let lyricsCached: Bool
+
+  /// Whether the LYRICS section offers "Wrong lyrics (never search)": only for auto-fetched
+  /// cached lyrics that are currently displayed.
+  public var offersNeverSearch: Bool {
+    guard lyricsCached, let lyrics else { return false }
+    switch lyrics {
+    case .timed, .untimed: return true
+    case .none, .noTrack, .loading: return false
+    }
+  }
+
+  /// Whether HEALTH offers Acknowledge all: only where it saves a click.
+  public var offersAcknowledgeAll: Bool { acknowledgeable > 1 }
+  /// How many HEALTH rows it takes.
+  public var acknowledgeable: Int { health.filter { $0.control == .acknowledge }.count }
 }
 
 /// Everything the menu draws, worked out from the settings, the board, and the stream.
@@ -257,18 +278,21 @@ public struct MenuModel: Equatable, Sendable {
   }
 
   /// The full menu at `now`, from `settings`, `board`, the stream's `feed`, and `hostName`,
-  /// the Mac's name a tablet reaches it by; no lyrics yet (`addingLyrics` lays them on).
+  /// the Mac's name a tablet reaches it by; no lyrics yet (`addingLyrics` lays them on). A
+  /// failure in `acknowledgments` leaves the dot unlit.
   public static func build(
     settings: MonitorSettings, board: HealthBoard, feed: FeedState, now: Double,
-    hostName: String
+    hostName: String, acknowledgments: Acknowledgments = Acknowledgments()
   ) -> MenuModel {
     let ready = ReadyMenu(
       nowPlaying: nowPlaying(
         settings: settings, status: feed.status, latest: feed.latest, now: now),
-      health: board.rows, pageURL: settings.pageURL,
+      health: board.rows.map { HealthLine($0, given: acknowledgments) },
+      pageURL: settings.pageURL,
       tabletAddress: tabletAddress(board: board, settings: settings, hostName: hostName),
-      lyrics: nil, lyricsTiming: nil)
-    return MenuModel(attention: board.needsAttention, content: .ready(ready), barLine: nil)
+      lyrics: nil, lyricsTiming: nil, lyricsCached: false)
+    return MenuModel(
+      attention: board.needsAttention(acknowledgments), content: .ready(ready), barLine: nil)
   }
 
   /// What Copy Live Page Link copies (`ReadyMenu.tabletAddress`).
@@ -307,6 +331,7 @@ public struct MenuModel: Equatable, Sendable {
       albumLine: albumParts.joined(separator: MenuText.albumYearSeparator),
       favorited: track.favorited ?? false, paused: view.state != .playing,
       elapsedText: TimeText.format(elapsed), durationText: duration.map(TimeText.format),
+      durationSeconds: duration,
       progress: duration.flatMap { $0 > 0 ? elapsed / $0 : nil },
       coverURL: coverURL(view, settings: settings))
   }

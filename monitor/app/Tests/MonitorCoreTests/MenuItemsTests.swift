@@ -14,7 +14,12 @@ import Testing
 @Test func theItemsReadAsDecided() {
   #expect(MenuItemKind.openPage.title == "Open Live Page")
   #expect(MenuItemKind.copyPageLink.title == "Copy Live Page Link")
+  #expect(MenuItemKind.linernotesReview.title == "Liner Notes Review…")
+  #expect(MenuItemKind.storePlayEdit.title == "Edit Store Plays…")
+  #expect(MenuItemKind.recap.title == "Recap…")
+  #expect(MenuItemKind.studio.title == "Open Studio")
   #expect(MenuItemKind.fullStatus.title == "Show Full Status…")
+  #expect(MenuItemKind.setupDoctor.title == "Setup & Doctor…")
   #expect(MenuItemKind.settings.title == MenuText.preferencesItem)
   #expect(MenuItemKind.quit.title == "Quit")
 }
@@ -22,7 +27,12 @@ import Testing
 @Test func theItemsKeepTheirShortcuts() {
   #expect(MenuItemKind.openPage.shortcut == "o")
   #expect(MenuItemKind.copyPageLink.shortcut == nil)
+  #expect(MenuItemKind.linernotesReview.shortcut == nil)
+  #expect(MenuItemKind.storePlayEdit.shortcut == nil)
+  #expect(MenuItemKind.recap.shortcut == nil)
+  #expect(MenuItemKind.studio.shortcut == nil)
   #expect(MenuItemKind.fullStatus.shortcut == "s")
+  #expect(MenuItemKind.setupDoctor.shortcut == nil)
   #expect(MenuItemKind.settings.shortcut == ",")
   #expect(MenuItemKind.quit.shortcut == "q")
 }
@@ -34,7 +44,14 @@ import Testing
 }
 
 @Test func theItemsFallIntoActionsThenStatusAndSettingsThenQuit() {
-  #expect(MenuItemKind.groups == [[.openPage, .copyPageLink], [.fullStatus, .settings], [.quit]])
+  #expect(
+    MenuItemKind.groups == [
+      [.openPage, .copyPageLink],
+      [.linernotesReview, .storePlayEdit, .recap, .studio],
+      [.fullStatus, .setupDoctor, .settings],
+      [.quit],
+    ])
+  #expect(MenuItemKind.unconfiguredGroups == [[.setupDoctor], [.settings], [.quit]])
 }
 
 /// A mistyped symbol name draws nothing at all, so each must resolve on this macOS.

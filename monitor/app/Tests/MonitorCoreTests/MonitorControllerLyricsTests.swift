@@ -18,7 +18,7 @@ private final class Rig {
     controller = MonitorController(
       settings: settings, runner: FakeRunner(), source: source, clock: clock, fetcher: fetcher,
       poster: FakePoster(), tokens: FakeTokenReader(), preferences: store,
-      hostName: Sample.hostName)
+      acknowledgmentStore: FakeAcknowledgmentStore(), hostName: Sample.hostName)
     controller.onChange = { [unowned self] in self.changes += 1 }
     controller.start()
   }
@@ -85,17 +85,17 @@ private let idleFrame = "event: now\ndata: {\"state\":\"idle\"}\n\n"
 @Test func theLineTimerWaitsForTheNextStampAndRedraws() {
   let rig = Rig()
   rig.play()
-  #expect(near(rig.clock.onceDelays, [1.5]))
-  rig.clock.advance(by: 1.5)
+  #expect(near(rig.clock.onceDelays, [1.0]))
+  rig.clock.advance(by: 1.0)
   #expect(rig.changes == 3)
-  #expect(near(rig.clock.onceDelays, [1.5, 2.5]))
+  #expect(near(rig.clock.onceDelays, [1.0, 2.5]))
 }
 
 @MainActor
 @Test func theLineTimerRunsFasterAtAFasterRate() {
   let rig = Rig()
   rig.play(Sample.frame(rate: 2))
-  #expect(near(rig.clock.onceDelays, [0.75]))
+  #expect(near(rig.clock.onceDelays, [0.5]))
 }
 
 @MainActor
@@ -116,7 +116,7 @@ func noLineTimerWhenTheLineCannotChange(frame: String) {
     "event: now\ndata: {\"state\":\"playing\",\"position_seconds\":102,"
     + "\"track\":{\"title\":\"Glass Harbor\"},\"key\":\"k-7f3a\"}\n\n"
   rig.play(frame)
-  #expect(near(rig.clock.onceDelays, [1.5]))
+  #expect(near(rig.clock.onceDelays, [1.0]))
 }
 
 @MainActor
@@ -130,8 +130,8 @@ func noLineTimerWhenTheLineCannotChange(frame: String) {
 @Test func noLineTimerForAStampPastTheTracksEnd() {
   let rig = Rig()
   rig.play(Sample.frame(duration: 105))
-  rig.clock.advance(by: 1.5)
-  #expect(near(rig.clock.onceDelays, [1.5]))
+  rig.clock.advance(by: 1.0)
+  #expect(near(rig.clock.onceDelays, [1.0]))
 }
 
 // MARK: the relay's end signal
@@ -161,10 +161,10 @@ func noLineTimerWhenTheLineCannotChange(frame: String) {
   #expect(rig.changes == before + 1)
   #expect(rig.controller.menu().barLine?.content == .mark(.end))
   // A scrub back before the end clears it: the relay's next view says so, and the line timer
-  // runs again, to the next line 1.5 seconds on.
+  // runs again, to the next line's early start 1.0 second on.
   rig.source.send(Sample.frame(position: 102, duration: 258, ended: false))
   #expect(rig.controller.menu().barLine?.content == .line("salt on the window"))
-  #expect(near(rig.clock.onceDelays, [1.5]))
+  #expect(near(rig.clock.onceDelays, [1.0]))
   #expect(rig.controller.followingLyrics)
 }
 
@@ -225,7 +225,7 @@ private func mark(of section: LyricsSection) -> LyricMark? {
   #expect(rig.controller.preferences.showBarLine)
   #expect(
     rig.store.writes == [FakePreferenceStore.Write(key: PreferenceKey.showBarLine, value: true)])
-  #expect(near(rig.clock.onceDelays, [1.5]))
+  #expect(near(rig.clock.onceDelays, [1.0]))
   #expect(rig.controller.menu().barLine?.content == .line("salt on the window"))
 }
 

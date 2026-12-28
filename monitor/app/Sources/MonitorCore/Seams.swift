@@ -1,4 +1,5 @@
 import Foundation
+
 import protocol MenubarKitCore.Cancellable
 
 // The seams between the tested core and the real host that are the Monitor's own; the
@@ -31,8 +32,7 @@ public enum FetchOutcome: Equatable, Sendable {
 public protocol HTTPFetcher: AnyObject {
   /// Fetch `url`, giving up after `timeoutSeconds`, and call `done` once on the main actor
   /// with the outcome. A status other than 200, or a body over `maxBytes`, is `.failed`.
-  /// Canceling the handle abandons the fetch; a `done` may still follow and must be
-  /// ignored by the caller.
+  /// Canceling the handle on the main actor abandons the fetch: no `done` follows it.
   func fetch(
     _ url: URL, timeoutSeconds: Double, maxBytes: Int,
     done: @escaping @MainActor @Sendable (FetchOutcome) -> Void
@@ -89,4 +89,36 @@ public enum TokenRead: Equatable, Sendable {
 public protocol TokenReader: AnyObject {
   /// The token now, or why it cannot be used.
   func readToken() -> TokenRead
+}
+
+/// Inspects local file paths without exposing raw filesystem APIs to `MonitorCore`.
+@MainActor
+public protocol FileProber: AnyObject {
+  /// Whether `path` exists and is a regular file.
+  func isFile(atPath path: String) -> Bool
+  /// Whether `path` itself is a symbolic link.
+  func isSymlink(atPath path: String) -> Bool
+}
+
+/// Why writing `settings.json` failed.
+public enum SettingsWriteError: Error, Equatable, Sendable, CustomStringConvertible {
+  /// The target settings path is a symbolic link and was refused.
+  case symlinkRefused
+  /// The filesystem returned an error.
+  case ioError(String)
+
+  /// One-line explanation safe to show in the setup window.
+  public var description: String {
+    switch self {
+    case .symlinkRefused: "settings path is a symbolic link"
+    case .ioError(let detail): detail
+    }
+  }
+}
+
+/// Atomically writes `settings.json` bytes with owner-only permissions.
+@MainActor
+public protocol SettingsWriter: AnyObject {
+  /// Write `data` atomically to the configured settings file location.
+  func writeSettings(_ data: Data) -> Result<Void, SettingsWriteError>
 }

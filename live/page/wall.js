@@ -9,12 +9,33 @@
 // so the frame loop stays stopped while idle, and with more albums than
 // tiles one tile at a time takes the next cover off the wall.
 
+import { isRecord, textOrNull } from "./checks.js";
+
 /**
  * The relay's `/recent` answer, as it arrives: every
  * field is checked before use, since it is parsed from the network.
  * @typedef {object} RecentAnswer
  * @property {unknown} [albums]  `[{key}]`, newest first
  * @property {unknown} [last]  `{title, artist, ago_seconds}`, absent with no listen
+ * @property {unknown} [tracks]  `[{title, artist, album, ago_seconds, cover_key}]`, newest first
+ */
+
+/**
+ * One chronological recent listen entry from `/recent`.
+ * @typedef {object} RecentTrackEntry
+ * @property {string} title
+ * @property {string} artist
+ * @property {string | null} album
+ * @property {number} agoSeconds
+ * @property {string | null} coverKey
+ */
+
+/**
+ * Parsed `/recent` answer: album keys, optional last listen, and chronological tracks.
+ * @typedef {object} Recent
+ * @property {string[]} albums
+ * @property {LastPlayed | null} last
+ * @property {RecentTrackEntry[]} tracks
  */
 
 /**
@@ -236,10 +257,66 @@ export function lastPlayed(recent, sinceMs) {
     typeof last?.title !== "string" ||
     typeof last.artist !== "string" ||
     typeof last.ago_seconds !== "number" ||
+    !Number.isFinite(last.ago_seconds) ||
     !(last.ago_seconds >= 0)
   ) {
     return null;
   }
   const ago = agoText(last.ago_seconds + sinceMs / 1000);
   return { ago, title: last.title, artist: last.artist };
+}
+
+/**
+ * Parse one chronological track entry from `/recent`, or null when malformed.
+ * @param {unknown} entry
+ * @returns {RecentTrackEntry | null}
+ */
+function parseRecentTrack(entry) {
+  if (!isRecord(entry)) {
+    return null;
+  }
+  const title = textOrNull(entry.title);
+  const artist = textOrNull(entry.artist);
+  const ago = entry.ago_seconds;
+  if (
+    title === null ||
+    artist === null ||
+    typeof ago !== "number" ||
+    !Number.isFinite(ago) ||
+    ago < 0
+  ) {
+    return null;
+  }
+  return {
+    title,
+    artist,
+    album: textOrNull(entry.album),
+    agoSeconds: ago,
+    coverKey: textOrNull(entry.cover_key),
+  };
+}
+
+/**
+ * Parse a `/recent` JSON answer into album keys, optional last listen, and
+ * chronological tracks; malformed entries are skipped and missing sections
+ * default to empty.
+ * @param {unknown} json
+ * @param {number} [sinceMs]
+ * @returns {Recent}
+ */
+export function parseRecent(json, sinceMs = 0) {
+  if (!isRecord(json)) {
+    return { albums: [], last: null, tracks: [] };
+  }
+  const answer = /** @type {RecentAnswer} */ (json);
+  const tracks = Array.isArray(answer.tracks)
+    ? /** @type {RecentTrackEntry[]} */ (
+        answer.tracks.map(parseRecentTrack).filter(Boolean)
+      )
+    : [];
+  return {
+    albums: recentKeys(answer),
+    last: lastPlayed(answer, sinceMs),
+    tracks,
+  };
 }

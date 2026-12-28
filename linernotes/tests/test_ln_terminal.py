@@ -21,6 +21,7 @@ import _ln_host_fixtures
 import ln_artist
 import ln_cache
 import ln_cli
+import ln_cli_browse
 import ln_names
 import ln_overrides
 import ln_run
@@ -131,7 +132,7 @@ class CommandTest(CliCase, TerminalCase):
 
     def test_a_refusal_quoting_a_hostile_name_is_spelled(self) -> None:
         with mock.patch.object(
-            ln_cli, "run_show", side_effect=ln_overrides.OverrideError(HOSTILE)
+            ln_cli_browse, "run_show", side_effect=ln_overrides.OverrideError(HOSTILE)
         ):
             self.assertEqual(self.main("show", "--artist", "x"), 2)
         self.assert_spelled(self.err())

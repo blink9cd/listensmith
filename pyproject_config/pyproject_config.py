@@ -58,7 +58,7 @@ most quietly because every tool re-decides it in passing:
 
 It does **not** own:
 
-* **Scalar config.** A ``done_bar_stage = true`` marker is read by whoever cares;
+* **Scalar config.** A scalar option like ``max_lines`` is read by whoever cares;
   :func:`read_tool_table` hands back the raw table, values exactly as ``tomllib``
   parsed them, and validating a scalar there is the caller's job. Validating and
   resolving values of every type here would trade the precise path-list contract
@@ -83,9 +83,17 @@ cannot fail at import time.
 from __future__ import annotations
 
 import os
-import tomllib
+import sys
 from collections.abc import Callable, Container, Iterable, Sequence
 from pathlib import Path
+
+# nested_checkout owns the authoritative ".git" checkout-root test so upward walks
+# stop at the enclosing repository root instead of adopting parent configs.
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE.parent / "nested_checkout"))
+sys.path.insert(0, str(_HERE / "src"))
+
+import nested_checkout  # noqa: E402 - import follows the sys.path bootstrap above
 
 # The config file this library walks up to find. One name, one place.
 _PYPROJECT_NAME = "pyproject.toml"
@@ -101,6 +109,7 @@ _UNRESOLVABLE = (ValueError, OSError, RuntimeError)
 # reach the malformed/unreadable branches without writing a real file: inject the
 # seam, and never let a black-box test touch the host.
 IsFileFn = Callable[[Path], bool]  # is this path an existing regular file?
+IsDirFn = Callable[[Path], bool]  # is this path an existing directory?
 ReadTextFn = Callable[[Path], str]  # read a file's text, or raise
 # Does a configured path still resolve? The CALLER decides what that means (is_dir
 # for a list of folders, exists for a mixed list) because only it knows what kind
@@ -142,104 +151,6 @@ class ConfigError(Exception):
     """
 
 
-def _require_string_list(
-    raw: object, *, key: str, pyproject: Path, table: str
-) -> list[str]:
-    """Return *raw* as a list of strings, or raise :class:`ConfigError`.
-
-    A present-but-wrong-shaped value is config we cannot interpret; treating it as
-    empty would be a false clean, so it stops the gate instead. The message names
-    the table, the key and the file, so the reader knows exactly what to edit;
-    *pyproject* is the file as a diagnostic shows it, relative to the target.
-    """
-    if not isinstance(raw, list) or any(not isinstance(entry, str) for entry in raw):
-        raise ConfigError(
-            f"[tool.{table}] {key} in {pyproject} must be a list of strings"
-        )
-    return raw
-
-
-def _tool_table(data: object, table: str) -> dict[str, object]:
-    """The ``[tool.<table>]`` sub-table of parsed *data*, or ``{}`` when absent.
-
-    Every wrong shape on the way down (non-dict document, non-dict ``tool``,
-    non-dict table) degrades to an empty table rather than raising: a pyproject
-    that simply does not configure this tool is the common case, not a defect.
-    A malformed *value* inside a table that does exist is a different matter and
-    is caught by :func:`_require_string_list`.
-    """
-    tool = data.get(_TOOL_KEY) if isinstance(data, dict) else None
-    found = tool.get(table) if isinstance(tool, dict) else None
-    return found if isinstance(found, dict) else {}
-
-
-def _resolve_safe(path: Path) -> Path:
-    """Resolve *path*, rejecting embedded NUL bytes on every platform.
-
-    Windows ``Path.resolve`` does not always raise on an embedded NUL in a non-existent
-    path; checking explicitly keeps the refusal consistent with POSIX.
-    """
-    if "\x00" in str(path):
-        raise ValueError("embedded null byte")
-    return path.resolve()
-
-
-def _resolved_list(
-    values: dict[str, object], key: str, *, base: Path, pyproject: Path, table: str
-) -> list[Path]:
-    """Resolve ``values[key]`` (a list of path strings) against *base*; ``[]`` when absent.
-
-    *base* is the directory holding *pyproject*, so an entry means the same thing
-    no matter which directory the tool was launched from.
-    """
-    raw = values.get(key)
-    if raw is None:
-        return []
-    entries = _require_string_list(raw, key=key, pyproject=pyproject, table=table)
-    resolved: list[Path] = []
-    try:
-        for entry in entries:
-            resolved.append(_resolve_safe(base / entry))
-    except _UNRESOLVABLE as exc:
-        # The entry is named by its 1-based position and never quoted: what makes it
-        # unusable is typically a control character, and consumers print this line on
-        # a terminal. The entries before it resolved, so their count places it.
-        raise ConfigError(
-            f"[tool.{table}] {key} in {pyproject} holds an entry (number "
-            f"{len(resolved) + 1}) that cannot be resolved as a path: {_path_fault(exc)}"
-        ) from exc
-    return resolved
-
-
-def _path_fault(exc: Exception) -> str:
-    """Why ``Path.resolve`` refused a path, without quoting the path or the error's text.
-
-    A ``ValueError`` is the path's own content (an embedded NUL, or a lone surrogate
-    that cannot be encoded for the filesystem) and says so in words. Anything else is
-    named by its type alone, because its text carries the absolute path (the symlink-loop
-    ``RuntimeError`` of interpreters before 3.13 quotes it).
-    """
-    if isinstance(exc, ValueError):
-        return "it holds a character no file name can carry"
-    return type(exc).__name__
-
-
-def _resolved_target(path: Path) -> Path:
-    """*path* resolved, or :class:`ConfigError` when it cannot be.
-
-    The walk starts from the caller's target, so a target that cannot be resolved has no
-    nearest pyproject to find. That is not "no config": nothing can say which file would
-    have answered, so it stops the gate like any other config that cannot be trusted.
-    """
-    try:
-        return _resolve_safe(path)
-    except _UNRESOLVABLE as exc:
-        raise ConfigError(
-            f"cannot resolve the path to search for a {_PYPROJECT_NAME}: "
-            f"{_path_fault(exc)}"
-        ) from exc
-
-
 def _shown(pyproject: Path, start: Path, *, is_file: IsFileFn) -> Path:
     """*pyproject* as a diagnostic names it: relative to the directory the walk began in.
 
@@ -256,29 +167,6 @@ def _shown(pyproject: Path, start: Path, *, is_file: IsFileFn) -> Path:
     return Path(os.path.relpath(pyproject, origin))
 
 
-def _parse(pyproject: Path, read_text: ReadTextFn, *, shown: Path) -> object:
-    """Parse *pyproject*, converting every read/decode failure into a ConfigError.
-
-    ``UnicodeDecodeError`` is caught alongside the TOML and OS errors because a
-    non-UTF-8 pyproject is unreadable config, not absent config, and must land on
-    the same stop-the-gate path rather than escaping as a bare exception. So must a
-    document nested too deeply to parse, which arrives as ``RecursionError``. The
-    message names the file as *shown* (see :func:`_shown`), never its absolute path.
-    """
-    try:
-        return tomllib.loads(read_text(pyproject))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-        raise ConfigError(f"cannot read or parse {shown}: {_reason(exc)}") from exc
-    except RecursionError as exc:
-        # Caught by name: the parser is recursive, and a document nested past the
-        # interpreter's depth limit raises this INSTEAD of its own decode error. Its
-        # text ("maximum recursion depth exceeded") describes the interpreter, not the
-        # file, so the message states the cause in the file's terms.
-        raise ConfigError(
-            f"cannot read or parse {shown}: it nests deeper than the parser can follow"
-        ) from exc
-
-
 def _reason(exc: Exception) -> str:
     """*exc* as a diagnostic quotes it, without the absolute path an OSError carries.
 
@@ -290,22 +178,75 @@ def _reason(exc: Exception) -> str:
     return str(exc)
 
 
-def nearest(start: Path, *, is_file: IsFileFn) -> Path | None:
+def _bounded_ancestors(start: Path, stop: Path) -> list[Path]:
+    """Ancestors from resolved *start* up to resolved *stop*, or ``[]`` if outside."""
+    here = _resolved_target(start)
+    ceiling = _resolved_target(stop)
+    if here != ceiling and ceiling not in here.parents:
+        return []
+    # Cut the walk to the bound BEFORE testing anything, rather than breaking out of it
+    # partway: the guard above already proves the ceiling is on this list.
+    upward = [here, *here.parents]
+    return upward[: upward.index(ceiling) + 1]
+
+
+# Private src/ helpers imported after the shared seams, ConfigError, and path helpers
+# above are bound, then re-exported so callers import only pyproject_config.
+from pjcfg_gates import (  # noqa: E402 - follows bound primitives imported by src/
+    GateConfigSource as GateConfigSource,
+    WalkDirFn as WalkDirFn,
+    read_delegated_gate_path_lists as _read_delegated_gate_path_lists,
+    read_gate_path_lists as read_gate_path_lists,
+    read_gate_sources as read_gate_sources,
+)
+from pjcfg_ops import (  # noqa: E402 - follows bound primitives imported by src/
+    ALLOWED_NON_STAGE_TABLES as ALLOWED_NON_STAGE_TABLES,
+    GATES_FILENAME as GATES_FILENAME,
+    GLOBAL_ONLY_KEYS as GLOBAL_ONLY_KEYS,
+    OPS_ONLY_TABLES as OPS_ONLY_TABLES,
+    REPO_BOUNDED_KEYS as REPO_BOUNDED_KEYS,
+    _is_world_writable as _is_world_writable,
+    _parse as _parse,
+    _require_string_list as _require_string_list,
+    _resolve_safe as _resolve_safe,
+    _resolved_list as _resolved_list,
+    _resolved_target as _resolved_target,
+    _tool_table as _tool_table,
+    _tool_table_optional as _tool_table_optional,
+    find_repo_root as find_repo_root,
+    read_ops_config as read_ops_config,
+    validate_exclude_glob as validate_exclude_glob,
+)
+
+
+def nearest(start: Path, *, is_file: IsFileFn, stop: Path | None = None) -> Path | None:
     """The nearest ``pyproject.toml`` at or above *start*, or ``None`` when there is none.
 
     The walk with the parse taken off it, for a consumer that needs to know WHICH file
     would answer before (or without) reading it. :func:`chain` needs exactly that:
-    telling one source from another by identity is what keeps a declaration from being
-    read, and judged stale, once per subject that happens to sit under it.
+    telling one source from another by identity.
 
-    A *start* that cannot be resolved (it holds a NUL, say) raises
-    :class:`ConfigError`: see :func:`_resolved_target`.
+    When *stop* is given, the walk is bounded at *stop* (matching :func:`chain`).
+    Otherwise, it stops before any POSIX world-writable directory (such as ``/tmp``)
+    and after the nearest enclosing git checkout root. Raises :class:`ConfigError`
+    when *start* or *stop* cannot be resolved.
     """
+    if stop is not None:
+        for candidate in _bounded_ancestors(start, stop):
+            pyproject = candidate / _PYPROJECT_NAME
+            if is_file(pyproject):
+                return pyproject
+        return None
     here = _resolved_target(start)
+    real_fs = is_file is default_is_file
     for candidate in (here, *here.parents):
+        if real_fs and _is_world_writable(candidate):
+            return None
         pyproject = candidate / _PYPROJECT_NAME
         if is_file(pyproject):
             return pyproject
+        if real_fs and nested_checkout.is_nested_checkout(candidate):
+            return None
     return None
 
 
@@ -314,35 +255,25 @@ def chain(start: Path, *, stop: Path, is_file: IsFileFn) -> tuple[Path, ...]:
 
     For config that ACCUMULATES down a tree rather than being answered by one file:
     a nested project's declarations adding to what the checkout root declares instead
-    of replacing them. Nearest first, because a nearer file is the more specific
-    statement and a consumer merging these will want it to win.
-
-    Bounded by *stop* deliberately. An unbounded walk would let whatever happens to sit
-    above the checkout change a verdict, which is the host-independence rule governing
-    every other path this library resolves. A *start* outside *stop* yields ``()``: what
-    to do about a subject reached from outside the bound is the caller's policy, not a
-    default this library should pick on its behalf. A *start* or *stop* that cannot be
-    resolved at all raises :class:`ConfigError`, as it does from :func:`nearest`.
+    of replacing them. Bounded by *stop* deliberately so config above the checkout
+    cannot change a verdict. A *start* outside *stop* yields ``()``; an unresolvable
+    *start* or *stop* raises :class:`ConfigError`.
     """
-    here = _resolved_target(start)
-    ceiling = _resolved_target(stop)
-    if here != ceiling and ceiling not in here.parents:
-        return ()
-    # Cut the walk to the bound BEFORE testing anything, rather than breaking out of it
-    # partway: the guard above already proves the ceiling is on this list, so a loop that
-    # could also end by running out would carry a branch nothing can reach.
-    upward = [here, *here.parents]
-    bounded = upward[: upward.index(ceiling) + 1]
     return tuple(
         candidate / _PYPROJECT_NAME
-        for candidate in bounded
+        for candidate in _bounded_ancestors(start, stop)
         if is_file(candidate / _PYPROJECT_NAME)
     )
 
 
 # fuzz-target
 def read_tool_table(
-    start: Path, *, table: str, is_file: IsFileFn, read_text: ReadTextFn
+    start: Path,
+    *,
+    table: str,
+    is_file: IsFileFn,
+    read_text: ReadTextFn,
+    stop: Path | None = None,
 ) -> tuple[Path, dict[str, object]] | None:
     """The nearest pyproject above *start* and its raw ``[tool.<table>]`` table.
 
@@ -364,12 +295,57 @@ def read_tool_table(
     and nothing else. A malformed or unreadable file raises :class:`ConfigError`,
     and so does one nested too deeply to parse, or a *start* that cannot be resolved.
     """
-    pyproject = nearest(start, is_file=is_file)
+    pyproject = nearest(start, is_file=is_file, stop=stop)
     if pyproject is None:
         return None
     shown = _shown(pyproject, start, is_file=is_file)
     data = _parse(pyproject, read_text, shown=shown)
-    return pyproject, _tool_table(data, table)
+    return pyproject, _tool_table(data, table, pyproject=shown)
+
+
+def read_path_lists_if_present(
+    start: Path,
+    *,
+    table: str,
+    keys: Sequence[str],
+    is_file: IsFileFn,
+    read_text: ReadTextFn,
+    stop: Path | None = None,
+    allow_outside_base: bool = False,
+) -> dict[str, list[Path]] | None:
+    """Like :func:`read_path_lists`, returning ``None`` when ``[tool.<table>]`` is absent."""
+    if table not in OPS_ONLY_TABLES:
+        delegated = _read_delegated_gate_path_lists(
+            start,
+            table=table,
+            keys=keys,
+            is_file=is_file,
+            read_text=read_text,
+            stop=stop,
+            allow_outside_base=allow_outside_base,
+        )
+        if delegated is not None:
+            return delegated
+    pyproject = nearest(start, is_file=is_file, stop=stop)
+    if pyproject is None:
+        return None
+    shown = _shown(pyproject, start, is_file=is_file)
+    values = _tool_table_optional(
+        _parse(pyproject, read_text, shown=shown), table, pyproject=shown
+    )
+    if values is None:
+        return None
+    return {
+        key: _resolved_list(
+            values,
+            key,
+            base=pyproject.parent,
+            pyproject=shown,
+            table=table,
+            allow_outside_base=allow_outside_base,
+        )
+        for key in keys
+    }
 
 
 # fuzz-target
@@ -380,52 +356,41 @@ def read_path_lists(
     keys: Sequence[str],
     is_file: IsFileFn,
     read_text: ReadTextFn,
+    stop: Path | None = None,
+    allow_outside_base: bool = False,
 ) -> dict[str, list[Path]]:
     """Each of *keys* from ``[tool.<table>]`` in the nearest pyproject above *start*.
 
     Walks *start* and its ancestors (bounded by the finite parent chain) for a
     ``pyproject.toml``; the FIRST one found supplies every key, in one walk and one
-    parse. Each value is an optional list of path strings, resolved relative to
-    that file's own directory.
+    parse. Each value is an optional list of relative path strings, resolved against
+    that file's own directory. Absolute entries are always rejected, and entries that
+    escape the pyproject's directory are rejected unless *allow_outside_base* is true.
 
     Every requested key is present in the result, mapped to ``[]`` when the
     pyproject, the table, or the key is absent, so a caller can index the mapping
     directly instead of guarding each lookup. A malformed/unreadable file, a value
-    that is not a list of strings, or an entry that cannot be resolved as a path
-    (it holds a NUL, say) raises :class:`ConfigError`.
-
-    Built on :func:`read_tool_table` rather than repeating its walk, so the two
-    entry points cannot drift over where config comes from. That drift would fail
-    silently, since a walk that stopped somewhere else would still return a
-    perfectly well-formed answer.
+    that is not a list of strings, an absolute or escaping entry, or an entry that
+    cannot be resolved as a path (it holds a NUL, say) raises :class:`ConfigError`.
     """
-    found = read_tool_table(start, table=table, is_file=is_file, read_text=read_text)
-    if found is None:
-        return {key: [] for key in keys}
-    pyproject, values = found
-    # The file as a diagnostic names it: the key validator's message must not carry
-    # the absolute path either (see _shown).
-    shown = _shown(pyproject, start, is_file=is_file)
-    return {
-        key: _resolved_list(
-            values, key, base=pyproject.parent, pyproject=shown, table=table
-        )
-        for key in keys
-    }
+    found = read_path_lists_if_present(
+        start,
+        table=table,
+        keys=keys,
+        is_file=is_file,
+        read_text=read_text,
+        stop=stop,
+        allow_outside_base=allow_outside_base,
+    )
+    return {key: [] for key in keys} if found is None else found
 
 
-# ---------------------------------------------------------------------------
-# What a resolved entry means: a subtree, and one that can rot.
-# ---------------------------------------------------------------------------
 def is_under(path: Path, roots: Sequence[Path]) -> bool:
-    """True when *path* resolves to one of *roots* or sits beneath one.
-
-    The subtree rule behind every exclude/prune list: naming a directory excludes
-    everything below it, not just the directory itself. *roots* are expected to be
-    already resolved (as :func:`read_path_lists` returns them); *path* is resolved
-    here so a caller can pass the un-normalized path it is holding mid-walk.
-    """
-    resolved = path.resolve()
+    """True when *path* resolves to one of *roots* or sits beneath one, else ``False``."""
+    try:
+        resolved = _resolve_safe(path)
+    except _UNRESOLVABLE:
+        return False
     return any(resolved == root or root in resolved.parents for root in roots)
 
 

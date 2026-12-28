@@ -16,7 +16,7 @@ HOME="$(mktemp -d "$SAMPLE/home.XXXXXX")" "$PY" listensmith.py store import --pa
 ```
 
 Its output must equal `expected/import-summary.txt`, line for line, and it exits `1`:
-the two `playing-now-*` records are refused, because a now-playing record belongs to the
+the three `playing-now-*` records are refused, because a now-playing record belongs to the
 relay, not the store. Every other record goes in, and the baseline is loaded. The
 expected file was made once by running that command and reading each line before it was
 committed; each line names an invented sample file and never a listen's content.

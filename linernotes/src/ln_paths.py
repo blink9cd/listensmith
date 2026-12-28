@@ -23,6 +23,7 @@ CONFIG_NAME: Final = "linernotes.toml"
 #: The subfolder of the store's data folder that holds everything linernotes writes.
 ROOT_NAME: Final = "linernotes"
 ALBUMS_KEY: Final = "albums"
+USER_AGENT_CONTACT_KEY: Final = "user_agent_contact"
 
 
 def config_path(home: Path) -> Path:
@@ -65,9 +66,26 @@ def read_albums_dir(home: Path) -> Path | None:
     return Path(value)
 
 
+def read_user_agent_contact(home: Path) -> str | None:
+    """The optional `user_agent_contact` string in `linernotes.toml`, or None when unset."""
+    document = store_config.read_document(config_path(home))
+    if document is None or USER_AGENT_CONTACT_KEY not in document:
+        return None
+    value = document[USER_AGENT_CONTACT_KEY]
+    if not isinstance(value, str):
+        raise store_config.ConfigError(
+            f"{CONFIG_NAME}: {USER_AGENT_CONTACT_KEY} must be a string"
+        )
+    return value
+
+
 def write_albums_dir(home: Path, albums: Path) -> None:
-    """Write the `albums` setting atomically, owner-only, in an owner-only folder."""
+    """Write the `albums` setting atomically, preserving any configured contact."""
     path = config_path(home)
+    contact = read_user_agent_contact(home)
     store_config.make_private_folder(path.parent)
-    text = f"{ALBUMS_KEY} = {store_config.toml_string(str(albums))}\n"
+    lines = [f"{ALBUMS_KEY} = {store_config.toml_string(str(albums))}"]
+    if contact is not None:
+        lines.append(f"{USER_AGENT_CONTACT_KEY} = {store_config.toml_string(contact)}")
+    text = "\n".join(lines) + "\n"
     atomic_write.replace_bytes(path, text.encode("utf-8"), mode=store_config.FILE_MODE)

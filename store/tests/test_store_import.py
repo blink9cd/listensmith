@@ -167,16 +167,15 @@ class ImportFolderTest(unittest.TestCase):
 
     def test_a_refused_record_reports_its_findings(self) -> None:
         entry = fixtures.listen(play_id=PLAY_A)
-        info = fixtures.info_of(entry)
-        del info["ls_play_id"], info["ls_piece"]  # a piece needs a play ID
-        path = gen.temp_folder(self) / "foreign.json"
+        metadata = entry["track_metadata"]
+        assert isinstance(metadata, dict)
+        del metadata["track_name"]
+        path = gen.temp_folder(self) / "invalid.json"
         path.write_bytes(fixtures.record(entry))
         [result] = gen.import_all(fixtures.temp_store(self), path)
         self.assertEqual((result.kind, result.ok), ("listens", False))
-        self.assertIn(
-            "payload/0/track_metadata/additional_info/ls_play_id", result.detail
-        )
-        self.assertIn(store_ingest.FOREIGN_MESSAGE, result.detail)
+        self.assertIn("payload/0/track_metadata", result.detail)
+        self.assertIn("track_name", result.detail)
 
 
 class BaselineTest(unittest.TestCase):
@@ -253,6 +252,41 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(gen.snapshot(target), before)
         self.assertTrue(all(d.startswith("0 accepted") for d in details[:3]), details)
         self.assertEqual(details[3:], [HELD_AGAIN, store_import.ALREADY_HELD])
+
+    def test_export_and_restore_with_native_and_foreign_listens_is_idempotent(
+        self,
+    ) -> None:
+        source = gen.populated(self)
+        minimal_foreign: dict[str, object] = {
+            "listened_at": 1793001000,
+            "track_metadata": {
+                "artist_name": "The Paper Lanterns",
+                "track_name": "Harbor Lights at Noon",
+            },
+        }
+        player_foreign: dict[str, object] = {
+            "listened_at": 1793002000,
+            "track_metadata": {
+                "artist_name": "The Paper Lanterns",
+                "track_name": "Lantern Rain",
+                "additional_info": {"media_player": "Navidrome"},
+            },
+        }
+        store_ingest.ingest(
+            source,
+            fixtures.record(minimal_foreign, player_foreign),
+            now=NOW + 10,
+            registry=REGISTRY,
+        )
+        generation = gen.write_generation(source, gen.temp_folder(self))
+        before = gen.snapshot(source)
+        results = gen.restore(source, generation)
+        self.assertEqual(gen.snapshot(source), before)
+        listen_results = [r for r in results if r.kind == "listens"]
+        self.assertEqual(len(listen_results), 4)
+        for item in listen_results:
+            self.assertTrue(item.ok, item)
+            self.assertRegex(item.detail, r"^0 accepted, [1-9]\d* repeats, 0 c")
 
     def test_a_restore_leaves_one_active_correction_per_play(self) -> None:
         generation = gen.write_generation(gen.populated(self), gen.temp_folder(self))

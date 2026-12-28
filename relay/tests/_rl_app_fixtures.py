@@ -112,6 +112,7 @@ class FakeTools:
     verify_rc: int = 0
     confirm_rc: int = 0
     confirm_err: str = ""
+    lsregister_rc: int = 0
     #: Tools that cannot be run at all, and tools that time out.
     missing: set[str] = field(default_factory=set)
     slow: set[str] = field(default_factory=set)
@@ -152,6 +153,8 @@ class FakeTools:
             return done(args, self.relink_rc, err="invented relink failure\n")
         if tool == "codesign":
             return self._codesign(args)
+        if tool == "lsregister":
+            return done(args, self.lsregister_rc)
         return done(args, self.confirm_rc, err=self.confirm_err)
 
     @staticmethod

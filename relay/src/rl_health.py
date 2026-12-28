@@ -17,12 +17,14 @@ kills the tree of a command still running. That kill is the board's own: each co
 starts in a session of its own, beyond launchd's kill of the relay's process group, and
 the refresher, a daemon thread, dies with the relay before the command's timeout comes.
 
-Each answer is read as the Monitor reads one (`HealthBoard.swift`): one that times out,
-cannot start, is not status JSON, names another tool, or disagrees with its exit code
+Each answer is read as the Monitor reads one (`HealthBoard.swift`): one that cannot
+start, is not status JSON, names another tool, or disagrees with its exit code
 becomes a `cannot judge` piece whose summary says why, in the Monitor's words; any other
 failure of one command is that piece's `cannot judge`, named by class. A piece
 carries its verdict, summary, and rows exactly as its `status --json` gave them, and the
-Monitor's display name.
+Monitor's display name. A command that only ran out of time, stopped here at its limit or
+saying so itself with exit 75, says nothing about its piece, which keeps its last answer
+(`rl_patience`).
 
 Entry point assumptions: imported only, with `src/` on `sys.path` through `rl_libs`. The
 command runner is injected, so tests start no process but the live tests of the real one.
@@ -39,13 +41,16 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final, TypedDict
 
-import rl_libs  # noqa: F401 - puts bounded_run on sys.path
+import rl_libs  # noqa: F401 - puts bounded_run and launchd_agent on sys.path
+from rl_patience import LastAnswers, PieceJson
+
 from bounded_run import kill_tree, stream_bounded
+from launchd_agent import EXIT_TIMED_OUT
 
 #: The longest the newest gather is answered before an answer asks for another.
 STATUS_TTL_S: Final = 30.0
 #: How long one piece's status command may run: the Monitor's own limit.
-COMMAND_TIMEOUT_S: Final = 20.0
+COMMAND_TIMEOUT_S: Final = 60.0
 #: How long `close` waits for the refresher, which stops between commands. Kept far
 #: below a command's own limit, since launchd kills the relay 20 s after asking it to
 #: stop: past this the refresher is abandoned, a daemon thread, and `close` kills the
@@ -89,14 +94,8 @@ Command = tuple[str, tuple[str, ...]]
 Runner = Callable[[Sequence[str], float], tuple[int, str]]
 
 
-class PieceJson(TypedDict):
-    """One piece on the board, as `/status` lists it."""
-
-    tool: str
-    name: str
-    verdict: str
-    summary: str
-    rows: list[list[str]]
+class SlowError(Exception):
+    """A status command only ran out of time, which says nothing about its piece."""
 
 
 class StatusJson(TypedDict):
@@ -137,23 +136,29 @@ class TreeRunner:
     the relay's own `PYTHONPATH` reaches each command.
     """
 
-    def __init__(self, env: Mapping[str, str] | None = None) -> None:
-        """A runner starting each command with `env`."""
+    def __init__(
+        self,
+        env: Mapping[str, str] | None = None,
+        *,
+        max_bytes: int = MAX_ANSWER_BYTES,
+    ) -> None:
+        """A runner starting each command with `env`, capping stdout at `max_bytes`."""
         self.env = env
+        self.max_bytes = max_bytes
         # Guards the two fields below: a command's start and `cancel` race on them.
         self._lock = threading.Lock()
         self._pid: int | None = None
         self._canceled = False
 
     def __call__(self, argv: Sequence[str], timeout: float) -> tuple[int, str]:
-        """Run `argv` within `timeout`: its exit code and stdout, read to `MAX_ANSWER_BYTES`.
+        """Run `argv` within `timeout`: its exit code and stdout, read to `self.max_bytes`.
 
         Leaving the stream before its end, past that many bytes, kills the tree.
         """
         try:
             with stream_bounded(argv, timeout=timeout, env=self.env) as stream:
                 self._hold(stream.pid)
-                output = stream.read(MAX_ANSWER_BYTES)
+                output = stream.read(self.max_bytes)
         finally:
             with self._lock:
                 self._pid = None
@@ -191,9 +196,13 @@ class TreeRunner:
             kill_tree(pid)
 
 
-def real_runner(env: Mapping[str, str] | None = None) -> TreeRunner:
+def real_runner(
+    env: Mapping[str, str] | None = None,
+    *,
+    max_bytes: int = MAX_ANSWER_BYTES,
+) -> TreeRunner:
     """The real runner, starting each command with `env` (this process's when None)."""
-    return TreeRunner(env)
+    return TreeRunner(env, max_bytes=max_bytes)
 
 
 def unjudged(tool: str, problem: str) -> PieceJson:
@@ -223,7 +232,7 @@ def _decoded(output: str) -> dict[str, object] | None:
         return None
     try:
         document = json.loads(output)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(document, dict) or document.get("format") != STATUS_FORMAT:
         return None
@@ -231,7 +240,10 @@ def _decoded(output: str) -> dict[str, object] | None:
 
 
 def piece_of(tool: str, code: int, output: str) -> PieceJson:
-    """The piece `tool`'s command gave, exiting `code` with `output`, read as the Monitor does."""
+    """The piece `tool`'s command gave, exiting `code` with `output`, read as the Monitor does.
+
+    SlowError when it is the tool's own answer that it only ran out of time.
+    """
     document = _decoded(output)
     not_json = f"the answer was not status JSON (exit {code})"
     if document is None:
@@ -248,16 +260,21 @@ def piece_of(tool: str, code: int, output: str) -> PieceJson:
         return unjudged(
             tool, f"the answer says exit {exit_code} but the command exited {code}"
         )
+    if code == EXIT_TIMED_OUT:
+        raise SlowError
     return {"tool": tool, "name": dict(PIECES)[tool], "verdict": verdict,
             "summary": summary, "rows": rows}  # fmt: skip
 
 
 def ask(tool: str, argv: Sequence[str], run: Runner) -> PieceJson:
-    """Run `tool`'s status command through `run` and read its answer."""
+    """Run `tool`'s status command through `run` and read its answer.
+
+    SlowError when the command, or the tool itself, only ran out of time.
+    """
     try:
         code, output = run(argv, COMMAND_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return unjudged(tool, "the status command timed out")
+    except subprocess.TimeoutExpired as error:
+        raise SlowError from error
     except OSError as error:
         # The class only: an OSError's message can carry the interpreter's path.
         return unjudged(
@@ -272,14 +289,21 @@ def ask(tool: str, argv: Sequence[str], run: Runner) -> PieceJson:
 
 
 def gather(
-    commands: Sequence[Command], run: Runner, stopping: Callable[[], bool]
+    commands: Sequence[Command],
+    run: Runner,
+    stopping: Callable[[], bool],
+    answers: LastAnswers,
 ) -> list[PieceJson]:
-    """Each piece in order; stops early, answering what it has, once `stopping()`."""
+    """Each piece in order, a slow one from `answers`; stops early once `stopping()`."""
     pieces = []
     for tool, argv in commands:
         if stopping():
             break
-        pieces.append(ask(tool, argv, run))
+        try:
+            piece = answers.answered(ask(tool, argv, run))
+        except SlowError:
+            piece = answers.slow(tool, dict(PIECES)[tool])
+        pieces.append(piece)
     return pieces
 
 
@@ -292,14 +316,16 @@ class StatusBoard:
         commands: Sequence[Command] = (),
         run: Runner | None = None,
         cancel: Callable[[], None] | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
+        awake: Callable[[], float] = time.monotonic,
         ttl_s: float = STATUS_TTL_S,
     ) -> None:
         """A board asking `commands` through `run` (the real runner when None).
 
         `cancel` kills the command `run` is running, for `close` to call on one it
         abandons; the real runner's own `cancel` when `run` is None, else nothing.
-        With no commands it never starts a thread and answers no pieces.
+        `clock`, the wall clock, times the gathers and dates each answer; `awake` counts
+        how long a piece is slow. With no commands it never starts a thread and answers no pieces.
         """
         self.commands = tuple(commands)
         if run is None:
@@ -309,6 +335,8 @@ class StatusBoard:
         self.cancel = cancel
         self.clock = clock
         self.ttl_s = ttl_s
+        # Only the refresher thread touches it.
+        self._answers = LastAnswers(clock=clock, awake=awake)
         # Guards every field below; the refresher waits on it for a request or a stop.
         self._turn = threading.Condition()
         self._pieces: list[PieceJson] = []
@@ -381,7 +409,9 @@ class StatusBoard:
         while self._next_turn():
             pieces = None
             try:
-                pieces = gather(self.commands, self.run, lambda: self._stopping)
+                pieces = gather(
+                    self.commands, self.run, lambda: self._stopping, self._answers
+                )
             finally:
                 # Reset even when a gather raises (only a defect can, since `ask` reads
                 # every command's failure as a piece), so no flag outlives the thread.

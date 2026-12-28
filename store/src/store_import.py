@@ -80,6 +80,10 @@ _INSERT_CORRECTION: Final = (
     f"INSERT OR IGNORE INTO corrections ({', '.join(store_layout.CORRECTION_KEYS)})"
     " VALUES (?, ?, ?, ?, ?, ?, ?)"
 )
+_PROPAGATE_UNDO: Final = (
+    "UPDATE corrections SET undone_at = ? WHERE id = ? AND undone_at IS NULL"
+)
+_UNDONE_INDEX: Final = store_layout.CORRECTION_KEYS.index("undone_at")
 #: Every active correction, each play's newest first, a tie broken by the greater ID.
 _ACTIVE_NEWEST_FIRST: Final = (
     "SELECT id, submission_client, play_id, made_at FROM corrections"
@@ -280,12 +284,17 @@ def supersede_extra_active(conn: sqlite3.Connection) -> int:
 def restore_corrections(
     conn: sqlite3.Connection, path: Path, rows: Sequence[tuple[object, ...]]
 ) -> ItemResult:
-    """Insert each correction not already held by its ID, then leave one active per play.
+    """Insert each correction not already held by its ID, propagate undos, then leave one active per play.
 
     Both steps share one transaction, so no reader sees a play with two active corrections.
     """
+    added = 0
     with store_db.immediate(conn):
-        added = sum(conn.execute(_INSERT_CORRECTION, row).rowcount for row in rows)
+        for row in rows:
+            if conn.execute(_INSERT_CORRECTION, row).rowcount:
+                added += 1
+            elif row[_UNDONE_INDEX] is not None:
+                conn.execute(_PROPAGATE_UNDO, (row[_UNDONE_INDEX], row[0]))
         stamped = supersede_extra_active(conn)
     held = f"{len(rows) - added} already held"
     detail = f"corrections: {added} added, {held}, {stamped} superseded"

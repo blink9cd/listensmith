@@ -38,15 +38,29 @@ function classes(root) {
   return [...root.classList].sort();
 }
 
+/** Expected root classes with the default display preferences included. */
+function defaultClasses(...rest) {
+  return [
+    "layout-split",
+    "pref-adaptive",
+    "pref-ambient",
+    "pref-stats",
+    ...rest,
+  ].sort();
+}
+
+/** Count of direct children of `root` other than `.ambient-backdrop`. */
+function contentCount(root) {
+  return root.querySelectorAll(":scope > :not(.ambient-backdrop)").length;
+}
+
 test("timed: art left, lyrics right, and the current line and word marked", () => {
   const view = views["playing-timed"];
   const root = drawView("playing-timed", { lyrics: timedLyrics() });
-  assert.deepEqual(classes(root), [
-    "layout-split",
-    "shape-two",
-    "state-playing",
-    "step-timed",
-  ]);
+  assert.deepEqual(
+    classes(root),
+    defaultClasses("shape-two", "state-playing", "step-timed"),
+  );
   const img = root.querySelector(".art-pane img.art");
   assert.equal(img.getAttribute("src"), `/art/${view.key}`);
   // The sung lines, after the intro mark the late first line brings and
@@ -68,8 +82,11 @@ test("timed: art left, lyrics right, and the current line and word marked", () =
   );
   // The art's alt is the record's own words: the album, when it has one.
   assert.equal(img.getAttribute("alt"), view.track.album);
-  // The art's own frame holds the image alone; the caption sits below it.
-  assert.equal(root.querySelector(".art-frame").children.length, 1);
+  // The art's own frame holds the vinyl sleeve and image; the caption sits below it.
+  assert.deepEqual(
+    [...root.querySelector(".art-frame").children].map((n) => n.className),
+    ["art-vinyl", "art"],
+  );
 });
 
 test("timed: a wordless line is marked whole, with no word emphasized", () => {
@@ -119,12 +136,10 @@ test("timed: lyrics not yet fetched draw an empty lyrics pane", () => {
 
 test("stale dims through its state class and keeps the lyrics drawn", () => {
   const root = drawView("stale", { lyrics: timedLyrics() });
-  assert.deepEqual(classes(root), [
-    "layout-split",
-    "shape-two",
-    "state-stale",
-    "step-timed",
-  ]);
+  assert.deepEqual(
+    classes(root),
+    defaultClasses("shape-two", "state-stale", "step-timed"),
+  );
   // 140 s is past the outro gap's start (120 s), so the gap mark is current;
   // the end mark waits for the view's `ended`.
   assert.ok(root.querySelector(".is-current").classList.contains("gap-mark"));
@@ -132,12 +147,10 @@ test("stale dims through its state class and keeps the lyrics drawn", () => {
 
 test("untimed: the text beside a placeholder, its shift written", () => {
   const root = drawView("paused-untimed", { lyrics: untimedLyrics() });
-  assert.deepEqual(classes(root), [
-    "layout-split",
-    "shape-two",
-    "state-paused",
-    "step-untimed",
-  ]);
+  assert.deepEqual(
+    classes(root),
+    defaultClasses("shape-two", "state-paused", "step-untimed"),
+  );
   const block = root.querySelector(".lyrics-pane .lyrics-untimed");
   const words = block.querySelector(".untimed-text");
   assert.equal(words.textContent, untimedLyrics().text);
@@ -164,12 +177,10 @@ test("artist: photo, summary, credit line, and Read more", () => {
   const view = views["artist-panel"];
   const info = artistInfo();
   const root = drawView("artist-panel", { cells: ARTIST, artist: info });
-  assert.deepEqual(classes(root), [
-    "layout-split",
-    "shape-two",
-    "state-playing",
-    "step-artist",
-  ]);
+  assert.deepEqual(
+    classes(root),
+    defaultClasses("shape-two", "state-playing", "step-artist"),
+  );
   const panel = root.querySelector(".artist-panel");
   const photo = panel.querySelector("img.artist-photo");
   assert.equal(photo.getAttribute("src"), `/artist-photo/${view.key}`);
@@ -245,24 +256,20 @@ test("artist: an unsafe page link is not drawn", () => {
 
 test("artist: no record fetched draws the art step, no panel", () => {
   const root = drawView("artist-panel");
-  assert.deepEqual(classes(root), [
-    "layout-split",
-    "shape-two",
-    "state-playing",
-    "step-art",
-  ]);
+  assert.deepEqual(
+    classes(root),
+    defaultClasses("shape-two", "state-playing", "step-art"),
+  );
   assert.equal(root.querySelector(".artist-panel"), null);
 });
 
 test("art: the art drawn, its alt the title when no album", () => {
   const view = views["art-only"];
   const root = drawView("art-only");
-  assert.deepEqual(classes(root), [
-    "layout-split",
-    "shape-two",
-    "state-playing",
-    "step-art",
-  ]);
+  assert.deepEqual(
+    classes(root),
+    defaultClasses("shape-two", "state-playing", "step-art"),
+  );
   const img = root.querySelector(".art-pane img.art");
   assert.equal(img.getAttribute("src"), `/art/${view.key}`);
   assert.equal(root.querySelector(".lyrics-pane"), null);
@@ -329,8 +336,8 @@ test("artist: a credit with no photo draws no credit line", () => {
 
 test("idle before the wall's answer arrives: nothing drawn", () => {
   const root = drawView("idle");
-  assert.deepEqual(classes(root), ["layout-split", "state-idle", "step-idle"]);
-  assert.equal(root.children.length, 0);
+  assert.deepEqual(classes(root), defaultClasses("state-idle", "step-idle"));
+  assert.equal(contentCount(root), 0);
 });
 
 /** The wall's draw data for fixture answer `name`. */
@@ -351,8 +358,8 @@ function drawIdle(root, wall) {
 
 test("idle draws the cover wall, and only the wall", () => {
   const root = drawView("idle", { wall: wallData("few") });
-  assert.deepEqual(classes(root), ["layout-split", "state-idle", "step-idle"]);
-  assert.equal(root.children.length, 1);
+  assert.deepEqual(classes(root), defaultClasses("state-idle", "step-idle"));
+  assert.equal(contentCount(root), 1);
   assert.equal(root.querySelectorAll(".wall .wall-tile").length, 3);
   assert.equal(root.querySelectorAll("img.wall-cover").length, 3);
 });
@@ -362,7 +369,7 @@ test("going idle from a track replaces the panes with the wall", () => {
   draw(root, "art", "playing", { view: views["art-only"], positionSeconds: 0 });
   drawIdle(root, wallData("few"));
   assert.equal(root.querySelector(".art-pane"), null);
-  assert.equal(root.children.length, 1);
+  assert.equal(contentCount(root), 1);
   assert.ok(root.querySelector(".wall"));
 });
 
@@ -423,7 +430,7 @@ test("an idle draw with no answer held takes the wall down", () => {
   const { root } = makeRoot();
   drawIdle(root, wallData("few"));
   drawIdle(root, { ...wallData("few"), recent: undefined });
-  assert.equal(root.children.length, 0);
+  assert.equal(contentCount(root), 0);
 });
 
 test("a new key rebuilds the page", () => {

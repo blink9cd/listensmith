@@ -11,7 +11,7 @@ The kit's `mk_bundle` builds, signs, and verifies; a signed build's `--out` fold
 made 0700 when missing and judged before the compile. This module supplies the Monitor's
 values: its package and `OPTIONS`, the one set of bundle options `build` and `install`
 both pass, so the two never build differently. The Info.plist marks a menu-bar app
-(`LSUIElement`, which `app_bundle.info_plist` always sets), allows plain http to local
+(`LSUIElement`, which `app_bundle.info_plist` sets by default), allows plain http to local
 addresses only (`NSAllowsLocalNetworking`), since the app reads the relay on 127.0.0.1,
 and gives the iCloud Drive prompt its reason (`NSFileProviderDomainUsageDescription`).
 The Monitor drives no other app, so its Automation prompt is a plain statement of that,

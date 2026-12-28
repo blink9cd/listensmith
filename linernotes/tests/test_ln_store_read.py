@@ -30,6 +30,8 @@ def listen(
     *,
     source: str | None = None,
     catalog_id: str | None = None,
+    catalog_provider: str | None = None,
+    artwork_url: str | None = None,
 ) -> dict[str, object]:
     """One invented listen shaped like the contract's single-catalog-stream sample."""
     info: dict[str, object] = {
@@ -43,6 +45,10 @@ def listen(
         info["ls_source"] = source
     if catalog_id is not None:
         info["ls_catalog_id"] = catalog_id
+    if catalog_provider is not None:
+        info["ls_catalog_provider"] = catalog_provider
+    if artwork_url is not None:
+        info["ls_artwork_url"] = artwork_url
     if source == "local_file":
         info["ls_file_path"] = "/Volumes/Library/Music/Invented/Album/01 Track.mp3"
     metadata: dict[str, object] = {
@@ -173,6 +179,78 @@ class ReadNewTest(StoreCase):
             ],
         )
 
+    def test_radio_and_omitted_source_preserve_artwork_url(self) -> None:
+        radio_art = "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef"
+        omitted_art = "https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj"
+        self.ingest(
+            listen(
+                PLAY_1,
+                "Velvet Orchard",
+                "Low Tide",
+                source="radio",
+                artwork_url=radio_art,
+            ),
+            listen(
+                PLAY_2,
+                "Copper Bells",
+                "Harbor",
+                source=None,
+                artwork_url=omitted_art,
+            ),
+            listen(
+                PLAY_3,
+                "Ghost Choir",
+                "Lanterns",
+                source="radio",
+                artwork_url="https://untrusted.example/art.jpg",
+            ),
+            listen(
+                PLAY_4,
+                "Marigold Static",
+                "Night Transit",
+                source="local_file",
+                artwork_url=radio_art,
+            ),
+        )
+        rows = ln_store_read.read_new(self.path, 0)
+        self.assertEqual(
+            rows.covers,
+            [
+                CoverRequest(
+                    ln_names.album_cover_key("Velvet Orchard", "Low Tide"),
+                    "Velvet Orchard",
+                    "Low Tide",
+                    None,
+                    None,
+                    radio_art,
+                ),
+                CoverRequest(
+                    ln_names.album_cover_key("Copper Bells", "Harbor"),
+                    "Copper Bells",
+                    "Harbor",
+                    None,
+                    None,
+                    omitted_art,
+                ),
+                CoverRequest(
+                    ln_names.album_cover_key("Ghost Choir", "Lanterns"),
+                    "Ghost Choir",
+                    "Lanterns",
+                    None,
+                    None,
+                    None,
+                ),
+                CoverRequest(
+                    ln_names.album_cover_key("Marigold Static", "Night Transit"),
+                    "Marigold Static",
+                    "Night Transit",
+                    None,
+                    None,
+                    None,
+                ),
+            ],
+        )
+
     def test_one_seed_per_artist_key_and_one_cover_per_catalog_key(self) -> None:
         self.ingest(
             listen(
@@ -254,9 +332,90 @@ class MalformedStoredBodyTest(StoreCase):
         body = json.dumps({"payload": [listen(PLAY_1, "x", "y")]}).encode()
         self.assert_artist_only(body, 5)
 
-    def test_a_catalog_id_that_is_not_digits(self) -> None:
+    def test_a_catalog_id_that_is_not_digits_falls_back_to_album_key(self) -> None:
         entry = listen(PLAY_1, "x", "y", source="catalog", catalog_id="12/../3")
-        self.assert_artist_only(json.dumps({"payload": [entry]}).encode(), 0)
+        self.raw_row(PLAY_4, json.dumps({"payload": [entry]}).encode(), 0)
+        rows = ln_store_read.read_new(self.path, 0)
+        self.assertEqual(
+            rows.covers,
+            [
+                CoverRequest(
+                    ln_names.album_cover_key("Ghost Choir", "Odd Album"),
+                    "Ghost Choir",
+                    "Odd Album",
+                    None,
+                )
+            ],
+        )
+
+    def test_non_apple_providers_with_and_without_artwork_url(self) -> None:
+        art = "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef"
+        self.ingest(
+            listen(
+                PLAY_1,
+                "Marigold Static",
+                "Night Transit",
+                source="catalog",
+                catalog_id="spTrack1",
+                catalog_provider="spotify",
+                artwork_url=art,
+            ),
+            listen(
+                PLAY_2,
+                "Velvet Orchard",
+                "Low Tide",
+                source="catalog",
+                catalog_id="spTrack2",
+                catalog_provider="spotify",
+            ),
+            listen(
+                PLAY_3,
+                "Ghost Choir",
+                None,
+                source="catalog",
+                catalog_id="ytTrack3",
+                catalog_provider="youtube_music",
+            ),
+            listen(
+                PLAY_4,
+                "Copper Bells",
+                "Harbor",
+                source="catalog",
+                catalog_id="ytTrack4",
+                catalog_provider="youtube_music",
+                artwork_url="https://untrusted.example/art.jpg",
+            ),
+        )
+        rows = ln_store_read.read_new(self.path, 0)
+        self.assertEqual(
+            rows.covers,
+            [
+                CoverRequest(
+                    ln_names.catalog_cover_key("spTrack1", "spotify"),
+                    "Marigold Static",
+                    "Night Transit",
+                    "spTrack1",
+                    "spotify",
+                    art,
+                ),
+                CoverRequest(
+                    ln_names.album_cover_key("Velvet Orchard", "Low Tide"),
+                    "Velvet Orchard",
+                    "Low Tide",
+                    None,
+                    "spotify",
+                    None,
+                ),
+                CoverRequest(
+                    ln_names.album_cover_key("Copper Bells", "Harbor"),
+                    "Copper Bells",
+                    "Harbor",
+                    None,
+                    "youtube_music",
+                    None,
+                ),
+            ],
+        )
 
     def test_a_catalog_id_that_is_not_text(self) -> None:
         entry = listen(PLAY_1, "x", "y", source="catalog")

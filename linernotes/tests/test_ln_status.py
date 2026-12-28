@@ -428,8 +428,8 @@ class SessionLinesTest(StatusCase):
         host = dataclasses.replace(self.kit.host, launchctl=launchctl)
         lines = ln_status.session_lines(host)
         # The first print spends the whole budget, so the second is never started.
-        self.assertEqual(seen, [ln_status.launchd_agent.LAUNCHCTL_TIMEOUT_S])
-        self.assertIn("the daily agent is unknown, not loaded", " ".join(lines))
+        self.assertEqual(seen, [ln_status.launchd_agent.SESSION_CALL_TIMEOUT_S])
+        self.assertIn("the daily agent was not checked", " ".join(lines))
 
 
 class FormatTest(unittest.TestCase):

@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
+import ln_cover
 import ln_http
 import ln_libs  # noqa: F401 - puts launchd_agent, bounded_run and the store on sys.path
 import ln_paths
@@ -31,6 +32,7 @@ from ln_http import Fetcher
 import launchd_agent
 import store_agent_env
 import store_config
+import store_host
 from bounded_run import run_bounded
 
 
@@ -57,6 +59,7 @@ class Host:
     out: TextIO
     err: TextIO
     fstab: Path | None
+    platform: str = "darwin"
 
 
 def local_now() -> datetime:
@@ -69,6 +72,17 @@ def epoch(host: Host) -> int:
     return int(host.now().timestamp())
 
 
+def cover_guarded_fetcher(general: Fetcher, cover: Fetcher) -> Fetcher:
+    """Route cover-host URLs through `cover` (enforcing redirect allowlist) and others through `general`."""
+
+    def dispatch(url: str, timeout: float) -> bytes:
+        if ln_cover.on_cover_host(url):
+            return cover(url, timeout)
+        return general(url, timeout)
+
+    return dispatch
+
+
 def real_fetch(home: Path) -> Fetcher:  # pragma: no cover - real network seam
     """The paced real fetcher, sending `listensmith-linernotes/<version>`.
 
@@ -77,9 +91,15 @@ def real_fetch(home: Path) -> Fetcher:  # pragma: no cover - real network seam
     under the run lock shares one interval. The file is located per request, so building
     the fetcher reads no config.
     """
-    agent = ln_http.user_agent()
+    try:
+        contact = ln_paths.read_user_agent_contact(home)
+    except (OSError, store_config.ConfigError):
+        contact = None
+    agent = ln_http.user_agent(contact=contact)
+    general = ln_http.real_fetcher(agent)
+    cover = ln_http.real_fetcher(agent, redirect_validator=ln_cover.on_cover_host)
     return ln_http.paced(
-        ln_http.real_fetcher(agent),
+        cover_guarded_fetcher(general, cover),
         clock=time.time,
         sleep=time.sleep,
         last_sent=ln_http.PaceFile(lambda: ln_paths.paths_for(home).pace),
@@ -89,21 +109,31 @@ def real_fetch(home: Path) -> Fetcher:  # pragma: no cover - real network seam
 def real_host(script: Path) -> Host:  # pragma: no cover - real host seam
     """The Host of this process, whose entry script is `script`."""
     if sys.platform == "win32":
-        raise RuntimeError("listensmith linernotes needs POSIX")
+        uid = 0
+        fstab: Path | None = None
+    else:
+        uid = os.getuid()
+        fstab = store_agent_env.LIVE_FSTAB
+    launchctl = (
+        launchd_agent.real_launchctl()
+        if sys.platform == "darwin"
+        else store_host.non_darwin_launchctl(uid)
+    )
     # Read once, so the Host's home and the pace file's cannot differ.
     home = Path.home()
     return Host(
         home=home,
-        uid=os.getuid(),
+        uid=uid,
         python=sys.executable,
         script=script,
         now=local_now,
-        launchctl=launchd_agent.real_launchctl(),
+        launchctl=launchctl,
         run=lambda argv, timeout: run_bounded(
             argv, timeout=timeout, env=store_config.untranslated(os.environ)
         ),
         fetch=real_fetch(home),
         out=sys.stdout,
         err=sys.stderr,
-        fstab=store_agent_env.LIVE_FSTAB,
+        fstab=fstab,
+        platform=sys.platform,
     )

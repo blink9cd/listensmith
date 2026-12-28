@@ -1,23 +1,49 @@
 import Foundation
 
-/// One timed line of lyrics: when it starts and what it says. The relay's per-word stamps
-/// are not read, since the menu bar shows a line at a time.
+/// One timed word inside a lyric line, present when the relay parsed TTML or enhanced LRC.
+public struct TimedWord: Equatable, Sendable, Decodable {
+  /// The word's start, in milliseconds into the track.
+  public let milliseconds: Double
+  /// Optional explicit end, in milliseconds into the track.
+  public let endMilliseconds: Double?
+  /// The word's text, as the relay sent it.
+  public let text: String
+
+  enum CodingKeys: String, CodingKey {
+    case text
+    case milliseconds = "ms"
+    case endMilliseconds = "end"
+  }
+
+  /// A word starting at `milliseconds` (optionally ending at `endMilliseconds`) saying `text`.
+  public init(milliseconds: Double, endMilliseconds: Double? = nil, text: String) {
+    self.milliseconds = milliseconds
+    self.endMilliseconds = endMilliseconds
+    self.text = text
+  }
+}
+
+/// One timed line of lyrics: when it starts, what it says, and optional per-word stamps.
 public struct TimedLine: Equatable, Sendable, Decodable {
   /// The line's start, in milliseconds into the track.
   public let milliseconds: Double
   /// The line's text, as the relay sent it.
   public let text: String
+  /// Optional per-word timing stamps when supplied by the relay.
+  public let words: [TimedWord]?
 
   /// The relay's `ms` key carries the start.
   enum CodingKeys: String, CodingKey {
     case text
     case milliseconds = "ms"
+    case words
   }
 
-  /// A line starting at `milliseconds` that says `text`.
-  public init(milliseconds: Double, text: String) {
+  /// A line starting at `milliseconds` that says `text` with optional `words`.
+  public init(milliseconds: Double, text: String, words: [TimedWord]? = nil) {
     self.milliseconds = milliseconds
     self.text = text
+    self.words = words
   }
 }
 
@@ -60,6 +86,10 @@ public enum LyricsDoc: Equatable, Sendable {
 public enum LyricsTiming {
   /// The outro's lead after the last line when a song has too few lines to measure a gap.
   public static let outroGapFallbackMs: Double = 4000
+  /// How early a sung line becomes current before its stamp, matching `lyrics.js`'s
+  /// `LINE_LEAD_MS`. Clamped to half the gap from the previous stamp so rapid lines never
+  /// overlap, and never applied to wordless marks (intro/gap/outro).
+  public static let lineLeadMs: Double = 500
   /// The stamps are in milliseconds; the track's position is in seconds.
   public static let millisecondsPerSecond: Double = 1000
 
@@ -121,12 +151,28 @@ public enum LyricsTiming {
     return shown + [TimedLine(milliseconds: outroGapMs(lines), text: "")]
   }
 
-  /// The index of the last stamp starting at or before `position`, else -1. The relay sends the
-  /// stamps in order, so the scan stops at the first later one, as the page's does.
+  /// When `stamps[index]` becomes current, applying `leadMs` to sung lines while leaving
+  /// wordless marks on their own stamps and clamping tight gaps to half the distance from
+  /// the previous stamp.
+  public static func lineStartMs(
+    _ stamps: [TimedLine], at index: Int, leadMs: Double = lineLeadMs
+  ) -> Double {
+    let stamp = stamps[index]
+    if isWordless(stamp.text) { return stamp.milliseconds }
+    let maxLead =
+      index == 0
+      ? max(0, stamp.milliseconds)
+      : max(0, stamp.milliseconds - stamps[index - 1].milliseconds) / 2
+    return stamp.milliseconds - min(leadMs, maxLead)
+  }
+
+  /// The index of the last stamp whose effective start is at or before `position`, else -1.
+  /// The relay sends the stamps in order, so the scan stops at the first later one, as the
+  /// page's does.
   public static func currentIndex(_ stamps: [TimedLine], atMilliseconds position: Double) -> Int {
     var found = -1
-    for (index, stamp) in stamps.enumerated() {
-      if stamp.milliseconds > position { break }
+    for index in stamps.indices {
+      if lineStartMs(stamps, at: index) > position { break }
       found = index
     }
     return found
@@ -173,11 +219,11 @@ public enum LyricsTiming {
     return .mark(intro ? .start : .gap)
   }
 
-  /// The start of the first stamp strictly after `position`, when the bar's text may next change,
-  /// or nil when no stamp is left.
+  /// The effective start of the first stamp strictly after `position`, when the bar's text
+  /// may next change, or nil when no stamp is left.
   public static func nextChangeMs(_ stamps: [TimedLine], afterMilliseconds position: Double)
     -> Double?
   {
-    stamps.first { $0.milliseconds > position }?.milliseconds
+    stamps.indices.lazy.map { lineStartMs(stamps, at: $0) }.first { $0 > position }
   }
 }

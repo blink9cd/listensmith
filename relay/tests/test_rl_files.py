@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 
 JPEG = _rl_fixtures.tiny_jpeg()
 PNG = _rl_fixtures.tiny_png()
+WEBP = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00\x00\x00\x00\x00"
 GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
 DATA = b"Lanterns low over the harbor\n"
 
@@ -32,9 +33,16 @@ class SniffTest(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertIsNone(rl_files.sniff(data))
 
+    def test_webp_is_recognized_and_malformed_riff_is_none(self) -> None:
+        self.assertEqual(rl_files.sniff(WEBP), "image/webp")
+        self.assertIsNone(rl_files.sniff(b"RIFF\x1a\x00\x00\x00WAVEfmt "))
+        self.assertIsNone(rl_files.sniff(b"RIFF\x00\x00\x00\x00WEB"))
+
     @given(st.binary(max_size=64))
     def test_fuzz_sniff(self, data: bytes) -> None:
-        self.assertIn(rl_files.sniff(data), (None, "image/jpeg", "image/png"))
+        self.assertIn(
+            rl_files.sniff(data), (None, "image/jpeg", "image/png", "image/webp")
+        )
 
 
 class ReadRegularCappedTest(unittest.TestCase):

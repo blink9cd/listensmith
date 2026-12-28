@@ -143,19 +143,23 @@ class NamesAndPathsTest(AppTestCase):
         self.assertEqual(rl_app.APP.display_name, "Listensmith Relay")
         self.assertEqual(rl_app.APP.app_name, "Listensmith Relay.app")
         self.assertTrue(rl_app.APP.executable)
-        self.assertTrue(rl_app.APP.version)
+        self.assertEqual(rl_app.APP.version, "1.0.0")
 
-    def test_the_app_lives_in_the_relay_folder_beside_its_logs(self) -> None:
+    def test_the_app_dir_is_top_level_applications(self) -> None:
+        # Every app installs into the top level of ~/Applications so macOS creates an app record.
+        self.assertEqual(rl_app.APP_DIR, Path("Applications"))
+
+    def test_the_app_lives_in_applications_and_the_legacy_path_in_the_relay_folder(
+        self,
+    ) -> None:
         relay = ln_paths.store_data_dir(self.home) / "relay"
+        bundle = self.home / "Applications" / "Listensmith Relay.app"
         self.assertEqual(rl_app.relay_dir(self.home), relay)
-        self.assertEqual(rl_app.app_path(self.home), relay / "Listensmith Relay.app")
+        self.assertEqual(rl_app.app_path(self.home), bundle)
+        self.assertEqual(rl_app.legacy_path(self.home), relay / "Listensmith Relay.app")
         self.assertEqual(
             rl_app.app_executable(self.home),
-            relay
-            / "Listensmith Relay.app"
-            / "Contents"
-            / "MacOS"
-            / rl_app.APP.executable,
+            bundle / "Contents" / "MacOS" / rl_app.APP.executable,
         )
 
     def test_the_python_path_is_every_site_folder_in_order(self) -> None:
@@ -285,13 +289,14 @@ class StageTest(AppTestCase):
         otool = next(c for c in self.tools.calls if c[0] == "otool")
         self.assertEqual(otool, ["otool", "-L", str(executable)])
 
-    def test_the_info_plist_names_the_app_and_asks_for_no_apple_events(self) -> None:
+    def test_the_info_plist_names_the_app_and_declares_apple_events_usage(self) -> None:
         bundle = self.stage()
         plist = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(plist["CFBundleIdentifier"], "local.listensmith.relay")
         self.assertEqual(plist["CFBundleName"], "Listensmith Relay")
         self.assertEqual(plist["CFBundleExecutable"], rl_app.APP.executable)
-        self.assertNotIn("NSAppleEventsUsageDescription", plist)
+        self.assertIn("Music", plist["NSAppleEventsUsageDescription"])
+        self.assertIn("iCloud Drive", plist["NSFileProviderDomainUsageDescription"])
 
     def test_the_bundle_carries_the_app_icon(self) -> None:
         bundle = self.stage()
@@ -405,6 +410,16 @@ class StageTest(AppTestCase):
         self.stage()
         sign = next(c for c in self.tools.calls if "--sign" in c)
         self.assertIn(_rl_app_fixtures.FAKE_IDENTITY, sign)
+        self.assertIn("--options", sign)
+        self.assertIn("runtime", sign)
+        self.assertIn("--entitlements", sign)
+        ent_idx = sign.index("--entitlements")
+        self.assertEqual(Path(sign[ent_idx + 1]), rl_app.ENTITLEMENTS.resolve())
+        entitlements = plistlib.loads(rl_app.ENTITLEMENTS.read_bytes())
+        self.assertTrue(
+            entitlements["com.apple.security.cs.disable-library-validation"]
+        )
+        self.assertTrue(entitlements["com.apple.security.automation.apple-events"])
 
     def test_a_missing_framework_library_is_refused(self) -> None:
         (self.interpreter.base_prefix / "Python").unlink()

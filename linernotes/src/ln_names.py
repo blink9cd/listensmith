@@ -55,8 +55,11 @@ _FIELD_SEPARATOR = "\x1f"
 #: How many hex digits of the SHA-256 an album key keeps.
 _HASH_DIGITS = 16
 _CATALOG_ID = re.compile(r"[0-9]+")
+_PROVIDER = re.compile(r"[a-z0-9_]+")
 #: Either shape of cover key, as `catalog_cover_key` and `album_cover_key` make them.
-_COVER_KEY = re.compile(r"catalog-[0-9]+|album-[0-9a-f]{16}")
+_COVER_KEY = re.compile(
+    r"catalog-[0-9]+|catalog-[a-z0-9_]+-[0-9a-f]{16}|album-[0-9a-f]{16}"
+)
 #: The Unicode category prefix of a combining mark: a vowel sign or an accent is part of
 #: its word, not a separator.
 _MARK: Final = "M"
@@ -175,11 +178,20 @@ def artist_key(name: str) -> str:
     return name_key(name)
 
 
-def catalog_cover_key(catalog_id: str) -> str:
-    """`catalog-<id>`; an ID that is not plain ASCII digits is a ValueError."""
-    if not _CATALOG_ID.fullmatch(catalog_id):
-        raise ValueError("a catalog ID is digits only")
-    return f"catalog-{catalog_id}"
+def catalog_cover_key(catalog_id: str, provider: str | None = None) -> str:
+    """`catalog-<digits>` for Apple Music, or `catalog-<provider>-<hash>` for other providers."""
+    if provider is None or provider == "apple_music":
+        if not _CATALOG_ID.fullmatch(catalog_id):
+            raise ValueError("a catalog ID is digits only")
+        return f"catalog-{catalog_id}"
+    if not _PROVIDER.fullmatch(provider):
+        raise ValueError(
+            "a catalog provider is lowercase ASCII letters, digits, or underscores"
+        )
+    if not catalog_id:
+        raise ValueError("a catalog ID must be non-empty")
+    digest = hashlib.sha256(catalog_id.encode("utf-8")).hexdigest()[:_HASH_DIGITS]
+    return f"catalog-{provider}-{digest}"
 
 
 def _album_hash_key(artist: str, album: str) -> str:

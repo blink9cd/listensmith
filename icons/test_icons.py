@@ -26,8 +26,9 @@ import icons  # noqa: E402 - the subject
 #: The number of test methods each grouped file under tests/ must yield. Restated rather
 #: than derived: raise an entry whenever a test is added.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_ic_art.py": 13,
-    "test_ic_outputs.py": 36,
+    "test_ic_art.py": 34,
+    "test_ic_menu.py": 26,
+    "test_ic_outputs.py": 39,
     "test_ic_cli.py": 13,
     "test_ic_libs.py": 4,
     "test_ic_export.py": 7,

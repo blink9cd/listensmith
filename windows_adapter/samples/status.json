@@ -1,0 +1,28 @@
+{
+  "active_players": [
+    {
+      "app_id": "Spotify.exe",
+      "name": "Spotify",
+      "state": "playing"
+    }
+  ],
+  "last_error": null,
+  "last_relay_ok_at": 1700000105.0,
+  "last_store_ok_at": 1700000100.0,
+  "pid": 4242,
+  "queue_depth": 0,
+  "refused_count": 0,
+  "running": true,
+  "started_at": 1700000000.0,
+  "unknown_players": [
+    {
+      "app_id": "RetroPlayer.exe",
+      "first_seen_at": 1700000050,
+      "last_seen_at": 1700000090,
+      "sample_artist": "Velvet Marsh",
+      "sample_title": "Paper Comet"
+    }
+  ],
+  "updated_at": 1700000110.0,
+  "version": "0.1.0"
+}

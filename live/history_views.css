@@ -1,0 +1,161 @@
+/* Visual stats: 12-month play sparkline in Track facts and per-track
+   play-count bars in Album and Artist and album. Both are gated on
+   .pref-stats on <main id="live"> so toggling Visual stats hides or shows
+   them without rebuilding the DOM. Linked after lyrics_polish.css in
+   index.html. */
+
+.facts-sparkline {
+  display: none;
+  width: min(100%, 14rem);
+  height: clamp(1.5rem, 6cqmin, 2.5rem);
+  margin-top: clamp(0.4rem, 2cqmin, 0.85rem);
+  overflow: visible;
+}
+
+.pref-stats .facts-sparkline {
+  display: block;
+}
+
+.facts-sparkline-area {
+  fill: var(--accent);
+  fill-opacity: 0.16;
+}
+
+.facts-sparkline-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.album-track {
+  position: relative;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.pref-stats .album-track.has-plays:not(.is-playing) {
+  color: var(--ink);
+}
+
+.pref-stats .album-track.has-plays::before {
+  content: "";
+  position: absolute;
+  inset: 0.1em 0;
+  z-index: -1;
+  border-radius: 0.2em;
+  background: var(--accent);
+  opacity: 0.14;
+  transform: scaleX(var(--bar-share, 0));
+  transform-origin: left;
+  pointer-events: none;
+}
+
+/* History session timeline tile (history.js): highlighted Now playing row
+   at top followed by chronological recent listens. */
+.history-panel {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.5rem, 2.5cqmin, 1rem);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.history-heading {
+  flex: none;
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(0.85rem, 3.2cqmin, 1.15rem);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.history-list {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: clamp(0.35rem, 1.6cqmin, 0.7rem);
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.history-row {
+  display: flex;
+  flex: none;
+  gap: clamp(0.5rem, 2.4cqmin, 1rem);
+  align-items: center;
+  padding: clamp(0.35rem, 1.6cqmin, 0.65rem) clamp(0.45rem, 2cqmin, 0.85rem);
+  border-radius: clamp(0.25rem, 1.2cqmin, 0.55rem);
+  background: rgb(255 255 255 / 4%);
+}
+
+.history-row.is-now {
+  border-inline-start: 3px solid var(--accent);
+  background: rgb(255 255 255 / 9%);
+}
+
+.history-thumb,
+.history-thumb-placeholder {
+  flex: none;
+  width: clamp(2.1rem, 9cqmin, 3.5rem);
+  aspect-ratio: 1;
+  border-radius: clamp(0.2rem, 0.9cqmin, 0.4rem);
+}
+
+.history-thumb {
+  display: block;
+  object-fit: cover;
+}
+
+.history-thumb-placeholder {
+  display: block;
+  background: var(--tile);
+}
+
+.history-meta {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.history-title,
+.history-artist {
+  margin: 0;
+  overflow: hidden;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-title {
+  font-size: clamp(0.9rem, 3.6cqmin, 1.3rem);
+  font-weight: 600;
+}
+
+.history-artist {
+  color: var(--ink-dim);
+  font-size: clamp(0.8rem, 3cqmin, 1.1rem);
+}
+
+.history-age {
+  flex: none;
+  color: var(--ink-dim);
+  font-size: clamp(0.75rem, 2.8cqmin, 1rem);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-row.is-now .history-age {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.history-empty {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: clamp(0.95rem, 4cqmin, 1.4rem);
+}

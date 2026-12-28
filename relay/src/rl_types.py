@@ -16,7 +16,7 @@ from typing import Final, Literal, TypeAlias
 #: What a page shows for the followed player (`rl_feed`).
 ShownState = Literal["playing", "paused", "stale", "idle"]
 #: The image types the art route answers with.
-ContentType = Literal["image/jpeg", "image/png"]
+ContentType = Literal["image/jpeg", "image/png", "image/webp"]
 #: How much lyrics a track has, as a `now` event names it.
 LyricsKind = Literal["timed", "untimed", "none"]
 #: The furthest either lyrics offset moves the stamps, in ms: an `.lrc`'s `[offset:]`
@@ -29,12 +29,28 @@ def clamp_offset_ms(ms: int) -> int:
     return max(-OFFSET_LIMIT_MS, min(OFFSET_LIMIT_MS, ms))
 
 
+#: Which side a duet line aligns to; omitted (None) for default/left lines.
+DuetSide = Literal["right"]
+
+
 @dataclass(frozen=True)
 class Word:
     """One word-stamped word of a timed line."""
 
     ms: int
     text: str
+    end: int | None = None
+    space: bool = True
+
+
+@dataclass(frozen=True)
+class BackgroundLine:
+    """One backing-vocal sub-line attached to a main timed line (`ttm:role="x-bg"`)."""
+
+    ms: int
+    text: str
+    words: tuple[Word, ...] = ()
+    end: int | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +60,9 @@ class Line:
     ms: int
     text: str
     words: tuple[Word, ...]
+    end: int | None = None
+    side: DuetSide | None = None
+    bg: BackgroundLine | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +117,8 @@ class NowRecord:
     `ls_media_type` is absent. `year` is `ls_year` and `favorited` is
     `ls_music_favorited` (Music.app's heart, read when the play started); each is None
     when the record leaves it out, so a `False` favorited is kept apart from an absent one.
+    `catalog_provider` (`ls_catalog_provider`) and `artwork_url` (`ls_artwork_url`) carry
+    optional streaming-provider metadata for cover resolution and background fetches.
     """
 
     player: PlayerKey
@@ -115,6 +136,8 @@ class NowRecord:
     catalog_id: str | None
     year: int | None
     favorited: bool | None
+    catalog_provider: str | None = None
+    artwork_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +160,8 @@ class TrackInfo:
     lyrics_offset_ms: int = 0
     album: bool = False
     song: bool = False
+    lyrics_cached: bool = False
+    lyrics_rev: int = 0
 
 
 @dataclass(frozen=True)
@@ -220,6 +245,10 @@ def view_json(view: View) -> dict[str, object]:
             else info.lyrics_offset_ms,
             "album": True if info is not None and info.album else None,
             "song": True if info is not None and info.song else None,
+            "lyrics_cached": True if info is not None and info.lyrics_cached else None,
+            "lyrics_rev": None
+            if info is None or info.lyrics_rev <= 0
+            else info.lyrics_rev,
             "ended": view.ended,
         }
     )

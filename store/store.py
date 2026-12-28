@@ -4,8 +4,8 @@
 it. The commands are `serve`, `import`, `export`, `correct`, `status`,
 `install`, and `uninstall`; what each does is in `src/store_cli.py` and `store.md`, and
 this file holds only the parser and `main`. A refusal any command meets is one `ERROR:`
-line and the command's refusal exit; an `OSError` or `sqlite3.Error` is one `ERROR:` line
-and exit 2; any other exception is a bug and propagates. Only
+line and the command's refusal exit; an `OSError`, `sqlite3.Error`, or `ValueError` is one
+`ERROR:` line and exit 2; any other exception is a bug and propagates. Only
 `correct`, which a person runs and reads, follows its refusal with the contract's
 findings: what launchd runs (`serve`, `export --if-due`) writes into log files, where a
 finding, which may quote a listen's values, must never land.
@@ -67,7 +67,8 @@ _SHOWN_DATA_DIR: Final = store_config.default_data_dir(store_config.HELP_HOME)
 #: What every command needs and where its config lives, ahead of its exit codes.
 _EPILOG: Final = (
     "Prerequisites: the Python release requires-python names in the project's "
-    "pyproject.toml, and macOS for the agents (install, uninstall, status). The config "
+    "pyproject.toml; macOS for launchd or Windows for Task Scheduler (install, "
+    "uninstall, status). The config "
     f"is {store_config.config_path(store_config.HELP_HOME)}, the token "
     f"{store_token.token_path(store_config.HELP_HOME)}, and the data "
     f"{_SHOWN_DATA_DIR} unless the config names another folder. "
@@ -77,8 +78,9 @@ _EPILOG: Final = (
 #: command table state them.
 _TOP_EXITS: Final = (
     "Exit codes: 0 done or, for status, healthy; 1 a refused import item or "
-    "correction, an export lock another export holds, or, for status, needs attention; "
-    "2 could not run, refused, or, for status, cannot judge, not installed included."
+    "correction, an export lock another export holds, Windows install readiness timed "
+    "out, or, for status, needs attention; 2 could not run, refused, or, for status, "
+    "cannot judge, not installed included; 75 status only ran out of time."
 )
 
 
@@ -165,12 +167,25 @@ def _add_data_commands(
         action="store_true",
         help="skip when an export already succeeded today (the daily agent's form)",
     )
+    export.add_argument(
+        "--output",
+        type=Path,
+        metavar="DIR",
+        help="write one handoff generation directly into DIR without touching "
+        "export_destination, last.json, or pruning; DIR must not exist or be empty",
+    )
+    export.add_argument(
+        "--since",
+        metavar="VALUE",
+        help="with --output, include only listens, baselines, and corrections on or "
+        "after VALUE (YYYY-MM-DD in UTC, RFC 3339, or Unix integer seconds)",
+    )
 
 
 def _add_correct_command(
     commands: _Commands,
 ) -> None:
-    """correct: one of make (ignore or amend), undo, or list."""
+    """correct: one of make (ignore or amend), undo, list, or recent."""
     correct = _subparser(
         commands,
         "correct",
@@ -197,6 +212,23 @@ def _add_correct_command(
     )
     forms.add_argument("--undo", metavar="ID", help="undo the correction with this ID")
     forms.add_argument("--list", action="store_true", help="list every correction")
+    forms.add_argument(
+        "--recent",
+        action="store_true",
+        help="list recent plays with their active corrections",
+    )
+    correct.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        help="maximum recent plays to list with --recent; "
+        f"{store_correct.DEFAULT_RECENT_LIMIT} when left out",
+    )
+    correct.add_argument(
+        "--json",
+        action="store_true",
+        help="print --list or --recent as one JSON object, for a program",
+    )
 
 
 def _add_admin_commands(
@@ -210,7 +242,7 @@ def _add_admin_commands(
         store_cli.run_status,
         store_cli.EXIT_CANNOT,
         exits="0 healthy; 1 needs attention; 2 cannot judge, not installed included; "
-        "--session-check always 0.",
+        "75 only ran out of time; --session-check always 0.",
     )
     # One form is for a person and one for a program, so argparse refuses the pair.
     forms = status.add_mutually_exclusive_group()
@@ -231,7 +263,8 @@ def _add_admin_commands(
         "write the config, make the token, and load both agents",
         store_cli.run_install,
         store_cli.EXIT_CANNOT,
-        exits="0 installed; 2 refused or could not run.",
+        exits="0 installed; 1 Windows task registered and started but loopback "
+        "readiness timed out; 2 refused or could not run.",
     )
     install.add_argument(
         "--export-destination",
@@ -264,10 +297,12 @@ def _add_admin_commands(
     _subparser(
         commands,
         "uninstall",
-        "unload both agents; keep data, config, and token",
+        "unload both launchd agents on macOS or remove the Task Scheduler task on "
+        "Windows; keep data, config, and token",
         store_cli.run_uninstall,
         store_cli.EXIT_CANNOT,
-        exits="0 uninstalled; 2 launchd did not confirm, or it could not run.",
+        exits="0 uninstalled; 2 launchd or Task Scheduler did not confirm, or it "
+        "could not run.",
     )
 
 
@@ -286,10 +321,20 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     return parser
 
 
+def check_export_forms(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Exit 2 when --since lacks --output or --if-due combines with --output/--since."""
+    if args.since is not None and args.output is None:
+        parser.error("export: --since requires --output")
+    if args.if_due and (args.output is not None or args.since is not None):
+        parser.error("export: --if-due cannot be combined with --output or --since")
+
+
 def check_correct_forms(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    """Exit 2 unless --client and --play-id come together, with a make and only then."""
+    """Exit 2 unless --client/--play-id, --json, and --limit match the chosen form."""
     making = args.ignore or args.amend_json is not None
     given = (args.client is not None, args.play_id is not None)
     if making and given != (True, True):
@@ -298,6 +343,13 @@ def check_correct_forms(
         parser.error(
             "correct: --client and --play-id go only with --ignore or --amend-json"
         )
+    if args.json and not (args.list or args.recent):
+        parser.error("correct: --json goes only with --list or --recent")
+    if args.limit is not None:
+        if not args.recent:
+            parser.error("correct: --limit goes only with --recent")
+        if args.limit < 1:
+            parser.error("correct: --limit must be at least 1")
 
 
 def main(
@@ -312,6 +364,8 @@ def main(
     args = parser.parse_args(argv)
     if args.command == "correct":
         check_correct_forms(parser, args)
+    if args.command == "export":
+        check_export_forms(parser, args)
     host = real_host() if host is None else host
     try:
         code: int = args.handler(host, args)
@@ -323,6 +377,13 @@ def main(
         return int(args.refusal)
     except (OSError, sqlite3.Error) as error:
         return store_cli.cannot_run(host, args.command, error)
+    except ValueError as error:
+        reason = str(error) or "no detail"
+        store_cli.complain(
+            host,
+            f"store {args.command} could not run ({type(error).__name__}: {reason})",
+        )
+        return store_cli.EXIT_CANNOT
     return code
 
 

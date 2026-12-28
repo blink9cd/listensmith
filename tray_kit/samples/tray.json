@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "built": "2026-12-19T08:30:00+00:00",
+  "ignored_by_the_tray": "any other key is the tool's own and is never read",
+  "items": [
+    {"severity": "bad", "text": "Nightly backup failed: C:\\Example\\backup is full"},
+    {"severity": "failed", "text": "Collector exited with code 2"},
+    {"severity": "warn", "text": "Disk C: is 91 percent full"},
+    {"severity": "attention", "text": "Two reports await review"},
+    {"severity": "unknown", "text": "Collector state could not be read"},
+    {"severity": "finding", "text": "One new finding in run 42"},
+    {"severity": "info", "text": "Last run took 3 minutes"},
+    {"severity": "sparkly", "text": "A severity the tray does not know shows as unknown"}
+  ]
+}

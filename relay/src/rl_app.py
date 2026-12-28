@@ -45,17 +45,24 @@ from typing import Final
 
 import rl_libs  # noqa: F401 - puts signed_app, the store and linernotes on sys.path
 import app_bundle
-import app_icon
 import app_host
+import app_icon
+import app_location
 import ln_paths
 from app_install import make_private, swap_in, sweep_stale_work
 from rl_host import Host, Interpreter
 
 #: The app's icon drawings, committed beside the entry script.
 ICON_DIR: Final = Path(__file__).resolve().parents[1] / "icon"
+#: Hardened Runtime entitlements signed into `Listensmith Relay.app`.
+ENTITLEMENTS: Final = Path(__file__).resolve().parents[1] / "entitlements.plist"
 #: The agent's whole PATH: launchd's own is minimal, and the relay needs nothing more.
 AGENT_PATH: Final = "/usr/bin:/bin"
-#: The relay's folder inside the store's data folder; it holds the app and `logs/`.
+#: Where Listensmith Relay.app installs, under the home: an Applications folder, where
+#: macOS keeps an app record, and so a Login Items row, for it (toolkit item 314). The
+#: relay's own folder in the store's data folder keeps its logs and work folders.
+APP_DIR: Final = Path("Applications")
+#: The relay's folder inside the store's data folder; it holds staging and `logs/`.
 RELAY_NAME: Final = "relay"
 #: The signing setting, under the home: the file swift_gate's `--sign` reads.
 SIGNING_CONFIG: Final = PurePosixPath(".config/swift_gate/signing.toml")
@@ -88,7 +95,7 @@ class RelayApp:
     display_name: str = "Listensmith Relay"
     #: Named for the app, so a prompt that names the process names the app too.
     executable: str = "Listensmith Relay"
-    version: str = "1.0"
+    version: str = "1.0.0"
     app_name: str = "Listensmith Relay.app"
 
 
@@ -96,13 +103,23 @@ APP: Final = RelayApp()
 
 
 def relay_dir(home: Path) -> Path:
-    """The relay's folder in the store's data folder: the app, staging, and `logs/`."""
+    """The relay's folder in the store's data folder: staging, work folders, and `logs/`."""
     return ln_paths.store_data_dir(home) / RELAY_NAME
 
 
 def app_path(home: Path) -> Path:
-    """Where the installed app lives."""
+    """Listensmith Relay.app, in the home's Applications folder."""
+    return home / APP_DIR / APP.app_name
+
+
+def legacy_path(home: Path) -> Path:
+    """Where the app lived before toolkit item 314: the relay's own folder."""
     return relay_dir(home) / APP.app_name
+
+
+def launch_agents_dir(home: Path) -> Path:  # pragma: only-on posix
+    """The user's LaunchAgents folder, where agent plists live."""
+    return home / "Library" / "LaunchAgents"
 
 
 def app_executable(home: Path) -> Path:
@@ -129,7 +146,9 @@ def agent_environment(interpreter: Interpreter) -> dict[str, str]:
     return {"PYTHONPATH": python_path(interpreter)}
 
 
-def confirm_environment(interpreter: Interpreter) -> dict[str, str]:
+def confirm_environment(
+    interpreter: Interpreter,
+) -> dict[str, str]:  # pragma: only-on posix
     """The confirm run's whole environment: PATH and what the app itself needs."""
     return {"PATH": AGENT_PATH, **agent_environment(interpreter)}
 
@@ -139,7 +158,9 @@ def launcher(interpreter: Interpreter) -> Path:
     return interpreter.base_prefix.joinpath(*LAUNCHER.parts)
 
 
-def require_launcher(interpreter: Interpreter) -> Path:
+def require_launcher(
+    interpreter: Interpreter,
+) -> Path:  # pragma: only-on posix
     """The build's launcher; InstallError for a build with none to copy."""
     if not interpreter.framework:
         raise InstallError(
@@ -152,7 +173,7 @@ def require_launcher(interpreter: Interpreter) -> Path:
     return found
 
 
-def app_host_of(host: Host) -> app_host.Host:
+def app_host_of(host: Host) -> app_host.Host:  # pragma: only-on posix
     """signed_app's Host, from the relay's: the same home, script, tools and streams."""
     return app_host.Host(
         home=host.home,
@@ -192,7 +213,7 @@ def framework_link(listing: str, version: str) -> str:
 
 def _run(
     host: Host, argv: Sequence[str], cwd: Path, timeout: float
-) -> subprocess.CompletedProcess[str]:
+) -> subprocess.CompletedProcess[str]:  # pragma: only-on posix
     """Run one build tool; one that cannot run is InstallError naming its class."""
     try:
         return host.run_tool(argv, cwd=cwd, timeout=timeout)
@@ -265,7 +286,20 @@ def stage_app(
     source = require_launcher(host.interpreter)
     plist = app_bundle.info_plist(
         APP,
-        extra=MappingProxyType({"CFBundleIconFile": app_icon.ICON_FILE_KEY}),
+        extra=MappingProxyType(
+            {
+                "CFBundleIconFile": app_icon.ICON_FILE_KEY,
+                "NSAppleEventsUsageDescription": (
+                    "Listensmith Relay sends play, pause, skip, and seek commands to "
+                    "Music when you use the live page or Monitor player controls."
+                ),
+                "NSFileProviderDomainUsageDescription": (
+                    "Listensmith Relay reads artwork and lyrics from your music "
+                    "library in iCloud Drive. It only reads; it never changes your "
+                    "files."
+                ),
+            }
+        ),
     )
     adapted = app_host_of(host)
     try:
@@ -282,14 +316,20 @@ def stage_app(
         executable = app_bundle.bundle_executable(bundle, APP)
         executable.chmod(EXECUTABLE_MODE)
         relink(host, executable)
-        app_bundle.sign_bundle(adapted, bundle, identity)
+        app_bundle.sign_bundle(
+            adapted,
+            bundle,
+            identity,
+            hardened_runtime=True,
+            entitlements=ENTITLEMENTS,
+        )
     except (app_bundle.Refused, app_bundle.BuildFailed) as error:
         raise InstallError(str(error)) from None
     confirm(host, executable, out_dir)
     return bundle
 
 
-def icon_scratch(parent: Path, pid: int) -> Path:
+def icon_scratch(parent: Path, pid: int) -> Path:  # pragma: only-on posix
     """The folder in `parent` where install `pid` builds the icon.
 
     Its name is one `sweep_stale_work` removes once its pid is gone, so an install killed
@@ -335,6 +375,16 @@ def _make_private(folder: Path) -> None:  # pragma: only-on posix
     """signed_app's `make_private`, its refusals (a link, another user's) InstallError."""
     try:
         make_private(folder)
+    except app_bundle.Refused as error:
+        raise InstallError(str(error)) from None
+
+
+def _require_app_folder(
+    folder: Path, data_dir: Path, uid: int
+) -> None:  # pragma: only-on posix
+    """Validate `folder` for the app swap; signed_app's refusals are InstallError."""
+    try:
+        app_location.require_app_folder(folder, data_dir, uid)
     except app_bundle.Refused as error:
         raise InstallError(str(error)) from None
 
@@ -396,6 +446,7 @@ def install_app(host: Host) -> Path:  # pragma: only-on posix
     folder = relay_dir(host.home)
     _make_private(folder)
     sweep_stale_work(folder, host.pid, host.err)
+    _require_app_folder(host.home / APP_DIR, folder, host.uid)
     staging = _fresh_staging(host, folder)
     try:
         _swap(host, stage_app(host, staging, identity))
@@ -406,7 +457,19 @@ def install_app(host: Host) -> Path:  # pragma: only-on posix
         # it holds no app this install keeps.
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return app_path(host.home)
+    final = app_path(host.home)
+    app_location.register(app_host_of(host), final)
+    return final
+
+
+def retire_legacy(host: Host) -> app_location.Retirement:  # pragma: only-on posix
+    """Retire the earlier app copy in `relay_dir` when nothing names it, and report it."""
+    adapted = app_host_of(host)
+    legacy = legacy_path(host.home)
+    plists = app_location.agent_plists(launch_agents_dir(host.home))
+    result = app_location.retire_legacy(adapted, legacy, APP.bundle_id, plists)
+    app_location.report_retirement(adapted, legacy, result)
+    return result
 
 
 def remove_app(home: Path) -> bool:  # pragma: only-on posix

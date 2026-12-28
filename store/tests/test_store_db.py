@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import sys
@@ -78,14 +79,98 @@ class VersionTests(unittest.TestCase):
     def test_a_newer_store_is_refused_naming_both_versions(self) -> None:
         path = fixtures.store_path(self)
         conn = store_db.open_store(path)
-        conn.execute("PRAGMA user_version = 2")
+        newer = store_db.SCHEMA_VERSION + 1
+        conn.execute(f"PRAGMA user_version = {newer}")
         conn.close()
         with self.assertRaises(store_db.StoreError) as caught:
             store_db.open_store(path)
         self.assertEqual(
             str(caught.exception),
-            "store schema 2 is newer than this listensmith (1)",
+            f"store schema {newer} is newer than this listensmith"
+            f" ({store_db.SCHEMA_VERSION})",
         )
+
+    def test_prior_version_with_not_null_heard_ms_migrates_to_nullable(self) -> None:
+        path = fixtures.store_path(self)
+        conn = store_db.open_store(path)
+        ingest(conn, record(listen(play_id=PLAY_A)))
+        ingest(conn, record(listen(play_id=PLAY_A, track="Different Title")))
+        conn.execute(
+            "INSERT INTO corrections VALUES (?, ?, ?, 'ignore', NULL, ?, NULL)",
+            ("3d4e5f60-7182-4d9e-bf0a-2b3c4d5e6f70", "scrobbler", PLAY_A, NOW),
+        )
+        conn.execute(
+            "INSERT INTO baselines (body, sha256, captured_at, loaded_at)"
+            " VALUES (?, ?, ?, ?)",
+            (b'{"baseline_type":"play_counts","tracks":[]}', "a" * 64, NOW, NOW),
+        )
+        held_listens = rows(conn, "listens")
+        held_conflicts = rows(conn, "conflicts")
+        held_submissions = conn.execute(
+            "SELECT id, body, received_at FROM submissions ORDER BY id"
+        ).fetchall()
+        held_corrections = conn.execute(
+            "SELECT * FROM corrections ORDER BY id"
+        ).fetchall()
+        held_baselines = conn.execute("SELECT * FROM baselines ORDER BY id").fetchall()
+        # Simulate the prior schema (version 1) where heard_ms was INTEGER NOT NULL.
+        conn.execute("DROP TABLE conflicts")
+        conn.execute("DROP TABLE listens")
+        conn.execute(
+            """
+            CREATE TABLE listens (
+                id INTEGER PRIMARY KEY,
+                submission_id INTEGER NOT NULL REFERENCES submissions(id),
+                payload_index INTEGER NOT NULL,
+                submission_client TEXT NOT NULL,
+                play_id TEXT NOT NULL,
+                piece INTEGER NOT NULL,
+                listened_at INTEGER NOT NULL,
+                artist_name TEXT NOT NULL,
+                track_name TEXT NOT NULL,
+                release_name TEXT,
+                media_type TEXT NOT NULL,
+                source TEXT,
+                length_ms INTEGER,
+                heard_ms INTEGER NOT NULL,
+                UNIQUE (submission_client, play_id, piece)
+            )
+            """
+        )
+        conn.execute("PRAGMA user_version = 1")
+        conn.close()
+
+        migrated = store_db.open_store(path)
+        self.addCleanup(migrated.close)
+        self.assertEqual(version(migrated), store_db.SCHEMA_VERSION)
+        self.assertEqual(rows(migrated, "listens"), held_listens)
+        self.assertEqual(rows(migrated, "conflicts"), held_conflicts)
+        self.assertEqual(
+            migrated.execute(
+                "SELECT id, body, received_at FROM submissions ORDER BY id"
+            ).fetchall(),
+            held_submissions,
+        )
+        self.assertEqual(
+            migrated.execute("SELECT * FROM corrections ORDER BY id").fetchall(),
+            held_corrections,
+        )
+        self.assertEqual(
+            migrated.execute("SELECT * FROM baselines ORDER BY id").fetchall(),
+            held_baselines,
+        )
+        foreign: dict[str, object] = {
+            "listened_at": 1793000500,
+            "track_metadata": {
+                "artist_name": "The Paper Lanterns",
+                "track_name": "Harbor Lights at Noon",
+            },
+        }
+        ingest(migrated, record(foreign, listen_type="single"))
+        heard = migrated.execute(
+            "SELECT heard_ms FROM listens WHERE submission_client = 'unknown'"
+        ).fetchone()[0]
+        self.assertIsNone(heard)
 
     def test_a_current_store_is_reopened_untouched(self) -> None:
         path = fixtures.store_path(self)
@@ -222,6 +307,25 @@ class KeyTests(unittest.TestCase):
     def test_a_present_piece_is_read(self) -> None:
         entry = listen(play_id=PLAY_A, piece=3, client="radio-dial")
         self.assertEqual(store_db.listen_key(entry), ("radio-dial", PLAY_A, 3))
+
+    def test_foreign_listen_derives_deterministic_play_id(self) -> None:
+        entry: dict[str, object] = {
+            "listened_at": 1793000000,
+            "track_metadata": {
+                "artist_name": "  The  Paper Lanterns ",
+                "track_name": "Harbor\tLights",
+                "release_name": "Saltwater Almanac",
+                "additional_info": {"media_player": "Navidrome"},
+            },
+        }
+        material = (
+            "Navidrome\x1f1793000000\x1fthe paper lanterns\x1f"
+            "harbor lights\x1fsaltwater almanac"
+        )
+        expected_id = (
+            "derived:" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
+        )
+        self.assertEqual(store_db.listen_key(entry), ("Navidrome", expected_id, 1))
 
     def test_canonical_sorts_keys_and_keeps_unicode(self) -> None:
         self.assertEqual(store_db.canonical({"b": 1, "a": "é"}), '{"a":"é","b":1}')

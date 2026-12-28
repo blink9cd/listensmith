@@ -112,5 +112,37 @@ class AlbumsDirTest(unittest.TestCase):
             ln_paths.read_albums_dir(home)
 
 
+class UserAgentContactTest(unittest.TestCase):
+    def test_none_without_config_or_key(self) -> None:
+        home = _ln_fixtures.temp_home(self)
+        self.assertIsNone(ln_paths.read_user_agent_contact(home))
+        ln_paths.write_albums_dir(home, home / "Albums")
+        self.assertIsNone(ln_paths.read_user_agent_contact(home))
+
+    def test_reads_contact_and_write_albums_preserves_it(self) -> None:
+        home = _ln_fixtures.temp_home(self)
+        path = ln_paths.config_path(home)
+        path.parent.mkdir(parents=True)
+        atomic_write.replace_text(
+            path, 'user_agent_contact = "https://example.org/contact"\n'
+        )
+        self.assertEqual(
+            ln_paths.read_user_agent_contact(home), "https://example.org/contact"
+        )
+        ln_paths.write_albums_dir(home, home / "Albums")
+        self.assertEqual(ln_paths.read_albums_dir(home), home / "Albums")
+        self.assertEqual(
+            ln_paths.read_user_agent_contact(home), "https://example.org/contact"
+        )
+
+    def test_non_string_contact_is_refused(self) -> None:
+        home = _ln_fixtures.temp_home(self)
+        path = ln_paths.config_path(home)
+        path.parent.mkdir(parents=True)
+        atomic_write.replace_text(path, "user_agent_contact = 42\n")
+        with self.assertRaises(store_config.ConfigError):
+            ln_paths.read_user_agent_contact(home)
+
+
 if __name__ == "__main__":  # pragma: no cover - direct entry
     unittest.main()

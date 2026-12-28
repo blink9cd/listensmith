@@ -48,7 +48,7 @@ def closed_by_server(sock: socket.socket) -> bool:
     """
     try:
         return sock.recv(1) == b""
-    except ConnectionResetError:
+    except (ConnectionResetError, ConnectionAbortedError):
         return True
 
 

@@ -1,0 +1,18 @@
+{
+  "format": "listensmith.taste-card.v1",
+  "label": "Sample Friend",
+  "total_plays": 42,
+  "artists": [
+    { "artist": "Glass Harbor", "plays": 18 },
+    { "artist": "Northbound", "plays": 14 },
+    { "artist": "Velvet Compass", "plays": 10 }
+  ],
+  "albums": [
+    { "artist": "Glass Harbor", "album": "Tidepool", "plays": 18 },
+    { "artist": "Northbound", "album": "Winter Roads", "plays": 14 }
+  ],
+  "tracks": [
+    { "artist": "Glass Harbor", "track": "Harbor Lights", "plays": 12 },
+    { "artist": "Northbound", "track": "Track 1", "plays": 9 }
+  ]
+}

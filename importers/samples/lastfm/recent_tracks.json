@@ -1,0 +1,14 @@
+{
+  "recenttracks": {
+    "track": [
+      {
+        "artist": { "#text": "Static Meadow" },
+        "name": "Copper Wire",
+        "album": { "#text": "Field Notes" },
+        "date": { "uts": "1741604400" },
+        "url": "https://www.last.fm/music/Static+Meadow/_/Copper+Wire"
+      }
+    ],
+    "@attr": { "page": "1", "totalPages": "1" }
+  }
+}

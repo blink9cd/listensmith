@@ -1,0 +1,105 @@
+/* Lyrics visual polish: 3-state hybrid word highlighting, opt-in
+   karaoke gradient sweep, active-line scale and progressive depth blur
+   (cleared while manually scrolling), and 3-line distant-read focus mode.
+   Linked after controls.css in index.html. */
+
+/* 3-state hybrid word highlighting on active word-timed lines:
+   upcoming words dimmed, sung words full ink, active word accented. */
+.line.is-current > .word,
+.line.is-current > .line-bg.is-active > .word {
+  color: rgb(244 239 230 / 55%);
+}
+
+.line.is-current > .word.is-sung-word,
+.line.is-current > .line-bg.is-active > .word.is-sung-word {
+  color: var(--ink);
+}
+
+.line.is-current > .word.is-current-word,
+.line.is-current > .line-bg.is-active > .word.is-current-word {
+  color: var(--accent);
+}
+
+/* Opt-in per-word karaoke gradient sweep driven by --word-fill. */
+.pref-karaoke .line.is-current > .word.is-current-word,
+.pref-karaoke .line.is-current > .line-bg.is-active > .word.is-current-word {
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent) calc(var(--word-fill, 0%) - 6%),
+    rgb(244 239 230 / 55%) calc(var(--word-fill, 0%) + 6%)
+  );
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+}
+
+/* Active-line scale emphasis and light progressive blur on distant lines. */
+.line {
+  transform-origin: left center;
+  transition:
+    color 0.3s,
+    opacity 0.35s ease,
+    transform 0.35s ease,
+    filter 0.35s ease;
+}
+
+.line.is-duet-right {
+  transform-origin: right center;
+}
+
+.line[data-depth] {
+  transform: scale(0.94);
+}
+
+.line.is-current {
+  transform: scale(1);
+}
+
+.line[data-depth="2"] {
+  filter: blur(1px);
+}
+
+.line[data-depth="3"] {
+  filter: blur(2px);
+}
+
+/* Clear distant blur while the user is dragging, wheeling, or in snap-back dwell. */
+.lyrics-pane.is-manual .line[data-depth] {
+  filter: none;
+}
+
+/* 3-line distant-read focus mode on both Lyrics and Lyrics over cover. */
+.pref-focus .lyrics-pane {
+  --line-font: clamp(1.45rem, 3.6vw, 3.1rem);
+}
+
+.pref-focus .line[data-depth="2"],
+.pref-focus .line[data-depth="3"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Reveal distant lines softly during manual scroll so scrolling stays usable. */
+.pref-focus .lyrics-pane.is-manual .line[data-depth="2"],
+.pref-focus .lyrics-pane.is-manual .line[data-depth="3"] {
+  opacity: 0.45;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line {
+    transition: none;
+  }
+
+  .line[data-depth] {
+    transform: none;
+    filter: none;
+  }
+
+  .pref-karaoke .line.is-current > .word.is-current-word,
+  .pref-karaoke .line.is-current > .line-bg.is-active > .word.is-current-word {
+    background: none;
+    color: var(--accent);
+  }
+}

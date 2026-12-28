@@ -66,7 +66,9 @@ class FetchWorker:
         self._fetch = fetch
         self._on_done = on_done
         self._on_problem = on_problem
-        self._queue: queue.Queue[ArtistSeed] = queue.Queue(maxsize=QUEUE_LIMIT)
+        self._queue: queue.Queue[tuple[str, Callable[[], None]]] = queue.Queue(
+            maxsize=QUEUE_LIMIT
+        )
         self._pending: set[str] = set()
         self._lock = threading.Lock()
         self._stopping = threading.Event()
@@ -93,14 +95,18 @@ class FetchWorker:
 
     def submit(self, seed: ArtistSeed) -> bool:
         """Queue `seed` for a fetch; False when stopped, already queued or in flight, or full."""
+        return self.submit_task(seed.name, lambda: self._fetch_one(seed))
+
+    def submit_task(self, key: str, work: Callable[[], None]) -> bool:
+        """Queue one background `work` callable keyed by `key`; False if duplicate, stopped, or full."""
         with self._lock:
-            if self._stopping.is_set() or seed.name in self._pending:
+            if self._stopping.is_set() or key in self._pending:
                 return False
             try:
-                self._queue.put_nowait(seed)
+                self._queue.put_nowait((key, work))
             except queue.Full:
                 return False
-            self._pending.add(seed.name)
+            self._pending.add(key)
             return True
 
     def stop(self, timeout_s: float = 5.0) -> None:
@@ -109,17 +115,19 @@ class FetchWorker:
         self._thread.join(timeout=timeout_s)
 
     def _run(self) -> None:
-        """The thread: take the next artist, fetch it, until asked to stop."""
+        """The thread: take the next queued job, run it, until asked to stop."""
         while not self._stopping.is_set():
             try:
-                seed = self._queue.get(timeout=POLL_S)
+                key, work = self._queue.get(timeout=POLL_S)
             except queue.Empty:
                 continue
             try:
-                self._fetch_one(seed)
+                work()
+            except Exception as error:  # noqa: BLE001 - the one worker must outlive any one job
+                self._report(type(error).__name__)
             finally:
                 with self._lock:
-                    self._pending.discard(seed.name)
+                    self._pending.discard(key)
 
     def _fetch_one(self, seed: ArtistSeed) -> None:
         """Fetch `seed`, then report the outcome by class or run `on_done`."""

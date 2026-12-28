@@ -1,0 +1,149 @@
+{
+  "listen_type": "import",
+  "payload": [
+    {
+      "listened_at": 1742041800,
+      "track_metadata": {
+        "artist_name": "Glass Harbor",
+        "track_name": "Harbor Lights (2011 Remaster)",
+        "release_name": "Tidepool [Deluxe Edition]",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "11111111-1111-4111-8111-111111111111",
+          "duration_ms": 200000,
+          "duration_played_ms": 195000
+        }
+      }
+    },
+    {
+      "listened_at": 1742041830,
+      "track_metadata": {
+        "artist_name": "Glass Harbor",
+        "track_name": "Harbor Lights",
+        "release_name": "Tidepool",
+        "additional_info": {
+          "submission_client": "listensmith_import_lastfm",
+          "submission_client_version": "0.1.0"
+        }
+      }
+    },
+    {
+      "listened_at": 1742042500,
+      "track_metadata": {
+        "artist_name": "Glass Harbor feat. Static Meadow",
+        "track_name": "Driftwood",
+        "release_name": "Tidepool",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "22222222-2222-4222-8222-222222222222",
+          "duration_ms": 200000,
+          "duration_played_ms": 190000
+        }
+      }
+    },
+    {
+      "listened_at": 1710504000,
+      "track_metadata": {
+        "artist_name": "Northbound",
+        "track_name": "Track 1",
+        "release_name": "Winter Roads",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "33333333-3333-4333-8333-333333333300",
+          "duration_ms": 210000,
+          "duration_played_ms": 205000
+        }
+      }
+    },
+    {
+      "listened_at": 1710504240,
+      "track_metadata": {
+        "artist_name": "Northbound",
+        "track_name": "Track 2",
+        "release_name": "Winter Roads",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "33333333-3333-4333-8333-333333333301",
+          "duration_ms": 210000,
+          "duration_played_ms": 205000
+        }
+      }
+    },
+    {
+      "listened_at": 1710504480,
+      "track_metadata": {
+        "artist_name": "Northbound",
+        "track_name": "Track 3",
+        "release_name": "Winter Roads",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "33333333-3333-4333-8333-333333333302",
+          "duration_ms": 210000,
+          "duration_played_ms": 205000
+        }
+      }
+    },
+    {
+      "listened_at": 1710504720,
+      "track_metadata": {
+        "artist_name": "Northbound",
+        "track_name": "Track 4",
+        "release_name": "Winter Roads",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "33333333-3333-4333-8333-333333333303",
+          "duration_ms": 210000,
+          "duration_played_ms": 205000
+        }
+      }
+    },
+    {
+      "listened_at": 1742050000,
+      "track_metadata": {
+        "artist_name": "Amber Circuit",
+        "track_name": "False Start",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "44444444-4444-4444-8444-444444444400",
+          "duration_ms": 200000,
+          "duration_played_ms": 15000
+        }
+      }
+    },
+    {
+      "listened_at": 1742050060,
+      "track_metadata": {
+        "artist_name": "Amber Circuit",
+        "track_name": "False Start",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "44444444-4444-4444-8444-444444444401",
+          "duration_ms": 200000,
+          "duration_played_ms": 15000
+        }
+      }
+    },
+    {
+      "listened_at": 1742050120,
+      "track_metadata": {
+        "artist_name": "Amber Circuit",
+        "track_name": "False Start",
+        "additional_info": {
+          "submission_client": "scrobbler",
+          "submission_client_version": "0.1.0",
+          "ls_play_id": "44444444-4444-4444-8444-444444444402",
+          "duration_ms": 200000,
+          "duration_played_ms": 190000
+        }
+      }
+    }
+  ]
+}

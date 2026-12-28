@@ -69,7 +69,19 @@ class LoadLayoutTests(unittest.TestCase):
 
     def test_the_base_keys_are_the_documented_ones(self) -> None:
         self.assertEqual(mk_layout.BASE_KEYS, _KEYS)
+        self.assertEqual(mk_layout.OPTIONAL_KEYS, frozenset({"app_dir"}))
         self.assertEqual(frozenset(_sample_document()), _KEYS)
+
+    def test_optional_app_dir_loads_and_is_checked_as_a_path(self) -> None:
+        layout = self.load({**_sample_document(), "app_dir": "Applications"})
+        self.assertEqual(layout.app_dir, "Applications")
+        self.assertEqual(dict(layout.extras), {})
+
+    def test_bad_app_dir_is_refused_naming_app_dir(self) -> None:
+        for value in ("/abs", "~/x", "a/../b"):
+            with self.subTest(value=value):
+                text = self.refused({**_sample_document(), "app_dir": value})
+                self.assertIn("app_dir", text)
 
     def test_base_keys_and_declared_extras_load(self) -> None:
         layout = self.load(
@@ -158,7 +170,8 @@ class CheckValueFuzzTests(unittest.TestCase):
     """`_check_value` never raises anything but LayoutError, and what it keeps is safe."""
 
     @given(
-        st.sampled_from(sorted(_KEYS)), st.one_of(st.text(), st.integers(), st.none())
+        st.sampled_from(sorted(_KEYS | {"app_dir"})),
+        st.one_of(st.text(), st.integers(), st.none()),
     )
     def test_fuzz__check_value(self, key: str, value: object) -> None:
         # A value is returned unchanged or refused with LayoutError, never anything else,
@@ -168,7 +181,13 @@ class CheckValueFuzzTests(unittest.TestCase):
         except mk_layout.LayoutError:
             return
         self.assertEqual(kept, value)
-        if key in {"data_dir", "settings_file", "signing_config", "launch_agents_dir"}:
+        if key in {
+            "app_dir",
+            "data_dir",
+            "settings_file",
+            "signing_config",
+            "launch_agents_dir",
+        }:
             self.assertFalse(Path(kept).is_absolute())
             self.assertNotIn("..", Path(kept).parts)
         if key in {"app_name", "launchd_label", "executable"}:
@@ -187,17 +206,37 @@ class PathsTests(unittest.TestCase):
         self.assertEqual(paths.data_dir / "logs" / "err.log", paths.err_log)
 
     def test_every_path_is_under_the_home(self) -> None:
-        paths = mk_layout.load_layout(SAMPLE).paths(_HOME)
+        layout = mk_layout.load_layout(SAMPLE)
+        self.assertIsNone(layout.app_dir)
+        paths = layout.paths(_HOME)
         data = _HOME / "Library/Application Support/example/menubar"
         self.assertEqual(paths.data_dir, data)
+        self.assertEqual(paths.app_dir, data)
         self.assertEqual(paths.settings_file, data / "settings.json")
         self.assertEqual(paths.app_bundle, data / "Example.app")
+        self.assertEqual(paths.legacy_bundle, data / "Example.app")
         self.assertEqual(paths.logs_dir, data / "logs")
         self.assertEqual(paths.out_log, data / "logs" / "out.log")
         self.assertEqual(
             paths.signing_config, _HOME / ".config/swift_gate/signing.toml"
         )
         self.assertEqual(paths.launch_agents_dir, _HOME / "Library/LaunchAgents")
+
+    def test_paths_with_app_dir_put_the_bundle_there_and_keep_legacy_in_data(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "layout.json"
+            atomic_write.replace_text(
+                path, json.dumps({**_sample_document(), "app_dir": "Applications"})
+            )
+            paths = mk_layout.load_layout(path).paths(_HOME)
+        data = _HOME / "Library/Application Support/example/menubar"
+        apps = _HOME / "Applications"
+        self.assertEqual(paths.app_dir, apps)
+        self.assertEqual(paths.app_bundle, apps / "Example.app")
+        self.assertEqual(paths.legacy_bundle, data / "Example.app")
+        self.assertEqual(paths.data_dir, data)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct entry

@@ -21,13 +21,34 @@ public final class AppState: ObservableObject {
   @Published var settingsOpen = false
   /// The tested controller everything is drawn from.
   public let controller: MonitorController
+  /// Absolute path of `settings.json` for Setup & Doctor.
+  public let settingsPath: String
+  /// Installed bundle URL for `Listensmith Podcasts.app` (used by Finder reveal buttons).
+  public let podcastsAppBundle: URL
+  /// File prober seam for Setup & Doctor preflight checks.
+  public let fileProber: any FileProber
+  /// Atomic settings writer seam for Setup & Doctor.
+  public let settingsWriter: any SettingsWriter
 
   /// State over `controller`, redrawing on each change it reports.
-  public init(controller: MonitorController) {
+  public init(
+    controller: MonitorController,
+    settingsPath: String = "",
+    podcastsAppBundle: URL = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
+      .podcastsAppBundle,
+    fileProber: any FileProber = LocalFileProber(),
+    settingsWriter: (any SettingsWriter)? = nil
+  ) {
     self.controller = controller
+    self.settingsPath = settingsPath
+    self.podcastsAppBundle = podcastsAppBundle
+    self.fileProber = fileProber
+    self.settingsWriter =
+      settingsWriter ?? SettingsFileStore(fileURL: URL(fileURLWithPath: settingsPath))
     controller.onChange = { [weak self, unowned controller] in
       self?.revision += 1
       self?.keepTimersPrompt(controller.followingLyrics)
+      if let self { self.floatingStrip.sync(state: self) }
     }
     // How late each lyric-line timer ran, so a late menu-bar line can be measured afterward:
     // `/usr/bin/log show --info --predicate 'subsystem == "local.listensmith.monitor" && category == "lyrics"'`.
@@ -54,6 +75,8 @@ public final class AppState: ObservableObject {
 
   /// The activity keeping App Nap off while a song's lines are followed, else nil.
   private var promptActivity: NSObjectProtocol?
+  /// The floating desktop lyrics strip controller (item 49).
+  private let floatingStrip = FloatingLyricsWindowController()
 
   /// Hold or release the activity that keeps the timers prompt. With no window on screen,
   /// macOS naps a menu-bar app and lets its timers run seconds late, so the menu-bar line
@@ -74,15 +97,32 @@ public final class AppState: ObservableObject {
   /// stream and lyrics, its nudge route with the store's token, the app's own defaults,
   /// Carbon global hotkeys, and the run loop, already started.
   public static func live() -> AppState {
-    let paths = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let paths = MonitorPaths(home: home)
     let controller = MonitorController(
       settings: SettingsLoad.read(from: paths.settingsFile), runner: ProcessCommandRunner(),
       source: URLSessionEventSource(), clock: RunLoopClock(), fetcher: URLSessionFetcher(),
       poster: URLSessionPoster(), tokens: TokenFileReader(file: paths.tokenFile),
-      preferences: UserDefaultsPreferenceStore(), hostName: localHostName(), uid: getuid(),
-      quit: { MenuActions.quit() }, hotkeys: CarbonHotkeyRegistrar())
+      preferences: UserDefaultsPreferenceStore(),
+      acknowledgmentStore: FileAcknowledgmentStore(
+        fileURL: FileAcknowledgmentStore.defaultURL(home: home), legacyDefaults: .standard),
+      hostName: localHostName(), uid: getuid(), quit: { MenuActions.quit() },
+      hotkeys: CarbonHotkeyRegistrar(),
+      spotifyInstalled: {
+        FileManager.default.fileExists(atPath: paths.spotifyPlist.path)
+      },
+      podcastsInstalled: {
+        FileManager.default.fileExists(atPath: paths.podcastsPlist.path)
+      },
+      podcastTranscriptModeStore: PodcastsConfigTranscriptModeStore())
     controller.onOpenPage = { PageActions.openPage($0) }
-    let state = AppState(controller: controller)
+    let state = AppState(
+      controller: controller,
+      settingsPath: paths.settingsFile.path,
+      podcastsAppBundle: paths.podcastsAppBundle,
+      fileProber: LocalFileProber(),
+      settingsWriter: SettingsFileStore(fileURL: paths.settingsFile))
+    MonitorAppDelegate.sharedState = state
     controller.start()
     return state
   }
@@ -106,14 +146,33 @@ public final class AppState: ObservableObject {
 /// What the menu's page items do on the real host; Quit is the kit's `MenuActions.quit`.
 @MainActor
 enum PageActions {
-  /// Open the live page in the default browser.
+  /// Open the live page inside Monitor's native Dock window (no Safari).
   static func openPage(_ url: URL) {
-    NSWorkspace.shared.open(url)
+    LivePageWindowController.shared.show(url: url)
   }
 
   /// Put `address` on the pasteboard, for typing into a tablet.
   static func copyAddress(_ address: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(address, forType: .string)
+  }
+}
+
+/// System Settings and Finder actions invoked from Monitor's live SwiftUI views.
+@MainActor
+enum SystemActions {
+  /// System Settings deep link for macOS Full Disk Access.
+  static let fullDiskAccessSettingsURLString =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+
+  /// Open System Settings directly to the Full Disk Access pane.
+  static func openFullDiskAccessSettings() {
+    guard let url = URL(string: fullDiskAccessSettingsURLString) else { return }
+    NSWorkspace.shared.open(url)
+  }
+
+  /// Reveal and select `url` in a Finder window.
+  static func revealInFinder(_ url: URL) {
+    NSWorkspace.shared.activateFileViewerSelecting([url])
   }
 }

@@ -21,6 +21,9 @@ from rl_types import Art
 ARTIST, ALBUM = _rl_fixtures.ARTIST, _rl_fixtures.ALBUM
 JPEG = Art(_rl_fixtures.tiny_jpeg(), "image/jpeg")
 PNG = Art(_rl_fixtures.tiny_png(), "image/png")
+WEBP = Art(
+    b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00\x00\x00\x00\x00", "image/webp"
+)
 GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
 #: An invented catalog ID, digits only as linernotes' cover key wants.
 CATALOG_ID = "1700000123"
@@ -146,12 +149,14 @@ class ArtForTest(unittest.TestCase):
         tags: rl_tags.FileTags | None,
         *,
         catalog_id: str | None = None,
+        catalog_provider: str | None = None,
     ) -> Art | None:
         return rl_art.art_for(
             audio,
             tags,
             ln_paths=self.paths,
             catalog_id=catalog_id,
+            catalog_provider=catalog_provider,
             artist=ARTIST,
             album=ALBUM,
         )
@@ -178,6 +183,18 @@ class ArtForTest(unittest.TestCase):
     def test_a_stream_takes_the_held_cover_by_catalog_id(self) -> None:
         self.hold_cover(ln_names.catalog_cover_key(CATALOG_ID), PNG.data)
         self.assertEqual(self.art_for(None, None, catalog_id=CATALOG_ID), PNG)
+
+    def test_a_stream_takes_the_held_cover_by_provider_and_webp(self) -> None:
+        self.hold_cover(ln_names.catalog_cover_key("abc123", "spotify"), WEBP.data)
+        self.assertEqual(
+            self.art_for(None, None, catalog_id="abc123", catalog_provider="spotify"),
+            WEBP,
+        )
+        self.assertIsNone(
+            self.art_for(
+                None, None, catalog_id="abc123", catalog_provider="youtube_music"
+            )
+        )
 
     def test_a_stream_with_nothing_held_has_no_art(self) -> None:
         self.assertIsNone(self.art_for(None, None))

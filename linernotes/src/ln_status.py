@@ -7,9 +7,9 @@ and the cache. The cache, and the store, are opened read-only, so status never c
 writes either. Needs attention (exit 1): an agent not loaded, a refused overrides file, a
 failed lookup past its retry time (a failed artist with no listens in the store counted
 apart, since only `bulk --retry-failed` retries it), a watch pass that failed since the
-last good one, a loaded watch agent with no good pass in `STALE_AFTER_S`, or an
-unreadable cache. The review backlog is counted in the rows but never makes it 1: it is
-the listener's queue, not a fault. A time no calendar holds reads "out of range". The
+last good one, a watch agent loaded, or that launchctl was too slow to judge, with no good
+pass in `STALE_AFTER_S`, or an unreadable cache. The review backlog is counted in the rows
+but never makes it 1: it is the listener's queue, not a fault. A time no calendar holds reads "out of range". The
 report's frame (its reasons, exit codes, lines, budget and times) is the store's
 `store_report`; this module holds linernotes' checks.
 
@@ -37,6 +37,7 @@ from typing import Final
 import ln_agents
 import ln_album_cache
 import ln_cache
+import ln_failed
 import ln_libs  # noqa: F401 - puts the store and the shared libraries on sys.path
 import ln_overrides
 import ln_paths
@@ -44,15 +45,17 @@ import ln_read
 import ln_run
 import ln_song_cache
 import ln_store_read
+import ln_win_agent
 from ln_host import Host
 from ln_types import Paths
 from ln_http import printable
 
+import agent_scheduler
 import contract
 import launchd_agent
 import store_config
 import store_report
-from store_db import StoreError
+from store_db import StoreError, lock_timed_out
 
 #: How long a loaded watch agent may go without a good pass before it needs attention.
 STALE_AFTER_S: Final = 10 * ln_run.WATCH_INTERVAL_S
@@ -72,6 +75,8 @@ _COVER_STATES: Final = (("held", "held"), ("review", "review"), ("failed", "fail
 #: Said of a due failed artist only `bulk` can retry, with the command that does.
 _FOLDER_ONLY: Final = "known only from the albums folder"
 _BULK_RETRY: Final = "run `bulk --retry-failed`"
+#: What the Monitor's reader, who is never sent to a terminal, is told instead.
+_BULK_PLAIN: Final = "Claude can retry them on request"
 
 
 class _Found(store_report.Found):
@@ -79,18 +84,22 @@ class _Found(store_report.Found):
 
     def __init__(self) -> None:
         super().__init__()
-        #: The last good watch pass, and whether the cache could be read to learn it.
+        #: The last good watch pass, what names the failure of the passes since, if they
+        #: failed, and whether the cache could be read to learn either.
         self.last_pass_ok_at: int | None = None
+        self.pass_failure: str | None = None
         self.cache_read = True
 
 
 def check_agent(found: _Found, host: Host, name: str, label: str) -> bool:
-    """The row of one agent's state; anything but loaded needs attention. True if loaded."""
-    state = launchd_agent.agent_state(host.launchctl, label)
-    loaded = state is launchd_agent.AgentState.LOADED
-    problem = None if loaded else f"the {name} agent is {state.value}, not loaded"
-    found.row(f"{name} agent", state.value, problem)
-    return loaded
+    """The row of one agent's state, and a reason for anything but loaded.
+
+    True if loaded, or if launchctl was too slow to say: a late answer is no evidence that
+    the agent is gone, so what it should have done is still checked.
+    """
+    reading = launchd_agent.print_service(host.launchctl, label)
+    found.agent(f"{name} agent", reading)
+    return reading.timed_out or reading.state is launchd_agent.AgentState.LOADED
 
 
 def _counts(conn: sqlite3.Connection, table: str) -> dict[str, int]:
@@ -147,18 +156,69 @@ def lock_wait(budget: store_report.Budget, ceiling_s: float) -> float:
     return max(budget.timeout(ceiling_s), 0)
 
 
+def _is_artist(row: sqlite3.Row) -> bool:
+    return bool(row["kind"] == "artist")
+
+
 def _folder_only(
-    store_db: Path, due: Sequence[sqlite3.Row], budget: store_report.Budget
+    store_db: Path, failed: Sequence[sqlite3.Row], budget: store_report.Budget
 ) -> set[str]:
-    """The keys of the due artists the store has no albums heard for, as a retry needs."""
-    keys = {str(row["key"]) for row in due if row["kind"] == "artist"}
-    try:
-        heard = ln_store_read.albums_for(
-            store_db, keys, timeout=lock_wait(budget, ln_store_read.STORE_TIMEOUT_S)
-        )
-    except (sqlite3.Error, StoreError):
-        return set()  # the store cannot say; count every failure with the rest
+    """The keys of the failed artists the store has no albums heard for, as a retry needs."""
+    keys = {str(row["key"]) for row in failed if _is_artist(row)}
+    if not keys:
+        return keys
+    heard = ln_store_read.albums_for(
+        store_db, keys, timeout=lock_wait(budget, ln_store_read.STORE_TIMEOUT_S)
+    )
     return keys - set(heard)
+
+
+def _rest_text(due: Sequence[sqlite3.Row], home: Path) -> str:
+    """What is said of `due`, the lookups a watch pass retries, naming the newest reason.
+
+    The reason has the home written as its token before it is cut, since a cut through the
+    home would leave a partial path that no later redaction matches.
+    """
+    newest = max(due, key=lambda row: int(row["fetched_at"]))
+    quoted = _quoted(store_report.redact_home(str(newest["reason"]), home))
+    count = _plural(len(due), "failed lookup")
+    return f"{count} {_past(len(due))} retry time; newest: {quoted}"
+
+
+def _add_lookups(
+    found: _Found,
+    failed: Sequence[sqlite3.Row],
+    now: int,
+    home: Path,
+    *,
+    folder_only: bool = False,
+    partial: bool = False,
+) -> None:
+    """The reason of one group of `failed` lookups, when any is due.
+
+    It is named by every lookup of the group, so one coming due later is no new failure. A
+    group with none due needs nothing, and only its causes are told, as still standing.
+    """
+    causes = ln_failed.causes(failed)
+    due = [row for row in failed if ln_failed.is_due(row, now)]
+    if not due:
+        found.standing += causes
+        return
+    if folder_only:
+        count = _plural(len(due), "failed artist")
+        said = f"{count} {_FOLDER_ONLY} {_past(len(due))} retry time"
+        text, plain = f"{said}; {_BULK_RETRY}", f"{said}; {_BULK_PLAIN}"
+    else:
+        text, plain = _rest_text(due, home), ""
+    found.reasons.append(
+        store_report.MonitorReason(
+            store_report.NEEDS_ATTENTION,
+            text,
+            causes=causes,
+            partial=partial,
+            plain=plain,
+        )
+    )
 
 
 def check_failures(
@@ -173,32 +233,49 @@ def check_failures(
 
     A due artist with no listens in the store is counted in a reason of its own, because a
     watch pass cannot retry it (`ln_run._retry_due`) and only `bulk` can. The store's
-    read waits no longer than `budget` allows. The newest reason has the home written as
-    its token before it is cut, since a cut through the home would leave a partial path
-    that no later redaction matches.
+    read waits no longer than `budget` allows.
+
+    A store too busy to say which artists those are is only late: counting them with the
+    rest would name one failure as another. One that cannot be read at all counts them there.
+    Neither matters while no failed artist is due: the artists are then only told as standing.
     """
-    due = conn.execute(ln_cache.DUE_FAILURES, {"now": now}).fetchall()
-    due += ln_album_cache.due_rows(conn, now)
-    due += ln_song_cache.due_rows(conn, now)
+    failed = ln_failed.rows(conn)
+    due = [row for row in failed if ln_failed.is_due(row, now)]
     found.row("failures past their retry time", str(len(due)))
-    folder_only = _folder_only(store_db, due, budget)
-    rest = [r for r in due if not (r["kind"] == "artist" and r["key"] in folder_only)]
-    if rest:
-        newest = max(rest, key=lambda row: int(row["fetched_at"]))
-        found.reasons.append(store_report.Reason(store_report.NEEDS_ATTENTION, (
-            f"{_plural(len(rest), 'failed lookup')} {_past(len(rest))} retry time; "
-            f"newest: {_quoted(store_report.redact_home(str(newest['reason']), home))}"
-        )))  # fmt: skip
-    if folder_only:
-        count = len(folder_only)
-        found.reasons.append(store_report.Reason(store_report.NEEDS_ATTENTION, (
-            f"{_plural(count, 'failed artist')} {_FOLDER_ONLY} {_past(count)} retry "
-            f"time; {_BULK_RETRY}"
-        )))  # fmt: skip
+    if not due:
+        found.standing += ln_failed.causes(failed)
+        return
+    unread = False
+    try:
+        keys = _folder_only(store_db, failed, budget)
+    except (sqlite3.Error, StoreError) as error:
+        keys, unread = set(), any(_is_artist(row) for row in due)
+        if unread and lock_timed_out(error):
+            why = (
+                f"{_plural(len(due), 'failed lookup')} {_past(len(due))} retry time and "
+                "not sorted: another process held the store's lock"
+            )
+            found.reasons.append(
+                store_report.Reason(store_report.CANNOT_JUDGE, why, timed_out=True)
+            )
+            return
+        if not unread:
+            unsorted = [row for row in failed if _is_artist(row)]
+            found.standing += ln_failed.causes(unsorted)
+            failed = [row for row in failed if not _is_artist(row)]
+    groups: dict[bool, list[sqlite3.Row]] = {True: [], False: []}
+    for row in failed:
+        groups[_is_artist(row) and row["key"] in keys].append(row)
+    _add_lookups(found, groups[False], now, home, partial=unread)
+    _add_lookups(found, groups[True], now, home, folder_only=True)
 
 
 def check_last_pass(found: _Found, conn: sqlite3.Connection, now: datetime) -> None:
-    """The last watch pass; one that failed since the last good one needs attention."""
+    """The last watch pass; one that failed since the last good one needs attention.
+
+    A pass fails every minute until its cause is gone, so the reason's own cause is the last
+    good pass, never the newest failed one's time.
+    """
     ok_at = ln_cache.get_meta(conn, ln_cache.PASS_OK_AT)
     failed_at = ln_cache.get_meta(conn, ln_cache.PASS_FAILED_AT)
     failed = failed_at is not None and (ok_at is None or int(failed_at) >= int(ok_at))
@@ -208,10 +285,13 @@ def check_last_pass(found: _Found, conn: sqlite3.Connection, now: datetime) -> N
             ln_cache.get_meta(conn, ln_cache.PASS_FAILED_REASON) or "unknown"
         )
         when = store_report.shown_time(int(failed_at), now)
-        found.row(
-            "last watch pass",
-            f"failed ({reason})",
-            f"the last watch pass failed ({reason}) at {when}; the watch log has the detail",
+        found.row("last watch pass", f"failed ({reason})")
+        text = f"the last watch pass failed ({reason}) at {when}; the watch log has the detail"
+        found.pass_failure = f"watch passes failed ({reason}) after {ok_at or 'none'}"
+        found.reasons.append(
+            store_report.MonitorReason(
+                store_report.NEEDS_ATTENTION, text, cause=found.pass_failure
+            )
         )
     elif ok_at is not None:
         found.row(
@@ -224,7 +304,10 @@ def check_last_pass(found: _Found, conn: sqlite3.Connection, now: datetime) -> N
 def check_cache(
     found: _Found, host: Host, paths: Paths, budget: store_report.Budget
 ) -> None:
-    """The cache's rows, read only; an unreadable cache needs attention."""
+    """The cache's rows, read only; an unreadable cache needs attention.
+
+    One locked past the wait cannot be judged: a writer held it, and nothing is wrong.
+    """
     path = paths.cache_db
     try:
         conn = ln_store_read.open_readonly(
@@ -242,15 +325,22 @@ def check_cache(
             conn.close()
     except (sqlite3.Error, ValueError) as error:
         found.cache_read = False
+        if lock_timed_out(error):
+            why = "the cache was not read: another process held its lock"
+            found.late("cache", "not read in time", why)
+            return
         problem = f"the cache cannot be read ({type(error).__name__})"
-        found.row("cache", "unreadable", problem)
+        found.row("cache", "unreadable", store_report.MonitorReason(
+            store_report.NEEDS_ATTENTION, problem, partial=True
+        ))  # fmt: skip
 
 
 def check_progress(found: _Found, host: Host, plist: Path) -> None:
-    """A loaded watch agent with no good pass in `STALE_AFTER_S` needs attention.
+    """No good pass in `STALE_AFTER_S` needs attention, unless the agent is known unloaded.
 
     With no pass on record the agent plist's change time stands in, so a fresh install is
-    not flagged before its first pass can have finished.
+    not flagged before its first pass can have finished. While the passes fail, this is
+    that failure ten minutes on, so it has the same cause.
     """
     reference = found.last_pass_ok_at
     if reference is None:
@@ -261,8 +351,9 @@ def check_progress(found: _Found, host: Host, plist: Path) -> None:
     now = host.now()
     if now.timestamp() - reference > STALE_AFTER_S:
         when = store_report.shown_time(reference, now)
-        found.reasons.append(store_report.Reason(
-            store_report.NEEDS_ATTENTION, f"the watch agent has not finished a pass since {when}"
+        found.reasons.append(store_report.MonitorReason(
+            store_report.NEEDS_ATTENTION, f"the watch agent has not finished a pass since {when}",
+            cause=found.pass_failure or f"no watch pass since {reference}",
         ))  # fmt: skip
 
 
@@ -305,8 +396,60 @@ def check_overrides(found: _Found, host: Host) -> None:
     found.row("overrides", _plural(count, "ruling"))
 
 
-def gather(host: Host, *, budget_s: float | None = None) -> store_report.StatusReport:
+def _gather_windows(
+    host: Host,
+    *,
+    budget_s: float | None = None,
+    scheduler: agent_scheduler.Scheduler | None = None,
+) -> store_report.StatusReport:
+    """Windows status: Task Scheduler state, config, overrides, and cache health."""
+    found = _Found()
+    budget = store_report.Budget(host.launchctl.clock, budget_s)
+    host = store_report.budgeted(host, budget)
+    remaining_s = None if budget.deadline is None else budget.deadline - budget.clock()
+    task_state = ln_win_agent.read_windows_task_state(
+        host, scheduler=scheduler, budget_s=remaining_s
+    )
+    if task_state == "unknown":
+        found.row(
+            "task",
+            task_state,
+            store_report.Reason(
+                store_report.CANNOT_JUDGE,
+                f"the scheduled task {ln_win_agent.WATCH_TASK_NAME} could not be queried",
+            ),
+        )
+    elif task_state == "absent":
+        found.row(
+            "task",
+            task_state,
+            f"the watch task {ln_win_agent.WATCH_TASK_NAME} is not installed",
+        )
+    elif task_state == "ready":
+        found.row(
+            "task",
+            task_state,
+            f"the watch task {ln_win_agent.WATCH_TASK_NAME} is not running",
+        )
+    else:
+        # "running" is healthy; "disabled" is intentional and not a fault.
+        found.row("task", task_state)
+    if not check_config(found, host):
+        return found.report()
+    check_overrides(found, host)
+    check_cache(found, host, ln_paths.paths_for(host.home), budget)
+    return found.report()
+
+
+def gather(
+    host: Host,
+    *,
+    budget_s: float | None = None,
+    scheduler: agent_scheduler.Scheduler | None = None,
+) -> store_report.StatusReport:
     """Every check, each adding a row and, when wrong, a reason."""
+    if host.platform == "win32":
+        return _gather_windows(host, budget_s=budget_s, scheduler=scheduler)
     plist = ln_agents.plist_path(host.home, ln_agents.WATCH_LABEL)
     if not plist.exists():
         return store_report.StatusReport(
@@ -316,7 +459,7 @@ def gather(host: Host, *, budget_s: float | None = None) -> store_report.StatusR
     found = _Found()
     budget = store_report.Budget(host.launchctl.clock, budget_s)
     host = store_report.budgeted(host, budget)
-    watch_loaded = check_agent(found, host, "watch", ln_agents.WATCH_LABEL)
+    watch_expected = check_agent(found, host, "watch", ln_agents.WATCH_LABEL)
     if ln_agents.plist_path(host.home, ln_agents.DAILY_LABEL).exists():
         check_agent(found, host, "daily", ln_agents.DAILY_LABEL)
     else:
@@ -325,7 +468,7 @@ def gather(host: Host, *, budget_s: float | None = None) -> store_report.StatusR
         return found.report()
     check_overrides(found, host)
     check_cache(found, host, ln_paths.paths_for(host.home), budget)
-    if watch_loaded and found.cache_read:
+    if watch_expected and found.cache_read:
         check_progress(found, host, plist)
     return found.report()
 
@@ -338,10 +481,15 @@ def format_lines(report: store_report.StatusReport) -> list[str]:
 def session_lines(host: Host) -> list[str]:
     """One line per reason, home redacted; none when not installed; never raises."""
     watch = ln_agents.WATCH_LABEL
+    budget_s = store_report.SESSION_BUDGET_S
     return store_report.session_lines(
         STEM,
         DETAILS,
         host.home,
-        installed=lambda: ln_agents.plist_path(host.home, watch).exists(),
-        gather=lambda: gather(host, budget_s=store_report.SESSION_BUDGET_S),
+        installed=lambda: (
+            ln_win_agent.read_windows_task_state(host, budget_s=budget_s) != "absent"
+            if host.platform == "win32"
+            else ln_agents.plist_path(host.home, watch).exists()
+        ),
+        gather=lambda: gather(store_report.session_host(host), budget_s=budget_s),
     )

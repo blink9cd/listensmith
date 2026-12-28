@@ -30,6 +30,10 @@ from rl_types import ContentType
 JPEG_MAGIC: Final = b"\xff\xd8\xff"
 #: PNG's eight-byte signature.
 PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
+#: WebP's RIFF container magic (bytes 0..4), brand (bytes 8..12), and minimum header size.
+WEBP_RIFF: Final = b"RIFF"
+WEBP_BRAND: Final = b"WEBP"
+WEBP_HEADER_LEN: Final = 12
 #: Every read is read-only and never waits on a FIFO's writer.
 BASE_FLAGS: Final = (
     os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -38,11 +42,17 @@ _NOFOLLOW: Final = getattr(os, "O_NOFOLLOW", 0)
 
 
 def sniff(data: bytes) -> ContentType | None:
-    """The content type `data`'s first bytes name: JPEG, PNG, or None for anything else."""
+    """The content type `data`'s first bytes name: JPEG, PNG, WebP, or None."""
     if data.startswith(JPEG_MAGIC):
         return "image/jpeg"
     if data.startswith(PNG_MAGIC):
         return "image/png"
+    if (
+        len(data) >= WEBP_HEADER_LEN
+        and data[:4] == WEBP_RIFF
+        and data[8:12] == WEBP_BRAND
+    ):
+        return "image/webp"
     return None
 
 

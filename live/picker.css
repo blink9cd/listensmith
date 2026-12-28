@@ -4,8 +4,8 @@
    down, never move for them. The panel holds the four layout buttons, each
    its drawing over its name; a drawing of the current layout whose cells are
    buttons, laid out by live.css's own shape-* rules; an open cell's list of
-   views; and Copy link. Linked after views.css; it uses live.css's colors
-   and gap. */
+   views; Display toggles; and Copy link. Linked after views.css; it uses
+   live.css's colors and gap. */
 
 .picker-button {
   position: fixed;
@@ -71,6 +71,7 @@
 .picker-layout,
 .picker-cell,
 .picker-view,
+.picker-toggle,
 .picker-copy-button {
   box-sizing: border-box;
   min-height: 2.75rem;
@@ -111,11 +112,12 @@
   }
 }
 
-/* The layout shown, and a cell's own view: drawn in the accent, as the
-   lyrics header is. */
+/* The layout shown, a cell's own view, and active display toggles: drawn in
+   the accent, as the lyrics header is. */
 .picker-layout[aria-current="true"],
 .picker-view[aria-current="true"],
-.picker-cell[aria-expanded="true"] {
+.picker-cell[aria-expanded="true"],
+.picker-toggle[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -159,10 +161,26 @@
 }
 
 .picker-view,
+.picker-toggle,
 .picker-copy-button {
   width: 100%;
   padding: 0.5em 0.75em;
   text-align: start;
+}
+
+.picker-display {
+  display: grid;
+  gap: 0.4em;
+  margin: 0 0 1em;
+}
+
+.picker-section-title {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: 0.85em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .picker-copy {

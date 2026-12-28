@@ -159,3 +159,28 @@ func anAddressThatIsNotHTTPIsRefused(relay: String) {
   #expect(SettingsError.badRelayURL.description == "relay_url is not an http address")
   #expect(SettingsError.malformed.description == "not the settings JSON")
 }
+
+@Test func symlinkAndOversizedSettingsFilesLoadAsInvalid() throws {
+  try withTemporaryFolder { folder in
+    let real = folder.appendingPathComponent("real.json")
+    try settingsJSON().write(to: real)
+    let link = folder.appendingPathComponent("link.json")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    guard case .failed(.invalid) = SettingsLoad.read(from: link) else {
+      Issue.record("a symlinked settings file should be invalid")
+      return
+    }
+
+    let oversized = folder.appendingPathComponent("oversized.json")
+    try Data(repeating: 0x20, count: SettingsLoad.maxSettingsBytes + 1).write(to: oversized)
+    guard case .failed(.invalid(let reason)) = SettingsLoad.read(from: oversized) else {
+      Issue.record("an oversized settings file should be invalid")
+      return
+    }
+    #expect(reason.contains("limit"))
+
+    let empty = folder.appendingPathComponent("empty.json")
+    try Data().write(to: empty)
+    #expect(SettingsLoad.read(from: empty) == .failed(.invalid("not the settings JSON")))
+  }
+}

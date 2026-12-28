@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>TrayKit.Core</RootNamespace>
+    <AssemblyName>TrayKit.Core</AssemblyName>
+    <!-- Pin PackageId so a global -p:AssemblyName on TrayKit.Shell does not alter NuGet's locked project-reference identity. -->
+    <PackageId>TrayKit.Core</PackageId>
+    <!-- The lock file covers the runtime tray_kit publishes for, so a locked publish passes. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- The tray runs on the installed .NET, so the runtime packs would be unused downloads. -->
+    <EnableRuntimePackDownload>false</EnableRuntimePackDownload>
+  </PropertyGroup>
+</Project>

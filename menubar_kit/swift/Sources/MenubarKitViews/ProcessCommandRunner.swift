@@ -9,12 +9,19 @@ import MenubarKitCore
 import os
 
 /// `CommandRunner` over `posix_spawn`: each command runs in a process group of its own,
-/// with standard input on /dev/null, its output capped, and its standard error's tail kept,
-/// and always reports by its timeout plus `graceSeconds`.
+/// with stdin on /dev/null, stdout capped, and stderr's tail kept, reporting by its
+/// timeout plus `command.termGraceSeconds` (default `Command.defaultTermGraceSeconds`)
+/// and `graceSeconds`.
 ///
 /// The deadline, not end-of-file, ends the wait: a grandchild that inherited standard
 /// output can hold the pipe open after the command itself is gone, so the reader polls
-/// and gives up when told, and the whole process group is killed at the timeout.
+/// and gives up when told, and the whole process group receives `SIGTERM` (escalating to
+/// `SIGKILL` after `termGraceSeconds`) at the timeout.
+///
+/// `start` is `run` with a `CommandHandle` whose `cancel()` stops the group sooner
+/// (`SIGTERM`, then `SIGKILL` if anything remains after `termGraceSeconds`). A canceled
+/// run always reports `.exited(code: 128 + SIGKILL, ...)`; callers read cancellation from
+/// the handle's `isCanceled`, never from the outcome.
 @MainActor
 public final class ProcessCommandRunner: CommandRunner {
   /// The most standard output kept, in bytes; a status answer is a few hundred. Output past
@@ -27,27 +34,68 @@ public final class ProcessCommandRunner: CommandRunner {
   /// bounded so a chatty command cannot grow it.
   nonisolated public static let maxErrorBytes = 8 * 1024
 
+  private let environment: @Sendable () -> [String: String]
+
   /// A runner over real processes.
-  public init() {}
+  public init() {
+    self.environment = { ProcessInfo.processInfo.environment }
+  }
+
+  /// A runner using an injected base environment (augmented with Homebrew bin paths at spawn).
+  init(environment: @escaping @Sendable () -> [String: String]) {
+    self.environment = environment
+  }
 
   /// Run `command` off the main thread, then report on the main actor.
   public func run(
     _ command: Command, done: @escaping @MainActor @Sendable (CommandOutcome) -> Void
   ) {
+    let baseEnv = environment()
     DispatchQueue.global(qos: .utility).async {
-      let outcome = Self.runBlocking(command)
+      let outcome = Self.runBlocking(command, environment: baseEnv)
       Task { @MainActor in done(outcome) }
     }
   }
 
-  /// Run `command` to its end or its timeout, blocking the calling thread for at most the
-  /// timeout, plus `graceSeconds` (one shared wait for both pipes), plus one second for each
-  /// of the two readers to stop.
-  nonisolated static func runBlocking(_ command: Command) -> CommandOutcome {
+  /// Run `command` as `run` does, and return a handle whose `cancel()` stops its process
+  /// group sooner (`SIGTERM`, escalating to `SIGKILL` after `termGraceSeconds`) rather than
+  /// waiting for the timeout.
+  ///
+  /// `done` still fires exactly once. After a cancel the outcome is always reported as
+  /// `.exited(code: 128 + SIGKILL, ...)` with whatever output arrived; `CommandOutcome` has
+  /// no cancel flag, so read cancellation from the handle's `isCanceled`, which is already
+  /// true when `done` runs.
+  public func start(
+    _ command: Command, done: @escaping @MainActor @Sendable (CommandOutcome) -> Void
+  ) -> CommandHandle {
+    let handle = CommandHandle()
+    let flag = handle.flag
+    let baseEnv = environment()
+    DispatchQueue.global(qos: .utility).async {
+      let outcome = Self.runBlocking(command, cancel: flag, environment: baseEnv)
+      Task { @MainActor in done(outcome) }
+    }
+    return handle
+  }
+
+  /// How long one slice of a cancelable wait for the exit lasts, before the cancel flag is
+  /// read again: the most a cancel waits before its kill.
+  nonisolated static let cancelPollSeconds = 0.05
+
+  /// Run `command` to its end, timeout, or cancel, blocking for at most timeout +
+  /// `command.termGraceSeconds` (default `Command.defaultTermGraceSeconds`) for
+  /// `SIGTERM`-then-`SIGKILL` + `graceSeconds` (shared by both pipes) + 1 s per reader.
+  nonisolated static func runBlocking(
+    _ command: Command,
+    cancel: CancelFlag? = nil,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> CommandOutcome {
     let spawned: SpawnedGroup
     do {
-      spawned = try SpawnedGroup(command)
+      spawned = try SpawnedGroup(command, environment: environment)
     } catch {
+      // The run ended before it began: close the flag, so a later cancel stays a no-op.
+      _ = cancel?.finish()
       return .couldNotStart(error.description)
     }
     let reader = OutputReader(descriptor: spawned.output, cap: maxOutputBytes, keep: .head)
@@ -61,8 +109,14 @@ public final class ProcessCommandRunner: CommandRunner {
       exited.signal()
     }.start()
     let deadline = DispatchTime.now() + command.timeoutSeconds
-    let inTime = exited.wait(timeout: deadline) == .success
-    if !inTime { spawned.killGroup() }
+    let inTime = waitForExit(exited, until: deadline, cancel: cancel)
+    // From here a cancel is a no-op: either one already landed, and the run reports as
+    // canceled, or the run's own ending stands.
+    let canceled = cancel?.finish() ?? false
+    // The wait ends early on a cancel or the timeout, and either kills the group. A cancel
+    // that landed after an in-time exit kills nothing: the leader is already reaped, so its
+    // group id may have been reused. It still reports as canceled, agreeing with the flag.
+    if !inTime { spawned.killGroup(graceSeconds: command.termGraceSeconds) }
     // After an exit, a stray child may still hold the pipe; after a kill, the reader needs
     // a moment to see the end. Either way the wait is bounded, and anything still in the
     // group is killed. A stray that left the group (`setsid`) and closed its output is
@@ -73,13 +127,30 @@ public final class ProcessCommandRunner: CommandRunner {
     let outputDone = reader.finished(within: graceSeconds)
     let remaining = max(graceEnd - ProcessInfo.processInfo.systemUptime, 0)
     if !(outputDone && errorReader.finished(within: remaining)) {
-      spawned.killGroup()
+      spawned.forceKillGroup()
     }
     let output = reader.stop()
     let errorBytes = errorReader.stop()
+    let errorTail = CommandOutcome.errorTail(from: errorBytes)
+    // A cancel reports the kill it made, whatever the command's own status would have been.
+    if canceled { return .exited(code: 128 + SIGKILL, output: output, errorTail: errorTail) }
     guard inTime, let code = status.withLock({ $0 }) else { return .timedOut }
-    return .exited(
-      code: code, output: output, errorTail: CommandOutcome.errorTail(from: errorBytes))
+    return .exited(code: code, output: output, errorTail: errorTail)
+  }
+
+  /// Whether `exited` was signaled by `deadline`. With a `cancel` flag the wait runs in
+  /// `cancelPollSeconds` slices and also ends, false, once the flag is set; without one it is
+  /// a single wait.
+  nonisolated private static func waitForExit(
+    _ exited: DispatchSemaphore, until deadline: DispatchTime, cancel: CancelFlag?
+  ) -> Bool {
+    guard let cancel else { return exited.wait(timeout: deadline) == .success }
+    while !cancel.isCanceled {
+      let slice = min(deadline, .now() + cancelPollSeconds)
+      if exited.wait(timeout: slice) == .success { return true }
+      if DispatchTime.now() >= deadline { return false }
+    }
+    return false
   }
 }
 
@@ -100,7 +171,7 @@ private struct SpawnedGroup: Sendable {
   let error: Int32
 
   /// Spawn `command`, or throw why it could not start.
-  init(_ command: Command) throws(SpawnError) {
+  init(_ command: Command, environment: [String: String]) throws(SpawnError) {
     let (outRead, outWrite) = try Self.makePipe()
     let (errRead, errWrite): (Int32, Int32)
     do throws(SpawnError) {
@@ -110,7 +181,8 @@ private struct SpawnedGroup: Sendable {
       close(outWrite)
       throw error
     }
-    let result = Self.spawn(command, stdout: outWrite, stderr: errWrite)
+    let result = Self.spawn(
+      command, stdout: outWrite, stderr: errWrite, environment: environment)
     close(outWrite)
     close(errWrite)
     let pid: pid_t
@@ -145,15 +217,40 @@ private struct SpawnedGroup: Sendable {
     return signal == 0 ? (status >> 8) & 0xff : 128 + signal
   }
 
-  /// Kill every process in the command's group, strays included.
-  func killGroup() {
+  /// How long `killGroup` waits after `SIGTERM` before escalating to `SIGKILL`, so a
+  /// leader can trap `SIGTERM` and reap child sessions of its own.
+  static let termGraceSeconds: Double = Command.defaultTermGraceSeconds
+  /// How often `killGroup` polls whether the process group has exited after `SIGTERM`.
+  private static let termPollSeconds: Double = 0.025
+
+  /// Whether `kill(-pid, signal)` reported the process group is already gone or unreachable.
+  private func groupUnreachable(signal: Int32) -> Bool {
+    kill(-pid, signal) == -1 && (errno == ESRCH || errno == EPERM)
+  }
+
+  /// Ask every process in the command's group to exit cleanly with `SIGTERM`, wait up to
+  /// `termGraceSeconds` for the group to vanish, and escalate to `SIGKILL` if anything
+  /// remains.
+  func killGroup(graceSeconds: Double = Self.termGraceSeconds) {
+    if groupUnreachable(signal: SIGTERM) { return }
+    let deadline = ProcessInfo.processInfo.systemUptime + graceSeconds
+    while ProcessInfo.processInfo.systemUptime < deadline {
+      if groupUnreachable(signal: 0) { return }
+      Thread.sleep(forTimeInterval: Self.termPollSeconds)
+    }
+    if groupUnreachable(signal: 0) { return }
+    kill(-pid, SIGKILL)
+  }
+
+  /// Force-kill any stray process still in the command's group after the pipe grace period.
+  func forceKillGroup() {
     kill(-pid, SIGKILL)
   }
 
   /// `posix_spawn` of `command` in a new group, standard output on `stdout`, standard error
   /// on `stderr`, standard input on /dev/null, and no other descriptor inherited.
   private static func spawn(
-    _ command: Command, stdout: Int32, stderr: Int32
+    _ command: Command, stdout: Int32, stderr: Int32, environment: [String: String]
   ) -> Result<pid_t, SpawnError> {
     var actions: posix_spawn_file_actions_t?
     var attributes: posix_spawnattr_t?
@@ -177,15 +274,27 @@ private struct SpawnedGroup: Sendable {
       try check(
         "posix_spawn_file_actions_adddup2",
         posix_spawn_file_actions_adddup2(&actions, stderr, STDERR_FILENO))
+      var sigmask = sigset_t()
+      sigemptyset(&sigmask)
+      var sigdef = sigset_t()
+      sigemptyset(&sigdef)
+      sigaddset(&sigdef, SIGTERM)
       try check(
         "posix_spawnattr_setflags",
         posix_spawnattr_setflags(
-          &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)))
+          &attributes,
+          Int16(
+            POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+              | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)))
+      try check("posix_spawnattr_setsigmask", posix_spawnattr_setsigmask(&attributes, &sigmask))
+      try check(
+        "posix_spawnattr_setsigdefault", posix_spawnattr_setsigdefault(&attributes, &sigdef))
       try check("posix_spawnattr_setpgroup", posix_spawnattr_setpgroup(&attributes, 0))
     } catch {
       return .failure(error)
     }
-    return launch(command, actions: &actions, attributes: &attributes)
+    return launch(
+      command, actions: &actions, attributes: &attributes, environment: environment)
   }
 
   /// Throw a spawn error naming `call` when its return `code` is not 0.
@@ -193,16 +302,24 @@ private struct SpawnedGroup: Sendable {
     guard code == 0 else { throw failure(call, code) }
   }
 
-  /// `posix_spawn` of `command` with the prepared `actions` and `attributes`.
+  /// `posix_spawn` of `command` with the prepared `actions`, `attributes`, and augmented `envp`.
   private static func launch(
-    _ command: Command, actions: inout posix_spawn_file_actions_t?,
-    attributes: inout posix_spawnattr_t?
+    _ command: Command,
+    actions: inout posix_spawn_file_actions_t?,
+    attributes: inout posix_spawnattr_t?,
+    environment: [String: String]
   ) -> Result<pid_t, SpawnError> {
     let argv = [command.executable] + command.arguments
     var cArgs = argv.map { strdup($0) } + [nil]
     defer { for arg in cArgs { free(arg) } }
+    let envEntries = HomebrewRuntime.childEnvironment(from: environment)
+    var cEnv = envEntries.map { strdup($0) } + [nil]
+    defer { for entry in cEnv { free(entry) } }
+    guard !cArgs.dropLast().contains(nil), !cEnv.dropLast().contains(nil) else {
+      return .failure(failure("strdup", ENOMEM))
+    }
     var pid: pid_t = 0
-    let code = posix_spawn(&pid, command.executable, &actions, &attributes, &cArgs, environ)
+    let code = posix_spawn(&pid, command.executable, &actions, &attributes, &cArgs, &cEnv)
     return code == 0 ? .success(pid) : .failure(failure("posix_spawn", code))
   }
 

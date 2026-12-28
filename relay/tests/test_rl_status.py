@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import plistlib
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
 import _rl_host_fixtures
 import atomic_write
 import contract
+import launchd_agent
 import rl_agents
 import rl_app
 import rl_config
@@ -165,8 +167,14 @@ class AppCheckTest(StatusTestCase):
         self.assertEqual(self.app_row(self.gather()), ("app", "not run by the agent"))
 
     def test_an_unreadable_plist_is_1(self) -> None:
-        for text in (b"not a plist", b'<?xml version="1.0"?><plist><dict><key>a</key>'):
-            with self.subTest(text=text):
+        self.assertEqual(rl_status.MAX_PROBE_BYTES, 64 * 1024)
+        oversized = b" " * (rl_status.MAX_PLIST_BYTES + 1)
+        for text in (
+            b"not a plist",
+            b'<?xml version="1.0"?><plist><dict><key>a</key>',
+            oversized,
+        ):
+            with self.subTest(size=len(text)):
                 rl_agents.plist_path(self.home).write_bytes(text)
                 report = self.gather()
                 self.assertEqual(report.exit_code, 1)
@@ -174,6 +182,36 @@ class AppCheckTest(StatusTestCase):
                 self.assertIn(
                     "the agent's plist cannot be read", report.reasons[0].text
                 )
+
+    def test_a_legacy_copy_needs_attention(self) -> None:
+        legacy = rl_app.legacy_path(self.home)
+        info = legacy / "Contents" / "Info.plist"
+        info.parent.mkdir(parents=True, exist_ok=True)
+        info.write_bytes(plistlib.dumps({"CFBundleIdentifier": rl_app.APP.bundle_id}))
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        self.assertEqual(len(report.reasons), 1)
+        text = report.reasons[0].text
+        self.assertIn("an earlier copy remains at $HOME/", text)
+        self.assertNotIn(str(self.home), text)
+        self.assert_told_plainly(report)
+
+    def assert_told_plainly(self, report: rl_status.StatusReport) -> None:
+        """The JSON the Monitor reads asks for Claude, never for a terminal."""
+        made = json.dumps(rl_status.report_json(report))
+        self.assertIn("Claude can", made)
+        for command in ("`", "run install", "relay install"):
+            self.assertNotIn(command, made)
+        self.assertIn("install", report.reasons[0].text)
+
+    def test_the_json_never_sends_the_reader_to_a_terminal(self) -> None:
+        self.write_plist({"Label": rl_agents.LABEL, "ProgramArguments": []})
+        self.assert_told_plainly(self.gather())
+        rl_agents.plist_path(self.home).write_bytes(b"not a plist")
+        unread = self.gather()
+        self.assert_told_plainly(unread)
+        # The checks an unreadable plist stops are not made, so nothing has recovered.
+        self.assertIn('"partial": true', json.dumps(rl_status.report_json(unread)))
 
 
 class FormatTest(StatusTestCase):
@@ -292,7 +330,20 @@ class SessionLinesTest(StatusTestCase):
         # The config's git check spends the budget, so launchctl is never asked.
         self.assertEqual(self.kit.launchd.calls, [])
         self.assertEqual(len(lines), 1)
-        self.assertIn("unknown, not loaded", lines[0])
+        self.assertIn("cannot judge -- the agent was not checked", lines[0])
+
+    def test_a_launchctl_call_gets_the_short_limit(self) -> None:
+        limits: list[float] = []
+
+        def timed(
+            argv: Sequence[str], timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            limits.append(timeout)
+            return self.kit.launchd.run(argv, timeout)
+
+        launchctl = dataclasses.replace(self.kit.host.launchctl, run=timed)
+        rl_status.session_lines(dataclasses.replace(self.kit.host, launchctl=launchctl))
+        self.assertEqual(limits, [launchd_agent.SESSION_CALL_TIMEOUT_S])
 
 
 class FrameTest(StatusTestCase):

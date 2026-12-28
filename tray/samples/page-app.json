@@ -1,0 +1,346 @@
+{
+  "name": "listensmith",
+  "display_name": "ListenSmith",
+  "python": "C:\\Example\\venv\\Scripts\\pythonw.exe",
+  "open_file_extensions": [
+    ".html"
+  ],
+  "actions": {
+    "now-playing": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "now-playing",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 10,
+      "cancelable": false
+    },
+    "lyrics-offset": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "lyrics-offset",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 15,
+      "cancelable": false
+    },
+    "lyrics-never-search": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "lyrics-never-search",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 15,
+      "cancelable": false
+    },
+    "get-state": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "get-state",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 75,
+      "cancelable": false
+    },
+    "allow-player": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "allow-player",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 75,
+      "cancelable": false
+    },
+    "ignore-player": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ignore-player",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 75,
+      "cancelable": false
+    },
+    "remove-player": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "remove-player",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 75,
+      "cancelable": false
+    },
+    "save-device": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "save-device",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 75,
+      "cancelable": false
+    },
+    "service-action": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "service-action",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 375,
+      "cancelable": true
+    },
+    "store-export": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-export",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 180,
+      "cancelable": true
+    },
+    "store-import": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-import",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 225,
+      "cancelable": true
+    },
+    "run-recap": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "run-recap",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 120,
+      "cancelable": false
+    },
+    "store-recent": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-recent",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 60,
+      "cancelable": false
+    },
+    "store-amend": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-amend",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    },
+    "store-ignore": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-ignore",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    },
+    "store-undo": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-undo",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    },
+    "store-validate": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "store-validate",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    },
+    "ln-review": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-review",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    },
+    "ln-override": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-override",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 120,
+      "cancelable": false
+    },
+    "ln-bulk": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-bulk",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 660,
+      "cancelable": true
+    },
+    "ln-watch-once": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-watch-once",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 240,
+      "cancelable": true
+    },
+    "ln-fetch": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-fetch",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 120,
+      "cancelable": true
+    },
+    "ln-list": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-list",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    },
+    "ln-show": {
+      "command": [
+        "{python}",
+        "C:\\Example\\listensmith\\tray\\tray.py",
+        "--mode",
+        "action",
+        "--action",
+        "ln-show",
+        "--request",
+        "{request}"
+      ],
+      "timeout_seconds": 30,
+      "cancelable": false
+    }
+  }
+}

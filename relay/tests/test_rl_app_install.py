@@ -31,13 +31,38 @@ class InstallAppTest(AppTestCase):
     def install(self) -> Path:
         return rl_app.install_app(self.host)
 
-    def test_install_puts_the_app_in_the_relay_folder(self) -> None:
+    def test_install_puts_the_app_in_applications_and_registers_it(self) -> None:
         installed = self.install()
         self.assertEqual(installed, rl_app.app_path(self.home))
+        self.assertEqual(
+            installed, self.home / "Applications" / "Listensmith Relay.app"
+        )
         self.assertTrue(rl_app.app_executable(self.home).is_file())
         relay = rl_app.relay_dir(self.home)
         self.assertEqual(stat.S_IMODE(relay.stat().st_mode), 0o700)
-        self.assertEqual([p.name for p in relay.iterdir()], ["Listensmith Relay.app"])
+        self.assertEqual(list(relay.iterdir()), [])
+        self.assertEqual(self.tools.log[-2:], ["confirm", "lsregister"])
+        self.assertEqual(self.tools.calls[-1], ["lsregister", "-f", str(installed)])
+
+    def test_install_never_chmods_the_applications_folder(self) -> None:
+        apps = self.home / "Applications"
+        apps.mkdir(mode=0o755)
+        apps.chmod(0o755)
+        self.install()
+        self.assertEqual(stat.S_IMODE(apps.stat().st_mode), 0o755)
+
+    def test_a_refused_applications_folder_fails_before_building(self) -> None:
+        self.install()
+        marker = rl_app.app_path(self.home) / "Contents" / "invented-old"
+        atomic_write.replace_text(marker, "old")
+        self.tools.log.clear()
+        apps = self.home / "Applications"
+        apps.chmod(0o777)
+        self.addCleanup(apps.chmod, 0o755)
+        with self.assertRaisesRegex(rl_app.InstallError, "others can write"):
+            self.install()
+        self.assertEqual(self.tools.log, [])
+        self.assertEqual(marker.read_text(encoding="utf-8"), "old")
 
     def test_a_reinstall_replaces_the_app(self) -> None:
         self.install()
@@ -46,10 +71,7 @@ class InstallAppTest(AppTestCase):
         self.install()
         self.assertFalse(marker.exists())
         self.assertTrue(rl_app.app_executable(self.home).is_file())
-        self.assertEqual(
-            [p.name for p in rl_app.relay_dir(self.home).iterdir()],
-            ["Listensmith Relay.app"],
-        )
+        self.assertEqual(list(rl_app.relay_dir(self.home).iterdir()), [])
 
     def test_a_dead_installs_staging_folder_is_swept(self) -> None:
         stale = rl_app.relay_dir(self.home) / f".staging-{DEAD_PID}"
@@ -71,10 +93,7 @@ class InstallAppTest(AppTestCase):
         with self.assertRaises(rl_app.InstallError):
             self.install()
         self.assertEqual(marker.read_text(encoding="utf-8"), "old")
-        self.assertEqual(
-            [p.name for p in rl_app.relay_dir(self.home).iterdir()],
-            ["Listensmith Relay.app"],
-        )
+        self.assertEqual(list(rl_app.relay_dir(self.home).iterdir()), [])
 
     def test_a_failed_icon_build_leaves_the_installed_app_untouched(self) -> None:
         self.install()
@@ -84,10 +103,7 @@ class InstallAppTest(AppTestCase):
         with self.assertRaisesRegex(rl_app.InstallError, "inkscape"):
             self.install()
         self.assertEqual(marker.read_text(encoding="utf-8"), "old")
-        self.assertEqual(
-            [p.name for p in rl_app.relay_dir(self.home).iterdir()],
-            ["Listensmith Relay.app"],
-        )
+        self.assertEqual(list(rl_app.relay_dir(self.home).iterdir()), [])
 
     def test_no_signing_setting_refuses_before_building(self) -> None:
         (self.home / ".config" / "swift_gate" / "signing.toml").unlink()
@@ -196,7 +212,7 @@ class RemoveAppTest(AppTestCase):
     def test_a_link_in_its_place_is_removed_without_following_it(self) -> None:
         target = self.home / "invented-target"
         target.mkdir()
-        rl_app.relay_dir(self.home).mkdir(parents=True)
+        rl_app.app_path(self.home).parent.mkdir(parents=True)
         rl_app.app_path(self.home).symlink_to(target)
         self.assertTrue(rl_app.remove_app(self.home))
         self.assertFalse(rl_app.app_path(self.home).is_symlink())

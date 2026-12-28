@@ -27,10 +27,12 @@ equal to the store's own `store_token.token_path`, so the path has one source.
 
 ## The app
 
-The app reads `settings.json` once, at start. Without it the menu holds one row saying
-the Monitor is not set up; with a file it refuses (another format, a path that is not
-absolute, a `relay_url` that is not an http address), one row saying why. Otherwise the
-menu, opened from the menu-bar glyph, shows from top to bottom:
+The app reads `settings.json` once, at start. Without it, or with a file it refuses (another
+format, a path that is not absolute, a `relay_url` that is not an http address), the menu
+shows what is missing or wrong and offers **Setup & Doctor…** so the user can validate
+paths, run preflight checks, write `settings.json` atomically (mode 0600, refusing symlinks),
+and connect in place without restarting. Otherwise the menu, opened from the menu-bar glyph,
+shows from top to bottom:
 
 - **SONG: what is playing.** Headed SONG in every state. The relay's event stream (`<relay_url>events`) gives the current
   view: the cover from `<relay_url>art/<key>` when the view says the relay has art, the
@@ -75,8 +77,8 @@ menu, opened from the menu-bar glyph, shows from top to bottom:
   fit, its top edge staying under the menu bar (the kit's `menuBarWindow()`): a
   window-style menu-bar extra grows on its own but never shrinks.
 - **Lyrics timing.** Under the lyrics, while the track shown has timed lyrics and the
-  "Show lyrics timing controls" switch is on (on by default), one row nudges when they show
-  (item 46): the label, the track's
+  "Show lyrics timing controls" switch is on (on by default), one row nudges when they show:
+  the label, the track's
   saved nudge as signed seconds with two decimals (`+0.50 s`, `-0.25 s`, `0.00 s`,
   `NudgeText`), and Earlier, Later, and Reset, which VoiceOver reads as "Lyrics earlier",
   "Lyrics later", and "Reset lyrics timing". Clicking one does not close the menu, so a
@@ -101,21 +103,35 @@ menu, opened from the menu-bar glyph, shows from top to bottom:
   lights the dot (`MonitorSettings.statusCommands`). Each row runs that tool's
   `status --json` under the settings' interpreter (`MonitorSettings.statusCommand`) and
   shows the answer's summary beside a dot: green for exit 0, orange for exit 1, gray for
-  exit 2 or for an answer the app cannot use (a command that failed to start, outlived
-  `StatusCommands.timeoutSeconds`, printed something that is not a `status --json` answer
-  for that tool, or whose exit code disagrees with its answer), and gray while a row has
-  not answered yet (`Light`). Every row is asked at start, every
+  exit 2 or for an answer the app cannot use (a command that failed to start, printed
+  something that is not a `status --json` answer for that tool, or whose exit code disagrees
+  with its answer), and the kit's gray dash while a row has not answered yet or has
+  only been slow (`Light`; *A slow check*, below). Every row is asked at start, every
   `HealthMonitor.intervalSeconds` after, whenever the menu or the status window opens, and
   on the window's Refresh; a tool still being asked is not asked again. Each row is the
-  kit's `HealthRow`, its light drawn as the kit's (`Light.kitLight`: a row not yet asked
-  takes the kit's gray dot); VoiceOver reads the dot's light by name, and hovering shows
-  why a row has no usable answer, else its summary.
+  kit's `ProblemRow`, its light drawn as the kit's (`Light.kitLight`), with its reason in full
+  and an Acknowledge button when something is wrong (*Acknowledging a row*, below); VoiceOver reads the dot's light by name, and hovering shows
+  why a row has no usable answer and whether it is slow (`HealthRow.help`), else its
+  summary.
 - **The items.** Each starts with a plain SF Symbol in a column the health dots share,
-  so a dot sits under an icon (`MenuItemKind`, `LeadingColumn`). Dividers set apart three
-  groups (`MenuItemKind.groups`): the page's two actions, then Show Full Status… and
-  Settings, then Quit. An item with a Command-key shortcut (⌘O, ⌘S, ⌘,, and ⌘Q) shows it
-  last on its row, turning white under the highlight as the rest of the row does.
-- **Open Live Page** opens `relay_url` in the default browser.
+  so a dot sits under an icon (`MenuItemKind`, `LeadingColumn`). Dividers set apart four
+  groups (`MenuItemKind.groups`): the page's two actions, then **Liner Notes Review…** and
+  **Edit Store Plays…**, then **Show Full Status…**, **Setup & Doctor…**, and **Settings**,
+  then **Quit**. An item with a Command-key shortcut (⌘O, ⌘S, ⌘,, and ⌘Q) shows it last on
+  its row, turning white under the highlight as the rest of the row does.
+- **Liner Notes Review…** opens one window (`LinernotesReviewWindowController`) showing the
+  pending `linernotes review --json` queue (unsure artists, missed covers, albums, and songs
+  with one-click candidate MBID, No Match, and cover-image actions) plus a Manual Override
+  tab replacing `linernotes override` and manual `overrides.toml` editing.
+- **Edit Store Plays…** opens one window (`StorePlayEditWindowController`) listing recent
+  plays (`store correct --recent --json`) and corrections (`store correct --list --json`),
+  with validated controls to amend play metadata, ignore a play, or undo active corrections.
+- **Setup & Doctor…** opens one window (`SetupDoctorWindowController`) with guided fields
+  for Python, `listensmith.py`, optional `scrobbler.py`, and `relay_url`, live preflight
+  Doctor checks, atomic `settings.json` persistence, and immediate hot-reload.
+- **Open Live Page** opens `relay_url` in a native macOS Dock window (`WKWebView`, with
+  Reload and Open in Browser toolbar buttons); **Recap…** and **Open Studio** also open
+  as native Dock windows.
 - **Copy Live Page Link** puts the page's address for a tablet on the
   pasteboard: the first `page` row of the relay's own status answer that is not a
   loopback address (`HealthBoard.relayPageAddress`), which the relay derives from its
@@ -134,7 +150,8 @@ menu, opened from the menu-bar glyph, shows from top to bottom:
   heading, **Global hotkeys** (on by default, registering all five system-wide shortcuts
   below and unregistering them when off) and **Start at login**, driven by
   launchd's override table (`LaunchdOverrides`, read at start and when the menu opens) and
-  toggled through `monitor enable|disable` (`LoginToggle`), quitting once switching it off
+  toggled through `monitor enable|disable` (`LoginToggle`, under the kit's
+  `agentSwitchLimitSeconds`), quitting once switching it off
   succeeds. Settings shows in the unconfigured menu too: the preference switches work as
   before, while Start at login draws disabled.
 - **Global hotkeys.** When **Global hotkeys** is on (the default), the app registers five
@@ -156,7 +173,7 @@ between its parts, and each section's divider and heading (`MenuStack`, `MenuSec
 what it shows when empty, as the kit requires: SONG and LYRICS
 their line, as above, and HEALTH is left out (`ReadyMenu.healthWhenEmpty`, `.hide`), since
 an empty HEALTH heading would say nothing a row would not. The Monitor's
-own four-state light has no `finding`: nothing it watches is a finding. The rows the kit has no kind for, the track, the lyrics, and the Lyrics timing row, take
+own five-state light has no `finding`: nothing it watches is a finding. The rows the kit has no kind for, the track, the lyrics, and the Lyrics timing row, take
 a menu item's inset themselves: 10 at the sides and 4 above and below; the unconfigured
 row is the kit's `MessageLine`.
 
@@ -166,12 +183,62 @@ drawn in code by `MenuMark` as a template image (no image file ships); when no t
 derived from the tilted tools' own outlines (`MenuMark.inkExtent`), so the ink's larger
 dimension spans `MenuMark.inkFill` of the image, centered, as the neighboring menu-bar icons
 fill theirs. An
-orange dot is drawn over it whenever any row is orange or gray from an answer
-(`HealthBoard.needsAttention`), so a tool that is not installed, or cannot judge, lights
-it too, since a missing piece is worth a look; a row not yet asked does not. A first answer that would light the dot on a row not
-already lit is held, and that tool is asked again 5 s later
-(`HealthMonitor.recheckSeconds`); its next answer is the one shown, so a moment's busy
-store never blinks the dot.
+orange dot is drawn over it whenever any row is orange or gray from an answer and not
+acknowledged (`HealthBoard.needsAttention`), so a tool that is not installed, or cannot judge, lights
+it too, since a missing piece is worth a look; a row not yet asked, or only slow, does not.
+A first answer with a problem its row did not already show, or one that got worse, is held,
+and that tool is asked again 5 s later (`HealthMonitor.recheckSeconds`); its next answer is
+the one shown, so a moment's busy store never blinks the dot, not even beside an acknowledged
+failure.
+The recheck is for an answer that was bad: a slow check is not one, so it never asks for it.
+
+**A slow check.** A command that outlives `StatusCommands.timeoutSeconds` (60 s, above the
+tools' own `JSON_BUDGET_S`), or that answers exit 75 (it only ran out of time), says nothing
+about its tool, so the row keeps its last answer, good or bad, with its light, as the kit's
+`Patience` holds it: a held failure keeps its color and its dot. The row says when that
+answer came (`healthy, as of 9:00 AM`), as the status window does beside the verdict, and its
+hover text and that window say it is slow. A row with no answer to keep reads `waiting to answer`, with the kit's `waiting` light and no dot. After an hour awake with no
+answer (`defaultPatienceSeconds`; the count stops while the Mac sleeps) the row turns orange,
+`no answer for 1 h`, and lights the dot. A failure it last gave keeps its words, first in the
+row (`queue is stuck, no answer for 1 h`) and at the end of its hover text, since nothing says
+it was fixed. If the 5 s recheck of a bad answer is itself slow,
+the bad answer is the last one, so it is shown.
+
+An older tool's answer, whose exit codes stop at 2, reads as it always has. An older Monitor
+reads exit 75 as an answer it cannot use: a gray row that also lights the dot, as any gray
+answer does, until it is reinstalled. An older Monitor, or an older relay, also stops a status
+command at 20 s, while the tools may now take their whole `JSON_BUDGET_S`, so on a busy
+machine it can miss an answer the tool was about to give. Update the Monitor, the relay, and
+the tools together.
+
+**Acknowledging a row.** A row with something wrong says its first failure and how many more
+there are (`the server agent is missing, and 2 more`); hovering over it says them all.
+**Acknowledge** on it keeps it in place, drawn quiet with **Undo**, and off the dot; the status
+window still shows it as it is. **Acknowledge all** stands under HEALTH once two rows need a
+look. What is kept is each failure the tool named (`HealthProblems`), not the row, so one
+failure ending leaves another quiet, and a new one beside it lights the dot again. The row then
+says the new one: a failure already acknowledged is never told in front of one that is not.
+
+- A failure is known by its reason's `cause`, or by its text without ages and durations
+  (the kit's `Cause.steady`) when the tool gives none. `linernotes` gives one where its text
+  moves by itself: a watch pass that fails every minute. The store gives one for an old export,
+  since a second stale spell reads as the first did.
+- A reason can speak for several failures, each named in its `causes`: `linernotes` names every
+  failed lookup behind its count, due or not. The row tells them as one, and it is quiet only
+  while every one of them is acknowledged, so lookups coming due in turn bring nothing back and
+  a new one does. Those in the answer's `standing` list need nothing now, and have not
+  recovered. An older answer without the lists reads by its one `cause`.
+- It returns when it is a new failure, or when it recovers and then fails again. A tool that
+  answered 0 or 1, with every check made, says what recovered. One that could not judge, ran
+  out of time on part, or skipped checks for another reason (`partial` on a reason, as when
+  its cache cannot be read) says only that it is no longer silent.
+- A tool overdue is one failure until it next answers, and a slow check is none.
+
+Acknowledgments live in the app's own defaults and change no tool's records. The Monitor has no
+button for two standing failures, which Acknowledge covers. Artists only
+`linernotes bulk --retry-failed` can retry: that run also walks the whole albums folder and
+fetches everything not yet held, which can take hours. Store conflicts: no tool settles one yet.
+
 Each change of a row's light is written to the Mac's log under the subsystem
 `local.listensmith.monitor`, so a dot that came and went can be read back with
 `/usr/bin/log show --predicate 'subsystem == "local.listensmith.monitor"'`.
@@ -179,7 +246,7 @@ With no usable settings the dot always shows, since nothing can be watched. The 
 the kit's (`BarLabelDrawing.tintAndDot`, through `MenuModel.barDot`), drawn as every
 tray's. VoiceOver reads the item as the app's name, then the lyric line when the bar shows
 one, then, while the dot shows, the kit's words for it, as in "Listensmith Monitor:
-playing, instrumental, something needs a look" (`MenuModel.spokenLabel`, with
+playing, instrumental, alert" (`MenuModel.spokenLabel`, with
 `BarSpeech.words(for:)`); the kit's `BarLabelImage` sets that on the label itself. The
 menu redraws every second while open, so the elapsed time counts on.
 
@@ -298,11 +365,15 @@ a traceback.
 | --- | --- | --- |
 | `version` | prints the layout's version | 0, 2 refused |
 | `build --out DIR [--sign]` | builds and assembles the bundle in `DIR`; with `--sign`, signs and verifies it | 0 built, 1 failed, 2 refused |
-| `install [--scrobbler FILE]` | builds, signs, and verifies the app, swaps it into the data folder, writes its settings, loads its login agent, and waits for the app to run | 0 running, 1 failed or not confirmed running, 2 refused |
-| `uninstall` | unloads the login agent and removes its plist; keeps the app and its settings | 0, 1 when launchd will not settle |
+| `install [--scrobbler FILE]` | builds, signs, and verifies the app, swaps it into `~/Applications`, writes its settings in the data folder, loads its login agent, waits for the app to run, and retires any earlier copy left in the data folder | 0 running, 1 failed or not confirmed running, 2 refused |
+| `uninstall` | unloads the login agent and removes its plist; keeps the app in `~/Applications` and its settings in the data folder | 0, 1 when launchd will not settle |
 | `enable` | enables the login agent and starts the app if loaded and stopped (run by Settings' Start at login) | 0 switched, 2 could not |
 | `disable` | disables the login agent while keeping it loaded until quit (run by Settings' Start at login) | 0 switched, 2 could not |
-| `status [--session-check \| --json]` | the health report below | 0 healthy or off, 1 needs attention, 2 cannot judge or not installed |
+| `status [--session-check \| --json]` | the health report below | 0 healthy or off, 1 needs attention, 2 cannot judge or not installed, 75 only ran out of time |
+| `doctor [--json]` | runs the same preflight checks as the app's Setup & Doctor window against `settings.json` | 0 no failures, 1 any failure |
+| `configure [--python PATH] [--listensmith PATH] [--scrobbler PATH \| --clear-scrobbler] [--relay-url URL]` | merges supplied fields with `settings.json`, validates with Doctor checks, and writes atomically (mode 0600) without rebuilding the app | 0 saved, 2 refused |
+| `ack (--list \| --tool TOOL \| --all) [--json]` | lists or records active health-problem causes in `~/.local/share/listensmith/monitor/acks.json` | 0 ok, 1 tool status failed, 2 refused |
+| `unack (--tool TOOL \| --all)` | clears one or all acknowledgments from `~/.local/share/listensmith/monitor/acks.json` | 0 cleared, 2 refused |
 
 | Option | Command | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -310,7 +381,15 @@ a traceback.
 | `--sign` | `build` | no | off | sign the bundle with the configured identity, then verify it strictly |
 | `--scrobbler FILE` | `install` | no | none: no scrobbler, and no Scrobbler row | the scrobbler's `scrobbler.py`, whose status the Scrobbler row shows; pass it if you run the scrobbler, which does not ship here; refused unless it is a file, and written as an absolute path |
 | `--session-check` | `status` | no | off | one line per problem, nothing when healthy or not installed, always exit 0 |
-| `--json` | `status` | no | off | the health report as one JSON object, for a program; the same exit codes; not with `--session-check` |
+| `--json` | `status`, `doctor`, `ack` | no | off | print output as one JSON object, for a program; not with `--session-check` on `status` |
+| `--python PATH` | `configure` | no | existing value | absolute path to the Python interpreter |
+| `--listensmith PATH` | `configure` | no | existing value | absolute path to `listensmith.py` |
+| `--scrobbler PATH` | `configure` | no | existing value | absolute path to `scrobbler.py`; not with `--clear-scrobbler` |
+| `--clear-scrobbler` | `configure` | no | off | remove the optional `scrobbler` key from `settings.json`; not with `--scrobbler` |
+| `--relay-url URL` | `configure` | no | existing value or default loopback URL | base `http` or `https` URL of the local relay |
+| `--list` | `ack` | one of `--list`, `--tool`, `--all` | off | print currently acknowledged tools and their problem causes |
+| `--tool TOOL` | `ack`, `unack` | one of `--list` (`ack`), `--tool`, `--all` | none | target one watched tool (`scrobbler`, `relay`, `store`, `linernotes`, `spotify`, or `podcasts`) |
+| `--all` | `ack`, `unack` | one of `--list` (`ack`), `--tool`, `--all` | off | target all configured tools (`ack`) or clear every acknowledgment (`unack`) |
 
 ### build
 
@@ -394,9 +473,11 @@ rule).
    `bundle_id`, written by menubar_kit), so Login Items lists it under the app's row. It runs with `ProcessType` `Interactive`
    (`launchd_agent.PROCESS_TYPE_INTERACTIVE`), since a menu a person clicks must not be
    throttled as a background job.
-7. Swaps the bundle in: the new one and the old one exchanged in one atomic step, then the
-   staging folder, now holding the old one, deleted; an old app that cannot be deleted is
-   a warning, since the new app is already in place.
+7. Swaps the bundle into `~/Applications` (`app_dir` in `layout.json`) and registers it
+   with LaunchServices: the new one and the old one exchanged in one atomic step, then the
+   staging folder in the data folder, now holding the old one, deleted; an old app that
+   cannot be deleted is a warning, since the new app is already in place. Everything else
+   (`settings.json`, logs, and build scratch) stays in the data folder.
 8. Writes `settings.json` (below), mode 0600, in one atomic replace, only once the new
    app is in place, so a failed swap leaves the old app with its own settings. Then loads
    the agent, confirmed by launchd's own read-back.
@@ -406,7 +487,10 @@ rule).
    `ERROR: <label> loaded; not confirmed running ...`, with the app's last exit or signal
    when the print gives one, and its error log. An app that runs under a launch
    constraint keyed on its cdhash, as an ad-hoc signature leaves it, adds one `WARNING:`
-   line saying the next rebuild may not launch.
+   line saying the next rebuild may not launch. Once the app is confirmed running,
+   `install` retires any earlier copy left in the data folder once no LaunchAgent plist
+   names it (`app_location.retire_legacy`); if an earlier copy remains, `status` reports
+   it as a needs-attention reason.
 
 A file-system failure on the way is one `ERROR:` line and exit 1. A failure after step 6
 stopped an old agent (the swap, a settings write, or the load) adds "the Monitor is
@@ -459,8 +543,8 @@ Checks launchd's disabled override first (`mk_status.check_switch`): an agent sw
 with `disable` is reported as `off (switched off)` (exit 0, verdict `off`, no reasons, and
 no session lines), ahead of every other check. Otherwise, exit 2 "not installed" when the
 agent's plist is absent, asking nothing else. Otherwise,
-"cannot judge" (exit 2) when launchctl gives an unexpected answer or codesign does not
-finish within 10 s or cannot start, and "needs attention" (exit 1) for each of: the agent
+"cannot judge" (exit 2) when launchctl gives an unexpected answer or codesign cannot start,
+and "needs attention" (exit 1) for each of: the agent
 not loaded; the app missing; the app failing `codesign --verify --strict`; the settings
 missing, unreadable (a symbolic link or anything else not a regular file, or over
 `mon_status.SETTINGS_MAX_BYTES`), or refused by the app's own checks or for a path that is
@@ -470,6 +554,11 @@ none); and an app that is not running whose last exit code was not 0, or that a 
 ended, since it never started or keeps crashing. An app not running after exit 0, or not
 yet started, is healthy: Quit keeps the app closed until the next login, as whoever quit it
 chose.
+
+A launchctl call or a codesign check that only ran out of time
+(`mk_status.VERIFY_TIMEOUT_S`) cannot be judged either, and is marked as late: when nothing
+else is wrong the exit is 75, and any other reason decides the code without it. An absent
+agent whose switch was read late counts as late too, since it may be switched off.
 
 The process row comes from the same `launchctl print` that says the agent is loaded, read
 by `launchd_agent.print_fields` (its `state`, `last exit code`, and
@@ -503,11 +592,50 @@ listensmith monitor: HEALTHY (exit 0)
 with the home folder written as `$HOME`, nothing when healthy or not installed, and
 always exit 0; a layout file it cannot trust is one `session check failed` line, naming no
 path. Every launchctl and codesign call it makes is clamped to one budget,
-`store_report.SESSION_BUDGET_S`.
+`store_report.SESSION_BUDGET_S`, and each launchctl call to launchd_agent's shorter
+`SESSION_CALL_TIMEOUT_S` besides.
 
 `--json` prints the same report as one JSON object, in the shape every listensmith role's
 `status --json` prints (*The JSON form* in the store's `store.md`), with `tool`
-`monitor`. `--json` with `--session-check` is refused (exit 2).
+`monitor`. `--json` with `--session-check` is refused (exit 2). Its calls share one budget,
+`store_report.JSON_BUDGET_S` (48 s), under the 60 s the relay gives a status command. Each of
+its two launchctl calls takes at most `store_report.BUDGETED_CALL_TIMEOUT_S` (10 s), so even
+with both hung codesign keeps 28 s, and a broken signature is still found.
+
+### doctor and configure
+
+`doctor` runs the same preflight checks as the app's **Setup & Doctor…** window: it verifies
+that `settings.json` is not a symbolic link, exists, and is valid format-1 JSON, and checks
+`python`, `listensmith`, optional `scrobbler`, and `relay_url` (warning when `relay_url`
+omits an explicit port, which disables lyrics timing nudges). `--json` prints
+`{"ok": <bool>, "checks": [{"name", "status", "message"}, ...]}`; exit is `0` when no check
+fails and `1` otherwise.
+
+`configure` merges supplied options (`--python`, `--listensmith`, `--scrobbler`,
+`--clear-scrobbler`, `--relay-url`) with existing `settings.json` when present (refusing a
+symlink or corrupt JSON), validates with the same preflight checks, and writes `settings.json`
+atomically (mode `0600`) without rebuilding `Listensmith Monitor.app`.
+
+### ack and unack
+
+`ack` and `unack` manage shared health-problem acknowledgments stored at
+`~/.local/share/listensmith/monitor/acks.json` (mode `0600`, atomic replace, refusing symlinks):
+
+```json
+{
+  "format": 1,
+  "acks": {
+    "relay": ["agent-missing"]
+  }
+}
+```
+
+Valid tool keys are `scrobbler`, `relay`, `store`, `linernotes`, `spotify`, and `podcasts`. Each value is the sorted
+array of deduplicated causes extracted from the tool's `status --json` report using the same
+rules as `MonitorCore`'s `HealthProblems` and `Cause.steady` (`causes`, then `cause`, then
+age-stripped reason text, falling back to age-stripped `summary`). Legacy string-valued entries
+joined by `"; "` remain readable for backward compatibility. Healthy (`exit 0`) and timed-out
+(`exit 75`) tools have no problem to acknowledge.
 
 ## Tests
 

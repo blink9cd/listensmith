@@ -54,10 +54,11 @@ def count_inflated(data: bytes, limit: int) -> tuple[int, zlib.error | None]:
     inflater = zlib.decompressobj()
     total = 0
     try:
-        total = len(inflater.decompress(data, INFLATE_CHUNK_BYTES))
-        while inflater.unconsumed_tail and total <= limit:
-            tail = inflater.unconsumed_tail
-            total += len(inflater.decompress(tail, INFLATE_CHUNK_BYTES))
+        chunk = inflater.decompress(data, INFLATE_CHUNK_BYTES)
+        total = len(chunk)
+        while (inflater.unconsumed_tail or chunk) and total <= limit:
+            chunk = inflater.decompress(inflater.unconsumed_tail, INFLATE_CHUNK_BYTES)
+            total += len(chunk)
     except zlib.error as error:
         return total + INFLATE_CHUNK_BYTES, error
     return total, None

@@ -1,10 +1,9 @@
 """Put the shared libraries the icons tool imports on `sys.path`.
 
-Importing this module is its whole job. For each library in `LIBRARIES` it searches
-upward from this file and appends the NEAREST folder holding it, in either of two shapes:
-`utilities/<name>/` in this tree, or `<name>/` directly under the root of an export that
-vendors it. Each library is marked by its own module file, so a folder of the same name
-that is not the library is passed over.
+Importing this module is its whole job. For each library in `LIBRARIES` it appends the
+folder of that name at the repository root, two levels above this file's folder, when it
+holds its marker file. That is one fixed candidate, never a search up the ancestors, so a
+same-named folder above the checkout is never imported.
 
 The icons tool's own modules carry the `ic_` prefix, because the project gate type-checks
 every folder's modules in one batch, where two same-named modules collide.
@@ -20,7 +19,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-#: Each library's folder, relative to `utilities/` here or to an export's root, and the
+#: Each library's folder, relative to the repository root, and the
 #: module file that marks it: atomic file replacement, the bounded subprocess runner, the
 #: Inkscape lookup, swift_gate's run seam (`RunFn`), UTF-8 streams and the `--help`
 #: formatter.
@@ -32,22 +31,18 @@ LIBRARIES: Final[tuple[tuple[PurePosixPath, str], ...]] = (
     (PurePosixPath("stdio_utf8"), "stdio_utf8.py"),
     (PurePosixPath("help_formatter"), "help_formatter.py"),
 )
-#: Where a shared library lives below an ancestor in this tree.
-UTILITIES: Final = "utilities"
 
 
 def library_folder(relative: PurePosixPath, marker: str, start: Path) -> Path:
-    """The nearest folder above `start` holding `relative/marker`, in either shape.
+    """The root's `relative` folder, two above `start`'s folder, holding `marker`.
 
-    Raises `ImportError` naming the library and where the search started.
+    Raises `ImportError` naming the library and the one place it was looked for.
     """
-    for ancestor in start.parents:
-        for base in (ancestor / UTILITIES, ancestor):
-            folder = base.joinpath(*relative.parts)
-            if (folder / marker).is_file():
-                return folder
+    folder = start.parents[2] / relative
+    if (folder / marker).is_file():
+        return folder
     raise ImportError(
-        f"listensmith icons: shared library {relative} not found above {start}"
+        f"listensmith icons: shared library {relative} not found at {folder}"
     )
 
 

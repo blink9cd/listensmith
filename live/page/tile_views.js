@@ -7,6 +7,7 @@
 // moves; DOM work only, with no fetches or timers of its own.
 import { artistAlbumView, albumPanel } from "./album_view.js";
 import { factsLines, factsPanel } from "./facts.js";
+import { historyPanel } from "./history.js";
 import { seat } from "./lyrics_slot.js";
 import {
   disposeLyricsOver,
@@ -16,6 +17,7 @@ import {
 import { rebuilt } from "./panes.js";
 import { songPanel } from "./song.js";
 import { statusPanel } from "./status.js";
+import { parseRecent } from "./wall.js";
 import { disposeWallTile, updateWallTile, wallTileView } from "./wall_tile.js";
 
 /** @typedef {import("./album.js").AlbumInfo} AlbumInfo */
@@ -35,6 +37,7 @@ import { disposeWallTile, updateWallTile, wallTileView } from "./wall_tile.js";
  * @property {Built | null} song
  * @property {Built | null} artistAlbum
  * @property {Built | null} status
+ * @property {Built | null} history
  * @property {LyricsOver | null} over
  * @property {WallTile | null} wall
  */
@@ -46,6 +49,7 @@ const BUILT_VIEWS = Object.freeze({
   song: "song",
   artistAlbum: "artist-album",
   status: "status",
+  history: "history",
 });
 
 /** @returns {ExtraViews} none shown */
@@ -56,6 +60,7 @@ export function extraViews() {
     song: null,
     artistAlbum: null,
     status: null,
+    history: null,
     over: null,
     wall: null,
   };
@@ -72,30 +77,46 @@ function builtSpecs(data) {
   const failed = !!data.factsFailed;
   const track = /** @type {Track} */ (view.track);
   const epochMs = data.epochMs ?? Date.now();
-  // The day, so "First play today" turns into a date at midnight.
+  // The day, so "First play today" turns into a date at midnight, and a slow
+  // piece's time gains its day.
   const day = new Date(epochMs).toDateString();
   const lines = () => (facts ? factsLines(facts, epochMs) : []);
+  const albumTracks = facts?.albumTracks ?? null;
   const art = !!view.art;
+  const songLabel = track.media_type === "podcast" ? "Episode notes" : null;
   return {
     facts: {
       signature: [view.key, art, track.title, track.artist, facts, day, failed],
-      make: (doc) => factsPanel(doc, view, lines(), failed),
+      make: (doc) => factsPanel(doc, view, lines(), failed, facts?.monthly),
     },
     album: {
-      signature: [view.key, art, track.title, album],
-      make: (doc) => albumPanel(doc, view, /** @type {AlbumInfo} */ (album)),
+      signature: [view.key, art, track.title, album, albumTracks],
+      make: (doc) =>
+        albumPanel(doc, view, /** @type {AlbumInfo} */ (album), albumTracks),
     },
     song: {
-      signature: [song],
-      make: (doc) => songPanel(doc, /** @type {SongInfo} */ (song)),
+      signature: [song, songLabel],
+      make: (doc) => songPanel(doc, /** @type {SongInfo} */ (song), songLabel),
     },
     artistAlbum: {
-      signature: [view.key, art, track.title, artist, album],
-      make: (doc) => artistAlbumView(doc, view, artist, album),
+      signature: [view.key, art, track.title, artist, album, albumTracks],
+      make: (doc) => artistAlbumView(doc, view, artist, album, albumTracks),
     },
     status: {
-      signature: [status],
-      make: (doc) => statusPanel(doc, status),
+      signature: [status, day],
+      make: (doc) => statusPanel(doc, status, epochMs),
+    },
+    history: {
+      signature: [
+        view.key,
+        art,
+        view.state,
+        track.title,
+        track.artist,
+        data.recent?.recent ?? null,
+      ],
+      make: (doc) =>
+        historyPanel(doc, view, parseRecent(data.recent?.recent).tracks),
     },
   };
 }

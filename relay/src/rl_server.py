@@ -36,19 +36,33 @@ from typing import Final, TextIO, cast
 
 import rl_libs  # noqa: F401 - puts the contract, linernotes and the store on sys.path
 import contract
+import rl_control
 import rl_facts
 import rl_health
+import rl_lookup_prefs
+import rl_lyrics_cache
 import rl_net
 import rl_offsets
 import rl_reads
 import rl_record
 import rl_serving
+import rl_supplement
 import store_deadline
 import store_serving
 from rl_reads import EVENT_STREAM, JSON_TYPE
 from rl_resources import CSP, build_frame
 from rl_relay import NOT_NUDGEABLE, NOT_SAVED, TABLE_FULL, UNKNOWN_KEY, Relay
-from rl_routes import LYRICS_OFFSET_PATH, OTHER, SUBMIT_PATH, WRITE_PATHS, route_class
+from rl_routes import (
+    LOOKUP_PREFS_PATH,
+    LYRICS_NEVER_SEARCH_PATH,
+    LYRICS_OFFSET_PATH,
+    OTHER,
+    PLAYER_CONTROL_PATH,
+    SUBMIT_PATH,
+    SUPPLEMENT_PATH,
+    WRITE_PATHS,
+    route_class,
+)
 
 #: The most connections handled at once; one more is closed unanswered. Read when
 #: a server is built, so a test can lower it.
@@ -63,7 +77,6 @@ _HTTP_0_9_WORDS: Final = 2  # an HTTP/0.9 request line: a method and a target
 _TOKEN_PREFIX: Final = "Token "
 #: A `Content-Length` value: ASCII digits only, as the store requires.
 _LENGTH: Final = re.compile(r"[0-9]+")
-_MAX_LENGTH_DIGITS: Final = len(str(contract.MAX_LISTEN_SIZE))
 _LOGGED_METHODS: Final = frozenset({"GET", "POST"})
 #: The answer to each reason `Relay.nudge_lyrics` refuses a nudge.
 _NUDGE_REFUSALS: Final = {
@@ -87,10 +100,12 @@ class RelayServer(rl_serving.BoundedServer):
         *,
         token: str,
         relay: Relay,
-        local_name: str,
+        local_name: str | None,
         static: dict[str, tuple[bytes, str]],
         log: TextIO,
         health: rl_health.StatusBoard | None = None,
+        control_runner: Callable[[rl_control.ControlCommand], rl_control.ControlResult]
+        | None = None,
     ) -> None:
         """Bind `address` (port 0 picks a free one) and hold what every request shares.
 
@@ -112,6 +127,11 @@ class RelayServer(rl_serving.BoundedServer):
         self.facts = rl_facts.FactsTable.for_store(
             relay.tracks.ln_paths, on_problem=relay.tracks.on_problem
         )
+        self.control_runner = (
+            rl_control.execute_command if control_runner is None else control_runner
+        )
+        self.lookup_prefs = relay.lookup_prefs
+        self.lyricsmith_cmd = relay.lyricsmith_cmd
         self.log = log
         super().__init__(address, RelayHandler, max_connections=MAX_CONNECTIONS)
 
@@ -172,7 +192,9 @@ class RelayHandler(store_deadline.DeadlineHandler):
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", CSP)
-        if content_type != EVENT_STREAM and not rl_net.peer_is_loopback(self.peer()):
+        if content_type != EVENT_STREAM and (
+            self.close_connection or not rl_net.peer_is_loopback(self.peer())
+        ):
             self.send_header("Connection", "close")  # no peer keeps an idle slot
 
     def send_bytes(
@@ -190,8 +212,12 @@ class RelayHandler(store_deadline.DeadlineHandler):
         data = json.dumps(payload).encode("utf-8")
         self.send_bytes(status, data, JSON_TYPE, "no-store")
 
-    def answer_error(self, status: HTTPStatus, error: str) -> None:
+    def answer_error(
+        self, status: HTTPStatus, error: str, *, close: bool = False
+    ) -> None:
         """A store-style error body: the code and a fixed message."""
+        if close:
+            self.close_connection = True
         self.send_json(status, {"code": int(status), "error": error})
 
     def parse_request(self) -> bool:
@@ -231,7 +257,9 @@ class RelayHandler(store_deadline.DeadlineHandler):
         target = words[1] if len(words) > 1 else ""
         if target.startswith("/") and not target.startswith("//"):
             return True
-        self.answer_error(HTTPStatus.BAD_REQUEST, "the target must be an absolute path")
+        self.answer_error(
+            HTTPStatus.BAD_REQUEST, "the target must be an absolute path", close=True
+        )
         return False
 
     def do_GET(self) -> None:  # noqa: N802 - the base class's dispatch name
@@ -239,13 +267,15 @@ class RelayHandler(store_deadline.DeadlineHandler):
         if not self.is_origin_form():
             return
         path = self.route()
-        if path in WRITE_PATHS:
+        if path == LOOKUP_PREFS_PATH:
+            rl_lookup_prefs.serve_get_prefs(self)
+        elif path in WRITE_PATHS:
             self.answer_error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
         elif self.read_is_allowed():
             self.serve_read(path)
 
     def do_POST(self) -> None:  # noqa: N802 - the base class's dispatch name
-        """POST: a listen or a lyrics nudge."""
+        """POST: a listen, lyrics nudge, player control, or lookup preference update."""
         if not self.is_origin_form():
             return
         path = self.route()
@@ -253,14 +283,26 @@ class RelayHandler(store_deadline.DeadlineHandler):
             self.submit_listen()
         elif path == LYRICS_OFFSET_PATH:
             self.save_lyrics_offset()
+        elif path == PLAYER_CONTROL_PATH:
+            self.player_control()
+        elif path == LOOKUP_PREFS_PATH:
+            rl_lookup_prefs.serve_post_prefs(self)
+        elif path == LYRICS_NEVER_SEARCH_PATH:
+            rl_lyrics_cache.serve_never_search(self)
+        elif path == SUPPLEMENT_PATH:
+            rl_supplement.serve_supplement(self)
         elif route_class(path) == OTHER:
-            self.answer_error(HTTPStatus.NOT_FOUND, "no such path")
+            self.answer_error(HTTPStatus.NOT_FOUND, "no such path", close=True)
         else:
-            self.answer_error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
+            self.answer_error(
+                HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed", close=True
+            )
 
     def refuse_method(self) -> None:
         """Any method but GET and POST: 405 on every path."""
-        self.answer_error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
+        self.answer_error(
+            HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed", close=True
+        )
 
     def __getattr__(self, name: str) -> Callable[[], None]:
         """Route every other `do_<METHOD>` the base class looks up to `refuse_method`."""
@@ -270,15 +312,15 @@ class RelayHandler(store_deadline.DeadlineHandler):
 
     # --- The write -----------------------------------------------------------------
 
-    def content_length(self) -> int | None:
+    def content_length(self, cap: int = contract.MAX_LISTEN_SIZE) -> int | None:
         """The one all-digit `Content-Length` beside no `Transfer-Encoding`, else None."""
         if self.headers.get("Transfer-Encoding") is not None:
             return None
         lengths = self.headers.get_all("Content-Length") or []
         if len(lengths) != 1 or _LENGTH.fullmatch(lengths[0]) is None:
             return None
-        if len(lengths[0]) > _MAX_LENGTH_DIGITS:
-            return contract.MAX_LISTEN_SIZE + 1  # over the cap, without a huge int()
+        if len(lengths[0]) > len(str(cap)):
+            return cap + 1  # over the cap, without a huge int()
         return int(lengths[0])
 
     def refuse_write(
@@ -290,7 +332,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
         bytes, so it cannot hold a thread by promising a body it never sends.
         """
         if cap is not None:
-            size = self.content_length()
+            size = self.content_length(cap)
             if size is not None and size <= cap:
                 self.rfile.read(size)
         self.close_connection = True
@@ -313,7 +355,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
         """The body, or None after answering a length that is missing, bad, short or over `cap`."""
         was_close = self.close_connection
         self.close_connection = True  # a refused body must never parse as a request
-        size = self.content_length()
+        size = self.content_length(cap)
         if size is None:
             self.answer_error(
                 HTTPStatus.BAD_REQUEST, "a numeric Content-Length is required"
@@ -384,6 +426,10 @@ class RelayHandler(store_deadline.DeadlineHandler):
             return
         self.answer_error(*_NUDGE_REFUSALS[outcome])
 
+    def player_control(self) -> None:
+        """Run one Music.app playback command from the live page or Monitor (item 47)."""
+        rl_control.serve_control(self)
+
     # --- The reads -----------------------------------------------------------------
 
     def read_is_allowed(self) -> bool:
@@ -408,10 +454,12 @@ def make_server(
     bind: str,
     token: str,
     relay: Relay,
-    local_name: str,
+    local_name: str | None,
     static: dict[str, tuple[bytes, str]],
     log: TextIO,
     health: rl_health.StatusBoard | None = None,
+    control_runner: Callable[[rl_control.ControlCommand], rl_control.ControlResult]
+    | None = None,
 ) -> RelayServer:
     """Bind `bind` on `port`, as `open_server` chose it, serving the page's `static`."""
     return RelayServer(
@@ -422,6 +470,7 @@ def make_server(
         static=static,
         log=log,
         health=health,
+        control_runner=control_runner,
     )
 
 

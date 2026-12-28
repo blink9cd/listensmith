@@ -1,0 +1,108 @@
+{
+  "single_with_video": {
+    "listen_type": "single",
+    "payload": [
+      {
+        "listened_at": 1700000000,
+        "track_metadata": {
+          "artist_name": "Pink Floyd",
+          "track_name": "Time",
+          "release_name": "The Dark Side of the Moon",
+          "additional_info": {
+            "submission_client": "listensmith-ytm-chrome",
+            "submission_client_version": "0.1.0",
+            "media_player": "Chrome",
+            "music_service": "music.youtube.com",
+            "music_service_name": "YouTube Music",
+            "ls_media_type": "music",
+            "ls_play_id": "11111111-2222-4333-8444-555555555555",
+            "duration": 413,
+            "origin_url": "https://music.youtube.com/watch?v=JwYX52BP2Sk",
+            "ls_source": "catalog",
+            "ls_catalog_provider": "youtube_music",
+            "ls_catalog_id": "JwYX52BP2Sk",
+            "ls_artwork_url": "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
+            "ls_piece": 1,
+            "duration_played": 205
+          }
+        }
+      }
+    ]
+  },
+  "single_without_video": {
+    "listen_type": "single",
+    "payload": [
+      {
+        "listened_at": 1700000000,
+        "track_metadata": {
+          "artist_name": "Pink Floyd",
+          "track_name": "Time",
+          "additional_info": {
+            "submission_client": "listensmith-ytm-chrome",
+            "submission_client_version": "0.1.0",
+            "media_player": "Chrome",
+            "music_service": "music.youtube.com",
+            "music_service_name": "YouTube Music",
+            "ls_media_type": "music",
+            "ls_play_id": "11111111-2222-4333-8444-555555555555",
+            "ls_piece": 1,
+            "duration_played": 205
+          }
+        }
+      }
+    ]
+  },
+  "playing_now_with_video": {
+    "listen_type": "playing_now",
+    "payload": [
+      {
+        "track_metadata": {
+          "artist_name": "Pink Floyd",
+          "track_name": "Time",
+          "release_name": "The Dark Side of the Moon",
+          "additional_info": {
+            "submission_client": "listensmith-ytm-chrome",
+            "submission_client_version": "0.1.0",
+            "media_player": "Chrome",
+            "music_service": "music.youtube.com",
+            "music_service_name": "YouTube Music",
+            "ls_media_type": "music",
+            "ls_play_id": "11111111-2222-4333-8444-555555555555",
+            "duration": 413,
+            "origin_url": "https://music.youtube.com/watch?v=JwYX52BP2Sk",
+            "ls_source": "catalog",
+            "ls_catalog_provider": "youtube_music",
+            "ls_catalog_id": "JwYX52BP2Sk",
+            "ls_artwork_url": "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
+            "ls_state": "playing",
+            "ls_position_seconds": 42.5,
+            "ls_measured_at": 1700000042.5
+          }
+        }
+      }
+    ]
+  },
+  "playing_now_without_video": {
+    "listen_type": "playing_now",
+    "payload": [
+      {
+        "track_metadata": {
+          "artist_name": "Pink Floyd",
+          "track_name": "Time",
+          "additional_info": {
+            "submission_client": "listensmith-ytm-chrome",
+            "submission_client_version": "0.1.0",
+            "media_player": "Chrome",
+            "music_service": "music.youtube.com",
+            "music_service_name": "YouTube Music",
+            "ls_media_type": "music",
+            "ls_play_id": "11111111-2222-4333-8444-555555555555",
+            "ls_state": "paused",
+            "ls_position_seconds": 0,
+            "ls_measured_at": 1700000050
+          }
+        }
+      }
+    ]
+  }
+}

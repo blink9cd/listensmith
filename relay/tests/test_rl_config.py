@@ -49,6 +49,13 @@ class ConfigTestCase(unittest.TestCase):
             rl_config.load_config(self.home, self.git_run)
         self.assertIn(fragment, str(caught.exception))
 
+    def load_ok(self, text: str) -> rl_config.RelayConfig:
+        """Write `text` and return its loaded config."""
+        self.write_config_text(text)
+        config = rl_config.load_config(self.home, self.git_run)
+        assert config is not None
+        return config
+
     def roots_line(self) -> str:
         """A valid `roots` line naming one absolute folder."""
         root = store_config.toml_string(str(self.home / "Music"))
@@ -85,11 +92,7 @@ class RoundTripTest(ConfigTestCase):
             self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
     def test_the_defaults_fill_what_is_unset(self) -> None:
-        self.write_config_text(
-            self.roots_line() + 'local_name = "invented-mac.local"\n'
-        )
-        config = rl_config.load_config(self.home, self.git_run)
-        assert config is not None
+        config = self.load_ok(self.roots_line() + 'local_name = "invented-mac.local"\n')
         self.assertEqual(config.port, contract.load_defaults().relay_port)
         self.assertEqual(config.idle_after_s, rl_config.DEFAULT_IDLE_AFTER_S)
 
@@ -113,8 +116,10 @@ class WriteRefusalTest(ConfigTestCase):
         self.assertIn(fragment, str(caught.exception))
         self.assertFalse(rl_config.config_path(self.home).exists())
 
-    def test_no_roots(self) -> None:
-        self.assert_write_refused(config_of(self.home, roots=()), "at least one")
+    def test_no_roots_round_trips_for_streaming_only_mode(self) -> None:
+        config = config_of(self.home, roots=())
+        rl_config.write_config(self.home, config, self.git_run)
+        self.assertEqual(rl_config.load_config(self.home, self.git_run), config)
 
     def test_a_root_that_is_not_utf8(self) -> None:
         root = Path("/invented/\udcff")
@@ -150,11 +155,11 @@ class RefusalTest(ConfigTestCase):
     def test_a_relative_root(self) -> None:
         self.assert_refused('roots = ["Music"]\nlocal_name = "a.local"\n', "absolute")
 
-    def test_no_roots(self) -> None:
-        self.assert_refused('roots = []\nlocal_name = "a.local"\n', "roots")
+    def test_no_roots_is_allowed(self) -> None:
+        self.assertEqual(self.load_ok('roots = []\nlocal_name = "a.local"\n').roots, ())
 
-    def test_roots_missing(self) -> None:
-        self.assert_refused('local_name = "a.local"\n', "roots")
+    def test_roots_missing_defaults_to_empty(self) -> None:
+        self.assertEqual(self.load_ok('local_name = "a.local"\n').roots, ())
 
     def test_roots_not_a_list_of_strings(self) -> None:
         self.assert_refused('roots = [1]\nlocal_name = "a.local"\n', "roots")
@@ -171,12 +176,8 @@ class RefusalTest(ConfigTestCase):
     def test_the_edges_of_the_port_range_pass(self) -> None:
         for port in (1024, 49151):
             with self.subTest(port=port):
-                self.write_config_text(
-                    self.roots_line() + f'local_name = "a.local"\nport = {port}\n'
-                )
-                config = rl_config.load_config(self.home, self.git_run)
-                assert config is not None
-                self.assertEqual(config.port, port)
+                text = self.roots_line() + f'local_name = "a.local"\nport = {port}\n'
+                self.assertEqual(self.load_ok(text).port, port)
 
     def test_the_stores_default_port(self) -> None:
         port = contract.load_defaults().store_port
@@ -228,8 +229,8 @@ class RefusalTest(ConfigTestCase):
                     "local_name",
                 )
 
-    def test_local_name_missing(self) -> None:
-        self.assert_refused(self.roots_line(), "local_name")
+    def test_local_name_missing_defaults_to_none(self) -> None:
+        self.assertIsNone(self.load_ok(self.roots_line()).local_name)
 
     def test_idle_windows_refused(self) -> None:
         for seconds in (59, 86401):
@@ -243,13 +244,10 @@ class RefusalTest(ConfigTestCase):
     def test_the_edges_of_the_idle_window_pass(self) -> None:
         for seconds in (60, 86400):
             with self.subTest(seconds=seconds):
-                self.write_config_text(
-                    self.roots_line()
-                    + f'local_name = "a.local"\nidle_after_seconds = {seconds}\n'
+                line = f'local_name = "a.local"\nidle_after_seconds = {seconds}\n'
+                self.assertEqual(
+                    self.load_ok(self.roots_line() + line).idle_after_s, seconds
                 )
-                config = rl_config.load_config(self.home, self.git_run)
-                assert config is not None
-                self.assertEqual(config.idle_after_s, seconds)
 
     def test_wrong_types(self) -> None:
         cases = (
@@ -278,6 +276,10 @@ class RefusalTest(ConfigTestCase):
         path.mkdir(parents=True)
         with self.assertRaises(rl_config.RelayConfigError):
             rl_config.load_config(self.home, self.git_run)
+        path.rmdir()
+        path.write_bytes(b" " * (rl_config.MAX_CONFIG_BYTES + 1))
+        with self.assertRaises(rl_config.RelayConfigError):
+            rl_config.load_config(self.home, self.git_run)
 
 
 class BindTest(ConfigTestCase):
@@ -291,9 +293,7 @@ class BindTest(ConfigTestCase):
             rl_config.bind_address("invented-mac.local")
 
     def test_unset_is_every_interface(self) -> None:
-        self.write_config_text(self.roots_line() + 'local_name = "a.local"\n')
-        config = rl_config.load_config(self.home, self.git_run)
-        assert config is not None
+        config = self.load_ok(self.roots_line() + 'local_name = "a.local"\n')
         self.assertEqual(config.bind, rl_config.EVERY_INTERFACE)
 
     def test_the_installed_bind_is_127_0_0_1_or_every_interface_only(self) -> None:

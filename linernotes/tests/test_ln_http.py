@@ -96,8 +96,29 @@ class PacedTest(unittest.TestCase):
         fetch("https://musicbrainz.org/ws/2/a", 1.0)
         clock[0] += 0.25
         fetch("https://musicbrainz.org/ws/2/b", 1.0)
-        fetch("https://en.wikipedia.org/w/api.php", 1.0)  # other hosts never wait
+        fetch("https://itunes.apple.com/lookup?id=1", 1.0)  # non-paced hosts never wait
         self.assertEqual(slept, [0.75])
+
+    def test_wikimedia_waits_half_second_between_calls(self) -> None:
+        clock = [200.0]
+        slept: list[float] = []
+
+        def sleep(s: float) -> None:
+            slept.append(s)
+            clock[0] += s
+
+        fetch = ln_http.paced(
+            lambda u, t: b"{}",
+            clock=lambda: clock[0],
+            sleep=sleep,
+            last_sent=_ln_fixtures.MemoryRecord(),
+        )
+        fetch("https://www.wikidata.org/w/api.php?action=wbgetentities", 1.0)
+        clock[0] += 0.25
+        fetch("https://en.wikipedia.org/w/api.php?action=query", 1.0)
+        clock[0] += 1.0
+        fetch("https://upload.wikimedia.org/wikipedia/commons/a.jpg", 1.0)
+        self.assertEqual(slept, [0.25])
 
     def test_no_wait_once_the_interval_has_passed(self) -> None:
         clock = [0.0]
@@ -207,11 +228,36 @@ class BusyRetryTest(BusyRetryCase):
         # A Retry-After of 0 waits nothing itself, so the pace's whole interval is kept.
         self.assertEqual(self.slept, [ln_http.MUSICBRAINZ_INTERVAL_S])
 
+    def test_wikimedia_429_and_503_are_tried_again_with_backoff(self) -> None:
+        for url, status in (
+            ("https://www.wikidata.org/w/api.php", 429),
+            ("https://en.wikipedia.org/w/api.php", 503),
+            ("https://upload.wikimedia.org/wikipedia/commons/a.jpg", 429),
+        ):
+            with self.subTest(url=url, status=status):
+                self.setUp()
+                answer = busy(status, "3")
+                self.answers = [answer]
+                self.assertEqual(self.paced()(url, 1.0), b"{}")
+                self.assertTrue(closed(answer))
+                self.assertEqual(len(self.calls), 2)
+                self.assertEqual(self.slept, [3.0])
+
+    def test_wikimedia_busy_raises_after_retries_exhausted(self) -> None:
+        self.answers = [busy(429) for _ in range(len(ln_http.BUSY_RETRY_WAITS_S) + 1)]
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.paced()("https://www.wikidata.org/w/api.php", 1.0)
+        caught.exception.close()
+        self.assertEqual(caught.exception.code, 429)
+        self.assertEqual(self.slept, list(ln_http.BUSY_RETRY_WAITS_S))
+        self.assertEqual(len(self.calls), len(ln_http.BUSY_RETRY_WAITS_S) + 1)
+
     def test_other_statuses_and_other_hosts_are_not_tried_again(self) -> None:
         for url, error in (
             ("https://musicbrainz.org/ws/2/a", busy(404)),
             ("https://musicbrainz.org/ws/2/a", busy(403)),
-            ("https://en.wikipedia.org/w/api.php", busy(503)),
+            ("https://www.wikidata.org/w/api.php", busy(403)),
+            ("https://itunes.apple.com/lookup?id=1", busy(503)),
         ):
             with self.subTest(url=url, status=error.code):
                 self.setUp()
@@ -340,6 +386,22 @@ class UserAgentTest(unittest.TestCase):
             agent = ln_http.user_agent(pyproject)
         self.assertEqual(agent, "listensmith-linernotes/9.9.9-reader")
         reader.assert_called_once_with(pyproject)
+
+    def test_contact_is_appended_when_non_empty_and_sanitized(self) -> None:
+        pyproject = PROJECT / "pyproject.toml"
+        with mock.patch.object(contract, "project_version", return_value="1.0.0"):
+            self.assertEqual(
+                ln_http.user_agent(pyproject, contact="https://example.org/app"),
+                "listensmith-linernotes/1.0.0 (https://example.org/app)",
+            )
+            self.assertEqual(
+                ln_http.user_agent(pyproject, contact="   "),
+                "listensmith-linernotes/1.0.0",
+            )
+            self.assertEqual(
+                ln_http.user_agent(pyproject, contact="a\rb\n(c)"),
+                "listensmith-linernotes/1.0.0 (ab(c))",
+            )
 
 
 class IsImageTest(unittest.TestCase):

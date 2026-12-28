@@ -26,6 +26,7 @@ from typing import Final
 import ic_libs  # noqa: F401 - first: puts the shared libraries below on sys.path
 import atomic_write  # noqa: E402 - on sys.path once ic_libs is imported
 import ic_art  # noqa: E402 - beside this module
+import ic_menu  # noqa: E402 - beside this module
 import inkscape_locate  # noqa: E402 - on sys.path once ic_libs is imported
 from swgate_model import RunFn  # noqa: E402 - on sys.path once ic_libs is imported
 
@@ -51,6 +52,17 @@ _APP_OUTPUTS: Final[dict[ic_art.App, tuple[str, str]]] = {
     "monitor": ("projects/listensmith/monitor/icon", "app-icon"),
     "relay": ("projects/listensmith/relay/icon", "app-icon"),
     "launcher": ("projects/listensmith/monitor/icon", "launcher-icon"),
+    "podcasts": ("projects/listensmith/podcasts_adapter/icon", "app-icon"),
+    "tray": ("projects/listensmith/tray/icon", "app-icon"),
+    "lyricsmith": ("projects/lyricsmith/dock/icon", "app-icon"),
+    "tagsmith": ("projects/tagsmith/dock/icon", "app-icon"),
+    "albumsmith": ("projects/albumsmith/dock/icon", "app-icon"),
+}
+#: The unbadged apps' menu icons, the SVG outputs with no small twin.
+MENU_TARGETS: Final[dict[ic_art.Unbadged, str]] = {
+    "lyricsmith": "projects/lyricsmith/dock/icon/menu-icon.svg",
+    "tagsmith": "projects/tagsmith/dock/icon/menu-icon.svg",
+    "albumsmith": "projects/albumsmith/dock/icon/menu-icon.svg",
 }
 
 #: The eight bytes every PNG opens with.
@@ -95,6 +107,8 @@ def svg_targets() -> dict[str, str]:
     for app, (folder, stem) in _APP_OUTPUTS.items():
         targets[f"{folder}/{stem}.svg"] = ic_art.app_icon_svg(app, small=False)
         targets[f"{folder}/{stem}-small.svg"] = ic_art.app_icon_svg(app, small=True)
+    for app, path in MENU_TARGETS.items():
+        targets[path] = ic_menu.menu_icon_svg(app)
     return targets
 
 

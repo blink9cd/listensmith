@@ -25,7 +25,7 @@ from typing import Final
 import rl_libs  # noqa: F401 - puts linernotes' src/ on sys.path before ln_read
 import rl_events
 from ln_read import ArtistInfo
-from rl_types import Line, Lyrics, TimedLyrics
+from rl_types import Line, Lyrics, TimedLyrics, Word
 
 
 #: The page's own policy: everything from the relay, nothing from anywhere else, and no
@@ -51,6 +51,9 @@ STATIC_FILES: Final = (
     "views.css",
     "tile_views.css",
     "picker.css",
+    "controls.css",
+    "lyrics_polish.css",
+    "history_views.css",
     # The tab's icon and the home-screen icon from icons/'s outputs.
     "icon.svg",
     "apple-touch-icon.png",
@@ -68,6 +71,8 @@ STATIC_FILES: Final = (
     "page/lyrics_header.js",
     "page/timer.js",
     "page/art_hold.js",
+    "page/palette.js",
+    "page/art_theme.js",
     "page/cover_view.js",
     "page/lyrics_chrome.js",
     "page/lyrics_pane.js",
@@ -78,11 +83,14 @@ STATIC_FILES: Final = (
     "page/idle_wall.js",
     "page/layouts.js",
     "page/checks.js",
+    "page/when.js",
+    "page/sparkline.js",
     "page/facts.js",
     "page/album.js",
     "page/album_view.js",
     "page/song.js",
     "page/status.js",
+    "page/history.js",
     "page/answer_keepers.js",
     "page/lyrics_slot.js",
     "page/lyrics_over.js",
@@ -92,6 +100,8 @@ STATIC_FILES: Final = (
     "page/picker_drawings.js",
     "page/setup_store.js",
     "page/copy_link.js",
+    "page/scrub.js",
+    "page/controls.js",
     "page/picker.js",
     "page/build.js",
     "page/stream.js",
@@ -140,13 +150,37 @@ def build_frame(static: Mapping[str, tuple[bytes, str]]) -> bytes:
     return rl_events.frame_event(BUILD_EVENT, {"id": build_id(static)})
 
 
+def _word_json(word: Word) -> dict[str, object]:
+    """One stamped word, omitting default fields so `.lrc` JSON stays compact."""
+    item: dict[str, object] = {"ms": word.ms, "text": word.text}
+    if word.end is not None:
+        item["end"] = word.end
+    if not word.space:
+        item["space"] = False
+    return item
+
+
 def line_json(line: Line) -> dict[str, object]:
-    """One timed line: its start, its text, and each stamped word's start and text."""
-    return {
+    """One timed line: its start, its text, words, and optional TTML metadata."""
+    item: dict[str, object] = {
         "ms": line.ms,
         "text": line.text,
-        "words": [{"ms": word.ms, "text": word.text} for word in line.words],
+        "words": [_word_json(word) for word in line.words],
     }
+    if line.end is not None:
+        item["end"] = line.end
+    if line.side is not None:
+        item["side"] = line.side
+    if line.bg is not None:
+        bg: dict[str, object] = {
+            "ms": line.bg.ms,
+            "text": line.bg.text,
+            "words": [_word_json(word) for word in line.bg.words],
+        }
+        if line.bg.end is not None:
+            bg["end"] = line.bg.end
+        item["bg"] = bg
+    return item
 
 
 def lyrics_json(lyrics: Lyrics) -> dict[str, object]:

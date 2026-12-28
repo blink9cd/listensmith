@@ -43,11 +43,16 @@ class FakeWorker:
 
     def __init__(self) -> None:
         self.seeds: list[ArtistSeed] = []
+        self.tasks: list[tuple[str, Callable[[], None]]] = []
         self.accept = True
         self.stopped = 0
 
     def submit(self, seed: ArtistSeed) -> bool:
         self.seeds.append(seed)
+        return self.accept
+
+    def submit_task(self, key: str, work: Callable[[], None]) -> bool:
+        self.tasks.append((key, work))
         return self.accept
 
     def stop(self) -> None:

@@ -109,7 +109,7 @@ class ServerCase(unittest.TestCase):
         text = self.log.getvalue()
         self.assertNotIn(self.token, text)
         self.assertNotIn(ARTIST, text)
-        self.assertNotIn(store_ingest.FOREIGN_MESSAGE, text)
+        self.assertNotIn(store_ingest.PLAYING_NOW_MESSAGE, text)
 
 
 class SubmitTest(ServerCase):
@@ -165,21 +165,38 @@ class SubmitTest(ServerCase):
         self.assertIn(b" 401 ", b"".join(chunks).split(b"\r\n")[0])
         self.assertEqual(self.stored(), 0)
 
-    def test_a_foreign_listen_is_400_with_the_finding(self) -> None:
-        foreign = fixtures.listen(play_id=PLAY_B, artist=ARTIST)
-        del fixtures.info_of(foreign)["ls_play_id"]
-        del fixtures.info_of(foreign)["ls_piece"]  # the contract ties it to a play ID
-        status, payload = self.submit(fixtures.record(foreign))
+    def test_a_foreign_listen_is_accepted_with_200(self) -> None:
+        foreign: dict[str, object] = {
+            "listened_at": 1793000000,
+            "track_metadata": {
+                "artist_name": ARTIST,
+                "track_name": "Harbor Lights at Noon",
+                "additional_info": {"media_player": "Navidrome"},
+            },
+        }
+        status, payload = self.submit(fixtures.record(foreign, listen_type="single"))
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload, {"status": "ok", "accepted": 1, "repeats": 0, "conflicts": 0}
+        )
+        self.assertEqual(self.stored(), 1)
+
+    def test_an_invalid_listen_is_400_with_findings(self) -> None:
+        invalid = fixtures.listen(play_id=PLAY_B, artist=ARTIST)
+        metadata = invalid["track_metadata"]
+        assert isinstance(metadata, dict)
+        del metadata["track_name"]
+        status, payload = self.submit(fixtures.record(invalid))
         self.assertEqual(status, 400)
         self.assertEqual(payload["error"], "invalid listen record")
         findings = payload["findings"]
         assert isinstance(findings, list)
-        self.assertIn(
-            {
-                "path": "payload/0/track_metadata/additional_info/ls_play_id",
-                "message": store_ingest.FOREIGN_MESSAGE,
-            },
-            findings,
+        self.assertTrue(
+            any(
+                f["path"] == "payload/0/track_metadata"
+                and "track_name" in str(f["message"])
+                for f in findings
+            )
         )
         self.assertEqual(self.stored(), 0)
 

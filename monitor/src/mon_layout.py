@@ -32,9 +32,19 @@ import mk_layout
 
 #: The layout file, beside this module's ``src/`` folder.
 LAYOUT_FILE: Final = Path(__file__).resolve().parents[1] / "layout.json"
-#: The Monitor's one layout key beyond the kit's base: the store's write token, which the
-#: app reads for a lyrics nudge, a path under the home a caller names.
-APP_PATH_KEYS: Final = frozenset({"token_file"})
+#: The Monitor's layout keys beyond the kit's base: the store's write token and the
+#: optional Spotify and Podcasts adapters' launchd plists, status files, and bundle path,
+#: all home-relative paths.
+APP_PATH_KEYS: Final = frozenset(
+    {
+        "token_file",
+        "spotify_plist",
+        "spotify_status_file",
+        "podcasts_plist",
+        "podcasts_status_file",
+        "podcasts_app_bundle",
+    }
+)
 #: The one settings format the app reads. The optional `scrobbler` key needs no new
 #: format: a file holding it reads as before, and install writes the settings only once
 #: the new app is in place, so no app that requires the key ever reads a file without it.
@@ -64,13 +74,50 @@ class Settings:
 
 
 def layout_keys() -> frozenset[str]:
-    """Every key the Monitor's layout file holds: the kit's base keys and its own."""
-    return mk_layout.BASE_KEYS | APP_PATH_KEYS
+    """Every key the Monitor's layout file holds: the kit's base, optional, and its own."""
+    return mk_layout.BASE_KEYS | mk_layout.OPTIONAL_KEYS | APP_PATH_KEYS
 
 
 def load_layout(path: Path = LAYOUT_FILE) -> mk_layout.Layout:
-    """The Monitor's layout, read and checked by the kit; `token_file` is an extra."""
+    """The Monitor's layout, read and checked by the kit; extras include token and Spotify."""
     return mk_layout.load_layout(path, path_keys=APP_PATH_KEYS)
+
+
+def spotify_plist_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Spotify adapter's launchd plist path under ``home``."""
+    return home / layout.extras["spotify_plist"]
+
+
+def spotify_status_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Spotify adapter's ``status.json`` path under ``home``."""
+    return home / layout.extras["spotify_status_file"]
+
+
+def spotify_installed(home: Path, layout: mk_layout.Layout) -> bool:
+    """Return True when the optional Spotify adapter's launchd plist is present."""
+    plist = spotify_plist_path(home, layout)
+    return plist.exists() or plist.is_symlink()
+
+
+def podcasts_plist_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Podcasts adapter's launchd plist path under ``home``."""
+    return home / layout.extras["podcasts_plist"]
+
+
+def podcasts_status_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Podcasts adapter's ``status.json`` path under ``home``."""
+    return home / layout.extras["podcasts_status_file"]
+
+
+def podcasts_app_bundle_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Podcasts adapter's ``.app`` bundle path under ``home``."""
+    return home / layout.extras["podcasts_app_bundle"]
+
+
+def podcasts_installed(home: Path, layout: mk_layout.Layout) -> bool:
+    """Return True when the optional Podcasts adapter's launchd plist is present."""
+    plist = podcasts_plist_path(home, layout)
+    return plist.exists() or plist.is_symlink()
 
 
 def relay_url(port: int) -> str:

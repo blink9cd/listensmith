@@ -1,0 +1,164 @@
+{
+ "another fails": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist b14e378a03602969 7170833b",
+     "artist aca96449692f3d3f 7170833b",
+     "artist a343315686a99161 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "due again": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist aca96449692f3d3f 7170833b",
+     "artist a343315686a99161 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "first due": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist 186c3ce144e4fdd7 7170833b",
+     "artist aca96449692f3d3f 7170833b",
+     "artist a343315686a99161 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "it fails anew": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist a343315686a99161 7170833b",
+     "artist b14e378a03602969 7170833b",
+     "artist aca96449692f3d3f 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "newest settled": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist aca96449692f3d3f 7170833b",
+     "artist a343315686a99161 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "one settled": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist b14e378a03602969 7170833b",
+     "artist aca96449692f3d3f 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "other reason": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist a343315686a99161 e34e5697",
+     "artist b14e378a03602969 7170833b",
+     "artist aca96449692f3d3f 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "1 failed artist known only from the albums folder is past its retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ },
+ "retried": {
+  "exit_code": 0,
+  "format": 1,
+  "reasons": [],
+  "rows": [],
+  "standing": [
+   "artist aca96449692f3d3f 7170833b",
+   "artist a343315686a99161 7170833b"
+  ],
+  "summary": "healthy",
+  "tool": "linernotes",
+  "verdict": "healthy"
+ },
+ "second due": {
+  "exit_code": 1,
+  "format": 1,
+  "reasons": [
+   {
+    "causes": [
+     "artist 186c3ce144e4fdd7 7170833b",
+     "artist aca96449692f3d3f 7170833b",
+     "artist a343315686a99161 7170833b"
+    ],
+    "kind": "needs attention",
+    "text": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request"
+   }
+  ],
+  "rows": [],
+  "summary": "2 failed artists known only from the albums folder are past their retry time; Claude can retry them on request",
+  "tool": "linernotes",
+  "verdict": "needs attention"
+ }
+}

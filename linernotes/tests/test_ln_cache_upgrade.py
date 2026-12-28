@@ -459,5 +459,40 @@ class FailedUpgradeTest(UpgradeCase):
         )
 
 
+class Schema8UpgradeTest(UpgradeCase):
+    """Schema 8 adds catalog_provider and artwork_url columns to covers."""
+
+    def test_schema_7_cache_gains_provider_and_artwork_columns(self) -> None:
+        self.assertEqual(ln_cache.SCHEMA_VERSION, 8)
+        raw = self.old(7)
+        raw.execute("DROP TABLE covers")
+        raw.execute(
+            "CREATE TABLE covers(key TEXT PRIMARY KEY, artist TEXT, album TEXT, "
+            "catalog_id TEXT, state TEXT NOT NULL CHECK (state IN ('held','review','failed')), "
+            "file TEXT, source_url TEXT, reason TEXT, fetched_at INTEGER NOT NULL, "
+            "attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER)"
+        )
+        raw.execute(
+            "INSERT INTO covers(key, artist, album, catalog_id, state, file, fetched_at) "
+            "VALUES('catalog-1', 'A', 'B', '1', 'held', 'catalog-1.jpg', ?)",
+            (NOW,),
+        )
+        conn = self.reopen()
+        self.assertEqual(ln_cache.get_meta(conn, "schema_version"), "8")
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(covers)")}
+        self.assertTrue({"catalog_provider", "artwork_url"} <= cols)
+        ln_cache.mark_cover_failed(
+            conn, key="catalog-spotify-0123456789abcdef", reason="timeout",
+            now=NOW - 2 * ln_cache.RETRY_FIRST_S, artist="A", album="B",
+            catalog_id="sp1", catalog_provider="spotify",
+            artwork_url="https://i.scdn.co/image/x",
+        )  # fmt: skip
+        due = ln_cache.due_failures(conn, NOW)
+        self.assertEqual(
+            (due[0].catalog_provider, due[0].artwork_url),
+            ("spotify", "https://i.scdn.co/image/x"),
+        )
+
+
 if __name__ == "__main__":  # pragma: no cover - direct entry
     unittest.main()

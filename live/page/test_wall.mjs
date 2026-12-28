@@ -16,6 +16,7 @@ import {
   driftAt,
   gridFor,
   lastPlayed,
+  parseRecent,
   recentKeys,
   rowWidth,
   shownCount,
@@ -233,4 +234,77 @@ test("no last listen, or a malformed one, draws no caption", () => {
   assert.equal(lastPlayed({ last: { ...last, ago_seconds: "1" } }, 0), null);
   assert.equal(lastPlayed({ last: { ...last, ago_seconds: -1 } }, 0), null);
   assert.equal(lastPlayed({ last: null }, 0), null);
+});
+
+test("parseRecent parses albums, last, and optional tracks cleanly", () => {
+  const parsed = parseRecent({
+    albums: [{ key: "k_1" }, { key: "" }],
+    last: { title: "Glass Harbor", artist: "Mara Vell", ago_seconds: 120 },
+    tracks: [
+      {
+        title: "Glass Harbor",
+        artist: "Mara Vell",
+        album: "Tide Tables",
+        ago_seconds: 120,
+        cover_key: "k_1",
+      },
+      {
+        title: "Paper Boats",
+        artist: "North Pier",
+        album: null,
+        ago_seconds: 0,
+        cover_key: null,
+      },
+    ],
+  });
+  assert.deepEqual(parsed.albums, ["k_1"]);
+  assert.deepEqual(parsed.last, {
+    ago: "Last played 2 min ago",
+    title: "Glass Harbor",
+    artist: "Mara Vell",
+  });
+  assert.deepEqual(parsed.tracks, [
+    {
+      title: "Glass Harbor",
+      artist: "Mara Vell",
+      album: "Tide Tables",
+      agoSeconds: 120,
+      coverKey: "k_1",
+    },
+    {
+      title: "Paper Boats",
+      artist: "North Pier",
+      album: null,
+      agoSeconds: 0,
+      coverKey: null,
+    },
+  ]);
+});
+
+test("parseRecent skips malformed track entries and defaults tracks to []", () => {
+  assert.deepEqual(parseRecent(recent.few).tracks, []);
+  assert.deepEqual(parseRecent({ tracks: "not-an-array" }).tracks, []);
+  assert.deepEqual(parseRecent(null), { albums: [], last: null, tracks: [] });
+  const mixed = parseRecent({
+    tracks: [
+      null,
+      "bad",
+      { title: "", artist: "A", ago_seconds: 10 },
+      { title: "T", artist: "", ago_seconds: 10 },
+      { title: "T", artist: "A", ago_seconds: -5 },
+      { title: "T", artist: "A", ago_seconds: Number.NaN },
+      { title: "T", artist: "A", ago_seconds: Number.POSITIVE_INFINITY },
+      { title: "T", artist: "A", ago_seconds: "10" },
+      { title: "Good", artist: "Artist", ago_seconds: 45 },
+    ],
+  });
+  assert.deepEqual(mixed.tracks, [
+    {
+      title: "Good",
+      artist: "Artist",
+      album: null,
+      agoSeconds: 45,
+      coverKey: null,
+    },
+  ]);
 });

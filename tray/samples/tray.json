@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "built": "2026-12-26T18:00:00Z",
+  "stale_after_minutes": 15,
+  "items": [
+    {
+      "severity": "info",
+      "text": "Store is paused (disabled)"
+    },
+    {
+      "severity": "finding",
+      "text": "New player: ExamplePlayer.exe (\"Example Track\" by Example Artist)"
+    }
+  ]
+}

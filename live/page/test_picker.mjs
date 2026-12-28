@@ -20,7 +20,7 @@ import {
   pickerButton,
   startPicker,
 } from "./picker.js";
-import { CELLS_KEY, SWAPS_KEY } from "./setup_store.js";
+import { CELLS_KEY, DISPLAY_KEY, SWAPS_KEY } from "./setup_store.js";
 
 const PAGE = "http://192.0.2.10:8710/live/";
 
@@ -243,6 +243,7 @@ test("tapping a cell lists the views, its own marked, others' left out", () => {
     "Recent wall",
     "Status",
     "Song",
+    "History",
   ]);
   assert.deepEqual(current(views), ["Cover"]);
 });
@@ -373,7 +374,7 @@ test("pickerButton's hide cancels its wait, and a click opens", () => {
   assert.equal(opened, 1);
 });
 
-test("a tap on the page reports, but one in the lyrics pane is the pane's", () => {
+test("a tap on the page reports, but lyrics pane and time bar are ignored", () => {
   const { dom, root } = makeRoot();
   const doc = dom.window.document;
   const cover = doc.createElement("section");
@@ -381,7 +382,9 @@ test("a tap on the page reports, but one in the lyrics pane is the pane's", () =
   pane.className = "lyrics-pane";
   const line = doc.createElement("p");
   pane.append(line);
-  root.append(cover, pane);
+  const bar = doc.createElement("div");
+  bar.className = "time-bar";
+  root.append(cover, pane, bar);
   let taps = 0;
   listenTaps(root, () => {
     taps += 1;
@@ -389,5 +392,106 @@ test("a tap on the page reports, but one in the lyrics pane is the pane's", () =
   cover.click();
   root.click();
   line.click();
+  bar.click();
   assert.equal(taps, 2);
+});
+
+const DEFAULT_PREFS = {
+  adaptiveColor: true,
+  ambientBackdrop: true,
+  vinylSleeve: false,
+  karaokeFill: false,
+  focusLyrics: false,
+  visualStats: true,
+};
+
+test("display() returns defaults when storage is empty, and reads stored values", () => {
+  const { started } = picker();
+  assert.deepEqual(started.display(), DEFAULT_PREFS);
+  // Returns a fresh copy so callers cannot mutate internal state.
+  started.display().vinylSleeve = true;
+  assert.deepEqual(started.display(), DEFAULT_PREFS);
+
+  const storedPrefs = {
+    ...DEFAULT_PREFS,
+    adaptiveColor: false,
+    vinylSleeve: true,
+    karaokeFill: true,
+    focusLyrics: true,
+  };
+  const storage = memoryStorage({ [DISPLAY_KEY]: JSON.stringify(storedPrefs) });
+  const fromStore = picker({ storage });
+  assert.deepEqual(fromStore.started.display(), storedPrefs);
+});
+
+test("opening the picker renders Display toggles with accurate aria-pressed", () => {
+  const { doc, started } = picker();
+  open(doc, started);
+  const section = doc.querySelector(".picker .picker-display");
+  assert.notEqual(section, null);
+  const toggles = buttons(doc, "picker-toggle");
+  assert.deepEqual(toggles.map(text), [
+    "Adaptive colors",
+    "Ambient backdrop",
+    "Vinyl sleeve",
+    "Karaoke fill",
+    "Focus lyrics",
+    "Visual stats",
+  ]);
+  assert.deepEqual(
+    toggles.map((b) => b.getAttribute("aria-pressed")),
+    ["true", "true", "false", "false", "false", "true"],
+  );
+  for (const toggle of toggles) {
+    assert.equal(toggle.type, "button");
+  }
+  assert.equal(doc.querySelector("[style]"), null);
+
+  const storage = memoryStorage({
+    [DISPLAY_KEY]: JSON.stringify({
+      adaptiveColor: false,
+      ambientBackdrop: false,
+      vinylSleeve: true,
+      karaokeFill: true,
+      focusLyrics: true,
+      visualStats: false,
+    }),
+  });
+  const saved = picker({ storage });
+  open(saved.doc, saved.started);
+  assert.deepEqual(
+    buttons(saved.doc, "picker-toggle").map((b) =>
+      b.getAttribute("aria-pressed"),
+    ),
+    ["false", "false", "true", "true", "true", "false"],
+  );
+});
+
+test("clicking a display toggle flips state, stores, redraws, and keeps focus", () => {
+  const { doc, started, seams, storage } = picker();
+  open(doc, started);
+  const queryBefore = seams.query;
+  const checkToggle = (index, expected, pressed, redraws) => {
+    buttons(doc, "picker-toggle")[index].click();
+    assert.deepEqual(started.display(), expected);
+    assert.deepEqual(JSON.parse(storage.items.get(DISPLAY_KEY)), expected);
+    assert.equal(seams.redraws, redraws);
+    assert.equal(doc.activeElement, buttons(doc, "picker-toggle")[index]);
+    assert.equal(
+      buttons(doc, "picker-toggle")[index].getAttribute("aria-pressed"),
+      pressed,
+    );
+    assert.equal(seams.query, queryBefore);
+  };
+  const afterVinyl = { ...DEFAULT_PREFS, vinylSleeve: true };
+  checkToggle(2, afterVinyl, "true", 1);
+  assert.equal(doc.querySelector("[style]"), null);
+  const afterKaraoke = { ...afterVinyl, karaokeFill: true };
+  checkToggle(3, afterKaraoke, "true", 2);
+  const afterFocus = { ...afterKaraoke, focusLyrics: true };
+  checkToggle(4, afterFocus, "true", 3);
+  const afterAdaptive = { ...afterFocus, adaptiveColor: false };
+  checkToggle(0, afterAdaptive, "false", 4);
+  const afterStats = { ...afterAdaptive, visualStats: false };
+  checkToggle(5, afterStats, "false", 5);
 });

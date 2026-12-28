@@ -7,10 +7,13 @@ file, through `mon_layout` here and through constants a Swift test holds equal t
 there.
 
 The commands are ``version``, ``build``, ``install``, ``uninstall``, ``enable``,
-``disable``, and ``status``; what each does is in ``monitor.md`` and in the modules under
+``disable``, ``status``, ``doctor``, ``configure``, ``ack``, and ``unack``; what each does
+is in ``monitor.md`` and in the modules under
 ``src/`` that hold it: `mon_bundle` (the build's options), `mon_agent` (the settings and
-install), `mon_status` (status, its JSON form, and the session check), `mon_layout` (the
-layout and the settings), and `mon_libs` (the library lookup, the kit's included); the
+install), `mon_status` (status, its JSON form, and the session check), `mon_doctor`
+(preflight checks and atomic settings updates), `mon_ack` (shared health acknowledgments),
+`mon_layout` (the layout and the settings), and `mon_libs` (the library lookup, the kit's
+included); the
 build, install, uninstall, own-agent switch (`mk_switch`), and the agent and app checks
 are the kit's (`menubar_kit`, at the repository root), found as `mon_libs` explains. A refusal is one
 ``ERROR:`` line and exit 2; a build, sign, or launchd step that fails, or any other
@@ -44,12 +47,15 @@ import launchd_agent  # noqa: E402 - on sys.path once mon_libs is imported
 import mk_agent  # noqa: E402 - on sys.path once mon_libs is imported
 import mk_layout  # noqa: E402 - on sys.path once mon_libs is imported
 import mk_switch  # noqa: E402 - on sys.path once mon_libs is imported
+import mon_ack  # noqa: E402 - on sys.path above
 import mon_agent  # noqa: E402 - on sys.path above
 import mon_bundle  # noqa: E402 - on sys.path above
+import mon_doctor  # noqa: E402 - on sys.path above
 import mon_layout  # noqa: E402 - on sys.path above
 import mon_status  # noqa: E402 - on sys.path above
 import stdio_utf8  # noqa: E402 - on sys.path once mon_libs is imported
 import store_agent_env  # noqa: E402 - on sys.path once mon_libs is imported
+import store_report  # noqa: E402 - on sys.path once mon_libs is imported
 
 #: The layout file every command reads; a test points it elsewhere.
 LAYOUT_FILE: Path = mon_layout.LAYOUT_FILE
@@ -74,7 +80,8 @@ _EPILOG: Final = (
     "status, healthy; 1 a build, sign, verify, launchd, or file-system step that "
     "failed, an installed app not confirmed running, or, for status, needs attention; "
     "2 could not "
-    "run or refused, or, for status, cannot judge, not installed included; for enable "
+    "run or refused, or, for status, cannot judge, not installed included; 75 status only ran out of "
+    "time; for enable "
     "and disable, 0 switched and 2 could not. A switched-off app's status is off, "
     "exit 0; turn it back on with enable."
 )
@@ -160,13 +167,45 @@ def run_status(args: argparse.Namespace, host: HostSource) -> int:
         for line in _session_lines(built):
             print(line, file=built.out)
         return 0
-    report = mon_status.gather_status(built, mon_layout.load_layout(LAYOUT_FILE))
+    # A program that reads the JSON gives the command a limit; a person can wait.
+    budget_s = store_report.JSON_BUDGET_S if args.json else None
+    layout = mon_layout.load_layout(LAYOUT_FILE)
+    report = mon_status.gather_status(built, layout, budget_s=budget_s)
     if args.json:
         print(json.dumps(mon_status.report_json(report)), file=built.out)
         return report.exit_code
     for line in mon_status.format_lines(report):
         print(line, file=built.out)
     return report.exit_code
+
+
+def run_doctor(args: argparse.Namespace, host: HostSource) -> int:
+    """Run Monitor preflight checks against settings.json; exit 0 ok, 1 fail."""
+    built = host()
+    layout = mon_layout.load_layout(LAYOUT_FILE)
+    return mon_doctor.run_doctor(args, built.home, built.out, built.err, layout=layout)
+
+
+def run_configure(args: argparse.Namespace, host: HostSource) -> int:
+    """Merge supplied options into settings.json, validate, and write atomically."""
+    built = host()
+    layout = mon_layout.load_layout(LAYOUT_FILE)
+    return mon_doctor.run_configure(
+        args, built.home, built.out, built.err, layout=layout
+    )
+
+
+def run_ack(args: argparse.Namespace, host: HostSource) -> int:
+    """List or record health-problem acknowledgments in shared acks.json."""
+    built = host()
+    layout = mon_layout.load_layout(LAYOUT_FILE)
+    return mon_ack.run_ack(args, built.home, built.out, built.err, layout=layout)
+
+
+def run_unack(args: argparse.Namespace, host: HostSource) -> int:
+    """Remove one or all acknowledgments from shared acks.json."""
+    built = host()
+    return mon_ack.run_unack(args, built.home, built.out, built.err)
 
 
 def _session_lines(host: app_host.Host) -> list[str]:
@@ -215,6 +254,104 @@ def _add_status(commands: _Commands) -> None:
         "--json",
         action="store_true",
         help="print the health as one JSON object, for a program; same exit codes",
+    )
+
+
+def _add_doctor_and_configure(commands: _Commands) -> None:
+    """Register the doctor and configure subcommands."""
+    doctor = _subparser(
+        commands,
+        "doctor",
+        "run preflight checks on settings.json and configured paths",
+        run_doctor,
+    )
+    doctor.add_argument(
+        "--json",
+        action="store_true",
+        help="print the preflight checks as one JSON object",
+    )
+    configure = _subparser(
+        commands,
+        "configure",
+        "validate and atomically update settings.json without rebuilding the app",
+        run_configure,
+    )
+    configure.add_argument(
+        "--python",
+        metavar="PATH",
+        help="absolute path to the Python interpreter",
+    )
+    configure.add_argument(
+        "--listensmith",
+        metavar="PATH",
+        help="absolute path to listensmith.py",
+    )
+    scrobbler_group = configure.add_mutually_exclusive_group()
+    scrobbler_group.add_argument(
+        "--scrobbler",
+        metavar="PATH",
+        help="absolute path to scrobbler.py",
+    )
+    scrobbler_group.add_argument(
+        "--clear-scrobbler",
+        action="store_true",
+        help="remove the optional scrobbler path from settings.json",
+    )
+    configure.add_argument(
+        "--relay-url",
+        metavar="URL",
+        help="base http or https URL of the local relay",
+    )
+
+
+def _add_ack_and_unack(commands: _Commands) -> None:
+    """Register the ack and unack subcommands."""
+    ack = _subparser(
+        commands,
+        "ack",
+        "list or acknowledge active health problems in shared acks.json",
+        run_ack,
+    )
+    ack_mode = ack.add_mutually_exclusive_group(required=True)
+    ack_mode.add_argument(
+        "--list",
+        action="store_true",
+        help="print currently acknowledged tools and their problem signatures",
+    )
+    ack_mode.add_argument(
+        "--tool",
+        choices=mon_ack.TOOLS,
+        metavar="TOOL",
+        help="query and acknowledge the active problem for one tool "
+        f"({', '.join(mon_ack.TOOLS)})",
+    )
+    ack_mode.add_argument(
+        "--all",
+        action="store_true",
+        help="query and acknowledge active problems for all configured tools",
+    )
+    ack.add_argument(
+        "--json",
+        action="store_true",
+        help="print output as one JSON object",
+    )
+    unack = _subparser(
+        commands,
+        "unack",
+        "clear one or all health acknowledgments from shared acks.json",
+        run_unack,
+    )
+    unack_mode = unack.add_mutually_exclusive_group(required=True)
+    unack_mode.add_argument(
+        "--tool",
+        choices=mon_ack.TOOLS,
+        metavar="TOOL",
+        help=f"clear acknowledgment for one tool ({', '.join(mon_ack.TOOLS)})",
+    )
+    unack_mode.add_argument(
+        "--all",
+        action="store_true",
+        help="clear all acknowledgments",
     )
 
 
@@ -276,6 +413,8 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         run_disable,
     )
     _add_status(commands)
+    _add_doctor_and_configure(commands)
+    _add_ack_and_unack(commands)
     return parser
 
 

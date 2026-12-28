@@ -185,7 +185,9 @@ def make_kit(test: unittest.TestCase) -> Kit:
     _answer_print_with_text(kit)
     # inkscape, sips and iconutil are answered here, so no test renders anything real.
     kit.icon_tools = IconTools(kit.host.run)
-    kit.host = dataclasses.replace(kit.host, run=kit.icon_tools.run)
+    kit.host = dataclasses.replace(
+        kit.host, run=kit.icon_tools.run, uid=base.home.lstat().st_uid
+    )
     return kit
 
 

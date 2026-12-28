@@ -1,0 +1,7 @@
+{
+  "format": "1",
+  "built": "2026-12-19T08:30:00Z",
+  "items": [
+    {"severity": "bad", "text": "Not shown: format is a string, not an integer"}
+  ]
+}

@@ -61,6 +61,10 @@ class IsCountedTests(unittest.TestCase):
         # Exactly 30 seconds long is not under 30 seconds, so the half rule judges it.
         (14_999, 30_000, False),
         (15_000, 30_000, True),
+        # Foreign listens without duration_played have heard_ms=None and count.
+        (None, None, True),
+        (None, 200_000, True),
+        (None, 20_000, True),
     )
 
     def test_each_branch_at_its_edge(self) -> None:
@@ -177,6 +181,31 @@ class PlaysTests(unittest.TestCase):
         )
         found = [p.submission_client for p in store_count.plays(self.conn)]
         self.assertEqual(found, ["scrobbler", "importer"])
+
+    def test_foreign_listen_with_null_heard_ms_counts_alongside_native_plays(
+        self,
+    ) -> None:
+        foreign: dict[str, object] = {
+            "listened_at": START + 10,
+            "track_metadata": {
+                "artist_name": "The Paper Lanterns",
+                "track_name": "Harbor Lights at Noon",
+            },
+        }
+        held(
+            self.conn,
+            fixtures.listen(play_id=PLAY_A, heard=200, listened_at=START),
+            foreign,
+            fixtures.listen(
+                play_id=PLAY_B, heard=10, length_ms=200_000, listened_at=START + 20
+            ),
+        )
+        found = store_count.plays(self.conn)
+        self.assertEqual(len(found), 3)
+        self.assertEqual((found[0].heard_ms, found[0].counted), (200_000, True))
+        self.assertEqual((found[1].heard_ms, found[1].counted), (None, True))
+        self.assertEqual(found[1].submission_client, "unknown")
+        self.assertEqual((found[2].heard_ms, found[2].counted), (10_000, False))
 
     def test_an_empty_store_has_no_plays(self) -> None:
         self.assertEqual(store_count.plays(self.conn), [])

@@ -1,0 +1,38 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tb="clr-namespace:H.NotifyIcon;assembly=H.NotifyIcon.Wpf">
+    <!-- Drawn light variants matching TrayKit.Core.Light (one per worst light). -->
+    <SolidColorBrush x:Key="LightBrush.Good" Color="#FF2E9E4F" />
+    <SolidColorBrush x:Key="LightBrush.Attention" Color="#FFE08A1E" />
+    <SolidColorBrush x:Key="LightBrush.Failed" Color="#FFD63B3B" />
+    <SolidColorBrush x:Key="LightBrush.Unknown" Color="#FF8A8A8A" />
+    <SolidColorBrush x:Key="LightBrush.Finding" Color="#FF2D7DD2" />
+    <SolidColorBrush x:Key="LightBrush.Off" Color="#FF8A8A8A" />
+
+    <tb:GeneratedIconSource x:Key="LightIcon.Good"
+                            Background="{StaticResource LightBrush.Good}"
+                            BackgroundType="Ellipse"
+                            Size="32" />
+    <tb:GeneratedIconSource x:Key="LightIcon.Attention"
+                            Background="{StaticResource LightBrush.Attention}"
+                            BackgroundType="Ellipse"
+                            Size="32" />
+    <tb:GeneratedIconSource x:Key="LightIcon.Failed"
+                            Background="{StaticResource LightBrush.Failed}"
+                            BackgroundType="Ellipse"
+                            Size="32" />
+    <tb:GeneratedIconSource x:Key="LightIcon.Unknown"
+                            Background="{StaticResource LightBrush.Unknown}"
+                            BackgroundType="Ellipse"
+                            Size="32" />
+    <tb:GeneratedIconSource x:Key="LightIcon.Finding"
+                            Background="{StaticResource LightBrush.Finding}"
+                            BackgroundType="Ellipse"
+                            Size="32" />
+    <tb:GeneratedIconSource x:Key="LightIcon.Off"
+                            Background="Transparent"
+                            BorderBrush="{StaticResource LightBrush.Off}"
+                            BorderThickness="4"
+                            BackgroundType="Ellipse"
+                            Size="32" />
+</ResourceDictionary>

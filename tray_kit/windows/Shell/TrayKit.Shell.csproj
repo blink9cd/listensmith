@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>TrayKit.Shell</RootNamespace>
+    <AssemblyName>TrayKit.Shell</AssemblyName>
+    <!-- The lock file covers the runtime tray_kit publishes for, so a locked publish passes. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- The tray runs on the installed .NET, so the runtime packs would be unused downloads. -->
+    <EnableRuntimePackDownload>false</EnableRuntimePackDownload>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Keep per-app AssemblyName/Product/AssemblyTitle scoped to the shell executable so TrayKit.Core's lock-file identity stays unchanged. -->
+    <ProjectReference Include="..\Core\TrayKit.Core.csproj" GlobalPropertiesToRemove="AssemblyName;Product;AssemblyTitle" />
+    <PackageReference Include="H.NotifyIcon.Wpf" />
+    <PackageReference Include="Microsoft.Web.WebView2" />
+    <PackageReference Include="Svg.Skia" />
+  </ItemGroup>
+</Project>

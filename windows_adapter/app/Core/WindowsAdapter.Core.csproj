@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>WindowsAdapter.Core</RootNamespace>
+    <AssemblyName>WindowsAdapter.Core</AssemblyName>
+    <!-- The lock file covers the runtime the adapter publishes for, so a locked publish passes. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- The adapter runs on the installed .NET, so the runtime packs would be unused downloads. -->
+    <EnableRuntimePackDownload>false</EnableRuntimePackDownload>
+  </PropertyGroup>
+</Project>

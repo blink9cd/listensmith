@@ -1,4 +1,4 @@
-"""`store_ingest`: validate, then classify and store, refusing foreign listens."""
+"""`store_ingest`: validate, then classify and store native and foreign listens."""
 
 from __future__ import annotations
 
@@ -190,28 +190,6 @@ class RefusalTests(unittest.TestCase):
         self.assertIn(contract.Finding(path, message), result.findings)
         self.assertEqual((result.accepted, result.repeats, result.conflicts), (0, 0, 0))
         self.assertEqual(count(conn, "submissions"), 0)
-
-    def test_a_listen_without_a_play_id_is_refused(self) -> None:
-        conn = fixtures.temp_store(self)
-        entry = fixtures.listen(play_id=PLAY_A)
-        del entry["track_metadata"]["additional_info"]["ls_play_id"]  # type: ignore[index]
-        del entry["track_metadata"]["additional_info"]["ls_piece"]  # type: ignore[index]
-        result = store_ingest.ingest(
-            conn, fixtures.record(entry), now=NOW, registry=fixtures.REGISTRY
-        )
-        self.assertTrue(result.refused)
-        self.assertEqual(result.findings[0].message, store_ingest.FOREIGN_MESSAGE)
-        self.assertEqual(
-            conn.execute("SELECT count(*) FROM submissions").fetchone()[0], 0
-        )
-
-    def test_one_foreign_listen_refuses_the_whole_body(self) -> None:
-        foreign = fixtures.listen(play_id=PLAY_B)
-        del fixtures.info_of(foreign)["ls_play_id"]
-        del fixtures.info_of(foreign)["ls_piece"]
-        body = fixtures.record(fixtures.listen(play_id=PLAY_A), foreign)
-        path = "payload/1/track_metadata/additional_info/ls_play_id"
-        self.assert_refused(body, path, store_ingest.FOREIGN_MESSAGE)
 
     def test_playing_now_is_refused(self) -> None:
         body = samples_of_type("playing_now")[0].read_bytes()

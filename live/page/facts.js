@@ -6,24 +6,28 @@
 import { isCount, isRecord } from "./checks.js";
 import { CELL_NOTES } from "./layouts.js";
 import { element } from "./panes.js";
+import { createSparkline } from "./sparkline.js";
+import { MONTHS, MS_PER_SECOND, sameDay } from "./when.js";
 
 /** @typedef {import("./steps.js").View} View */
 /** @typedef {import("./steps.js").Track} Track */
 
 /**
- * A checked answer: the counts, and the first play in epoch seconds.
+ * A checked answer: the counts, the first play in epoch seconds, the
+ * 12-month play counts, and per-track play counts for the album.
  * @typedef {object} Facts
  * @property {number} track
  * @property {number | null} album  null for a track with no album
  * @property {number} artist
  * @property {number | null} firstPlayed  null before any counted play
+ * @property {number[]} monthly  non-negative monthly play counts
+ * @property {Record<string, number>} albumTracks  normalized title to plays
  */
 
 /** The only `/track-facts` answer format this page reads. */
 const FACTS_FORMAT = 1;
 
 const SEPARATOR = " · ";
-const MS_PER_SECOND = 1000;
 const FIRST_PLAY_TODAY = "First play today";
 
 /**
@@ -31,22 +35,6 @@ const FIRST_PLAY_TODAY = "First play today";
  * counted play, or no good answer has come: 30 s, as Status polls.
  */
 export const FACTS_ASK_AGAIN_MS = 30000;
-
-/** The months as the date line names them, fixed rather than the locale's. */
-const MONTHS = Object.freeze([
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-]);
 
 /**
  * `value` as a count, null when absent or null; undefined when malformed.
@@ -61,9 +49,41 @@ function countOrNull(value) {
 }
 
 /**
+ * Monthly play counts, keeping only valid non-negative integers.
+ * @param {unknown} value
+ * @returns {number[]}
+ */
+function parseMonthly(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(isCount);
+}
+
+/**
+ * Per-track album play counts, ignoring empty keys or invalid counts.
+ * @param {unknown} value
+ * @returns {Record<string, number>}
+ */
+function parseAlbumTracks(value) {
+  if (!isRecord(value)) {
+    return {};
+  }
+  /** @type {Record<string, number>} */
+  const tracks = {};
+  for (const [title, count] of Object.entries(value)) {
+    if (title !== "" && isCount(count)) {
+      tracks[title] = count;
+    }
+  }
+  return tracks;
+}
+
+/**
  * The answer as Facts, or null for any malformed one: another format, or a
  * count that is not a whole number of zero or more. An absent album or
- * first play reads as none.
+ * first play reads as none; optional monthly and album_tracks default to
+ * empty collections.
  * @param {unknown} json
  * @returns {Facts | null}
  */
@@ -80,7 +100,14 @@ export function parseFacts(json) {
   if (album === undefined || firstPlayed === undefined) {
     return null;
   }
-  return { track, album, artist, firstPlayed };
+  return {
+    track,
+    album,
+    artist,
+    firstPlayed,
+    monthly: parseMonthly(json.monthly),
+    albumTracks: parseAlbumTracks(json.album_tracks),
+  };
 }
 
 /**
@@ -90,16 +117,6 @@ export function parseFacts(json) {
  */
 function plays(count) {
   return count === 1 ? "1 play" : `${count.toLocaleString("en-US")} plays`;
-}
-
-/**
- * Whether two dates fall on the same day on this device's calendar.
- * @param {Date} a
- * @param {Date} b
- * @returns {boolean}
- */
-function sameDay(a, b) {
-  return a.toDateString() === b.toDateString();
 }
 
 /**
@@ -162,9 +179,10 @@ export function factsLines(facts, nowMs) {
  * @param {View} view  a view with a track and a key
  * @param {string[]} lines  factsLines' answer, or none yet
  * @param {boolean} [unanswered]  whether asking brought no good answer
+ * @param {readonly number[]} [monthly]  monthly play counts for the sparkline
  * @returns {HTMLElement}
  */
-export function factsPanel(doc, view, lines, unanswered = false) {
+export function factsPanel(doc, view, lines, unanswered = false, monthly = []) {
   const panel = element(doc, "section", "facts-panel");
   const track = /** @type {Track} */ (view.track);
   if (view.art) {
@@ -187,6 +205,10 @@ export function factsPanel(doc, view, lines, unanswered = false) {
       ? element(doc, "p", "facts-none", CELL_NOTES.facts)
       : factsList(doc, lines),
   );
+  const sparkline = createSparkline(doc, monthly);
+  if (sparkline) {
+    body.append(sparkline);
+  }
   panel.append(body);
   return panel;
 }

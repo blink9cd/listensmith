@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "pieces": [
+    {
+      "tool": "scrobbler",
+      "name": "Scrobbler",
+      "verdict": "waiting",
+      "summary": "slow to answer, and it has not answered yet",
+      "rows": [],
+      "slow": { "as_of": null, "verdict": null, "overdue_hours": null }
+    },
+    {
+      "tool": "relay",
+      "name": "Relay",
+      "verdict": "healthy",
+      "summary": "healthy",
+      "rows": [["agent", "loaded"]],
+      "slow": {
+        "as_of": 1800000000,
+        "verdict": "healthy",
+        "overdue_hours": null
+      }
+    },
+    {
+      "tool": "store",
+      "name": "Store",
+      "verdict": "needs attention",
+      "summary": "an invented failure, no answer for 1 h",
+      "rows": [["listens", "4812"]],
+      "slow": {
+        "as_of": 1800000000,
+        "verdict": "cannot judge",
+        "overdue_hours": 1
+      }
+    },
+    {
+      "tool": "linernotes",
+      "name": "Linernotes",
+      "verdict": "needs attention",
+      "summary": "no answer for 1 h",
+      "rows": [],
+      "slow": { "as_of": null, "verdict": null, "overdue_hours": 1 }
+    }
+  ]
+}

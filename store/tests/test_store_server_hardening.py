@@ -402,6 +402,36 @@ class OneAnswerPerConnectionTest(RawCase):
         count = self.answers(self.keep_alive(store_server.VALIDATE_PATH, length) + body)
         self.assertEqual(count, 1, self.WHY)
 
+    def test_early_errors_before_body_read_send_connection_close(self) -> None:
+        # Early 400/403/404/405 replies return before reading any request body; under
+        # HTTP/1.1 keep-alive, each must send Connection: close and close the socket so
+        # an unread body cannot be parsed as a second request.
+        smuggled = self.keep_alive(store_server.VALIDATE_PATH)
+        length = f"Content-Length: {len(smuggled)}"
+        cases = (
+            (400, self.request("POST", "//evil/1/submit-listens", length)),
+            (
+                403,
+                (
+                    f"POST {store_server.SUBMIT_PATH} HTTP/1.1\r\n"
+                    f"Host: example.invalid\r\n{length}\r\n\r\n"
+                ).encode("latin-1"),
+            ),
+            (404, self.request("POST", "/unknown", length)),
+            (405, self.request("POST", store_server.VALIDATE_PATH, length)),
+            (405, self.request("PUT", store_server.SUBMIT_PATH, length)),
+        )
+        with mock.patch.object(
+            store_server.StoreHandler, "protocol_version", "HTTP/1.1"
+        ):
+            for expected_status, head in cases:
+                first_line = head.split(b"\r\n", 1)[0]
+                with self.subTest(status=expected_status, head=first_line):
+                    answer = self.raw(head + smuggled, end=False)
+                    self.assertEqual(self.status_of(answer), expected_status)
+                    self.assertEqual(answer.count(b"HTTP/1."), 1, self.WHY)
+                    self.assertIn(b"Connection: close", answer)
+
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point
     unittest.main()

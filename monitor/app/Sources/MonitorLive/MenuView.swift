@@ -9,7 +9,8 @@ import AppKit
 import MonitorCore
 import SwiftUI
 
-import struct MenubarKitViews.HealthRow
+import struct MenubarKitViews.AcknowledgeAllItem
+import enum MenubarKitViews.AcknowledgeControl
 import enum MenubarKitViews.MenuActions
 import struct MenubarKitViews.MenuGroup
 import struct MenubarKitViews.MenuItem
@@ -17,6 +18,8 @@ import struct MenubarKitViews.MenuSection
 import struct MenubarKitViews.MenuStack
 import struct MenubarKitViews.MessageLine
 import struct MenubarKitViews.NoteLine
+import struct MenubarKitViews.ProblemRow
+import struct MenubarKitViews.ScrollableRows
 import struct MenubarKitViews.SectionHeader
 import struct MenubarKitViews.SettingsStack
 import struct MenubarKitViews.SwitchRow
@@ -25,15 +28,26 @@ import struct MenubarKitViews.TitleRow
 /// The menu's content, redrawn every second so the elapsed time counts on.
 struct MenuView: View {
   @ObservedObject var state: AppState
+  /// When true, drawn inside a standalone `NSWindow` rather than a `MenuBarExtra` popover.
+  var inWindow = false
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 1)) { _ in
+    let content = TimelineView(.periodic(from: .now, by: 1)) { _ in
       MenuContent(model: state.controller.menu(), state: state)
     }
-    // The kit's window, at every tray's width: fit to the content's height, top-anchored,
-    // and closed by every item before it acts.
-    .menuBarWindow()
     .onAppear { state.menuOpened() }
+
+    if inWindow {
+      ScrollView {
+        content
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+      }
+    } else {
+      // The kit's window, at every tray's width: fit to the content's height, top-anchored,
+      // and closed by every item before it acts.
+      content.menuBarWindow()
+    }
   }
 }
 
@@ -55,27 +69,32 @@ private struct MenuContent: View {
         MenuGroup {
           MessageLine(text)
         }
-        // The switches are the app's own, so Settings needs no settings file.
-        ItemGroups(groups: [[.settings], [.quit]], ready: nil, state: state)
+        // Setup & Doctor replaces the dead-end unconfigured screen; Settings needs no settings file.
+        ItemGroups(groups: MenuItemKind.unconfiguredGroups, ready: nil, state: state)
       case .ready(let ready):
-        // Headed in every state, as LYRICS is: with no track, the kit draws the section's
-        // line (Nothing playing, or what the stream is doing) under the heading (E3).
+        // Headed in every state, as LYRICS is (E3).
         MenuSection(
           header: MenuText.songHeader, isEmpty: ready.nowPlaying.isEmpty,
           whenEmpty: ready.nowPlaying.whenEmpty
         ) {
-          NowPlayingView(line: ready.nowPlaying)
+          NowPlayingView(line: ready.nowPlaying, playing: model.playing, state: state)
         }
-        LyricsPart(ready: ready, state: state)
+        LyricsPart(ready: ready, playing: model.playing, state: state)
         MenuSection(
           header: MenuText.healthHeader, isEmpty: ready.health.isEmpty,
           whenEmpty: ReadyMenu.healthWhenEmpty
         ) {
-          ForEach(ready.health, id: \.tool) { row in
-            // The kit's row brings the dot's spoken name and the tooltip.
-            MenubarKitViews.HealthRow(
-              light: row.light.kitLight, name: row.tool.displayName, detail: row.detail,
-              detailAlignment: .trailing, help: row.problem)
+          ScrollableRows(ready.health, id: \.tool) { line in
+            // Every row is the kit's ProblemRow, the healthy ones too, so they line up. It
+            // brings the dot's spoken name and the tooltip.
+            ProblemRow(
+              light: line.light.kitLight, name: line.tool.displayName, detail: line.detail,
+              help: line.help, control: control(for: line))
+          }
+          AcknowledgeAllItem(
+            offered: ready.offersAcknowledgeAll, count: ready.acknowledgeable
+          ) {
+            state.controller.acknowledge(ready.health)
           }
         }
         ItemGroups(groups: MenuItemKind.groups, ready: ready, state: state)
@@ -84,70 +103,40 @@ private struct MenuContent: View {
   }
 }
 
+/// The button MonitorCore chose for a line, wired to the controller.
+extension MenuContent {
+  private func control(for line: HealthLine) -> AcknowledgeControl {
+    let controller = state.controller
+    switch line.control {
+    case .none: return .none
+    case .acknowledge: return .acknowledge { controller.acknowledge([line]) }
+    case .undo: return .undo { controller.undoAcknowledge(line) }
+    }
+  }
+}
+
 /// The LYRICS section and the Lyrics timing row under it; the timing row alone, under a
 /// divider, while the lyrics are switched off; nothing when neither shows.
 private struct LyricsPart: View {
   let ready: ReadyMenu
+  let playing: Bool
   let state: AppState
 
   var body: some View {
     if let lyrics = ready.lyrics {
-      // With no track, the kit draws its Nothing playing line under the heading (E3).
       MenuSection(
         header: MenuText.lyricsHeader, isEmpty: lyrics.isEmpty, whenEmpty: lyrics.whenEmpty
       ) {
-        // While loading, the header alone: no empty padded row under it.
-        if lyrics != .loading { LyricsSectionView(section: lyrics, state: state) }
+        if lyrics != .loading {
+          LyricsSectionView(section: lyrics, playing: playing, state: state)
+        }
         if let timing = ready.lyricsTiming { LyricsTimingView(row: timing, state: state) }
+        if ready.offersNeverSearch {
+          NeverSearchRow(state: state)
+        }
       }
     } else if let timing = ready.lyricsTiming {
       MenuGroup { LyricsTimingView(row: timing, state: state) }
-    }
-  }
-}
-
-/// The top section's track: a cover, the track's lines, and the progress bar. The line in
-/// its place is the section's empty message, which the kit's `MenuSection` draws.
-private struct NowPlayingView: View {
-  /// The cover's side, in points.
-  static let coverSide: CGFloat = 64
-
-  let line: NowPlayingLine
-
-  var body: some View {
-    if case .track(let track) = line {
-      HStack(alignment: .top, spacing: 12) {
-        // Through its own ephemeral session, never the shared one's disk cache.
-        CoverImage(url: track.coverURL, side: Self.coverSide)
-        TrackText(track: track)
-      }
-      // The same inset as the kit's `MessageLine`, which stands in this place.
-      .padding(.horizontal, 10).padding(.vertical, 4)
-    }
-  }
-}
-
-/// The track's title, artist, album, and progress.
-private struct TrackText: View {
-  let track: TrackLine
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 4) {
-        Text(track.title).fontWeight(.semibold).lineLimit(1)
-        if track.favorited { Image(systemName: "heart.fill").foregroundStyle(.red) }
-      }
-      Text(track.artist).foregroundStyle(.secondary).lineLimit(1)
-      Text(track.albumLine).foregroundStyle(.secondary).lineLimit(1)
-      if let progress = track.progress {
-        ProgressView(value: min(max(progress, 0), 1)).tint(.orange)
-      }
-      HStack {
-        Text(track.elapsedText)
-        Spacer()
-        Text(track.durationText ?? "")
-      }
-      .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
     }
   }
 }
@@ -224,12 +213,25 @@ private struct ItemGroups: View {
       if let ready { PageActions.openPage(ready.pageURL) }
     case .copyPageLink:
       if let address = ready?.tabletAddress { PageActions.copyAddress(address) }
-    case .fullStatus:
-      StatusWindowController.shared.show(state: state)
+    case .linernotesReview, .storePlayEdit, .recap, .studio, .fullStatus, .setupDoctor:
+      openToolWindow(kind)
     case .settings:
       state.settingsOpen.toggle()
     case .quit:
       MenuActions.quit()
+    }
+  }
+
+  /// Show the AppKit tool window for `kind`.
+  private func openToolWindow(_ kind: MenuItemKind) {
+    switch kind {
+    case .linernotesReview: LinernotesReviewWindowController.shared.show(state: state)
+    case .storePlayEdit: StorePlayEditWindowController.shared.show(state: state)
+    case .recap: RecapWindowController.shared.show(state: state)
+    case .studio: StudioWindowController.shared.show(state: state)
+    case .fullStatus: StatusWindowController.shared.show(state: state)
+    case .setupDoctor: SetupDoctorWindowController.shared.show(state: state)
+    case .openPage, .copyPageLink, .settings, .quit: break
     }
   }
 }
@@ -258,6 +260,26 @@ private struct SettingsSwitches: View {
         name: PreferencesText.showLyricsTiming, isOn: current.showLyricsTiming, pending: false,
         failure: nil
       ) { state.controller.setShowLyricsTiming(!current.showLyricsTiming) }
+      SwitchRow(
+        name: PreferencesText.showFloatingStrip, isOn: current.showFloatingStrip, pending: false,
+        failure: "Hold Option (⌥) to drag anywhere on screen"
+      ) { state.controller.setShowFloatingStrip(!current.showFloatingStrip) }
+      let lookup = state.controller.lookupPrefs
+      SwitchRow(
+        name: LookupPrefsText.autoFetchLyrics, isOn: lookup.autoFetchLyrics, pending: false,
+        failure: lookup.lyricsmithAvailable ? nil : LookupPrefsText.lyricsmithMissing
+      ) { state.controller.setAutoFetchLyrics(!lookup.autoFetchLyrics) }
+      .disabled(!lookup.canToggleAutoFetchLyrics)
+      SwitchRow(
+        name: LookupPrefsText.onlineLookupNotes, isOn: lookup.onlineLookupNotes, pending: false,
+        failure: nil
+      ) { state.controller.setOnlineLookupNotes(!lookup.onlineLookupNotes) }
+      if state.controller.isPodcastsInstalled {
+        PodcastTranscriptModeRow(state: state)
+        if let transcriptError = state.controller.podcastTranscriptModeError {
+          NoteLine(text: transcriptError)
+        }
+      }
       SectionHeader(MenuText.listensmithHeader)
       SwitchRow(
         name: PreferencesText.globalHotkeys, isOn: current.globalHotkeys, pending: false,
@@ -279,5 +301,52 @@ private struct SettingsSwitches: View {
       .disabled(!state.controller.canToggleLogin)
       if let failure = state.controller.loginFailure { NoteLine(text: failure) }
     }
+    .onAppear { state.controller.refreshLookupPrefs() }
+  }
+}
+
+/// Segmented picker for the Podcasts adapter's transcript mode (`Line`, `Word`, `Off`).
+private struct PodcastTranscriptModeRow: View {
+  @ObservedObject var state: AppState
+
+  var body: some View {
+    let selection = Binding<PodcastTranscriptMode>(
+      get: { state.controller.podcastTranscriptMode },
+      set: { state.controller.setPodcastTranscriptMode($0) }
+    )
+    VStack(alignment: .leading, spacing: 4) {
+      Text("Podcast transcripts")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      Picker("Podcast transcripts", selection: selection) {
+        ForEach(PodcastTranscriptMode.allCases, id: \.self) { mode in
+          Text(mode.label).tag(mode)
+        }
+      }
+      .labelsHidden()
+      .pickerStyle(.segmented)
+      .controlSize(.small)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 4)
+  }
+}
+
+/// Compact per-track opt-out button clearing auto-fetched lyrics and adding to never-search.
+private struct NeverSearchRow: View {
+  let state: AppState
+
+  var body: some View {
+    HStack {
+      Spacer()
+      Button(LookupPrefsText.neverSearch) {
+        state.controller.markLyricsNeverSearch()
+      }
+      .buttonStyle(.borderless)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 10)
+    .padding(.bottom, 4)
   }
 }

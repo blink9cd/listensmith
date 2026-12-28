@@ -38,7 +38,8 @@ import {
   placeLyricsPane,
   seat,
 } from "./lyrics_slot.js";
-import { artistPanel, rebuilt } from "./panes.js";
+import { artistPanel, element, rebuilt } from "./panes.js";
+import { DEFAULT_DISPLAY_PREFS } from "./setup_store.js";
 import { recordStates } from "./steps.js";
 import { dropExtraViews, extraViews, placeExtraViews } from "./tile_views.js";
 import { clearTiles, placeNotes, placeTiles } from "./tiles.js";
@@ -60,6 +61,7 @@ import { updateWall, wallPane } from "./wall_pane.js";
 /** @typedef {import("./status.js").StatusInfo} StatusInfo */
 /** @typedef {import("./lyrics_slot.js").LyricsSlot} LyricsSlot */
 /** @typedef {import("./tile_views.js").ExtraViews} ExtraViews */
+/** @typedef {import("./setup_store.js").DisplayPrefs} DisplayPrefs */
 
 /**
  * The relay's `/recent` answer once fetched (none before, which draws no
@@ -103,6 +105,7 @@ import { updateWall, wallPane } from "./wall_pane.js";
  *   held is on its way
  * @property {PageHost} [host]
  * @property {WallData} [wall]  read only while idle
+ * @property {DisplayPrefs} [display]  visual display preferences; defaults when omitted
  */
 
 /**
@@ -110,6 +113,7 @@ import { updateWall, wallPane } from "./wall_pane.js";
  * an earlier one already did.
  * @typedef {object} RootState
  * @property {Map<string, string>} modifiers  each class prefix's value
+ * @property {HTMLElement | null} backdrop  the ambient backdrop layer, kept first in root
  * @property {CoverView | null} cover
  * @property {LyricsSlot} lyrics  the Lyrics view's pane
  * @property {Built | null} artist
@@ -130,6 +134,7 @@ function stateOf(root) {
   if (!state) {
     state = {
       modifiers: new Map(),
+      backdrop: null,
       cover: null,
       lyrics: lyricsSlot(),
       artist: null,
@@ -139,6 +144,43 @@ function stateOf(root) {
     roots.set(root, state);
   }
   return state;
+}
+
+const AMBIENT_BLOB_COUNT = 3;
+
+/**
+ * Mount the ambient backdrop layer once as `root`'s first child, keeping it
+ * outside tile and wall teardown so animations never reset across draws.
+ * @param {HTMLElement} root
+ * @param {RootState} held
+ */
+function ensureBackdrop(root, held) {
+  if (held.backdrop) {
+    return;
+  }
+  const doc = root.ownerDocument;
+  const backdrop = element(doc, "div", "ambient-backdrop");
+  backdrop.setAttribute("aria-hidden", "true");
+  for (let i = 1; i <= AMBIENT_BLOB_COUNT; i += 1) {
+    backdrop.append(element(doc, "div", `ambient-blob ambient-blob-${i}`));
+  }
+  root.prepend(backdrop);
+  held.backdrop = backdrop;
+}
+
+/**
+ * Sync the `pref-*` classes on `root` from `display` (or defaults).
+ * @param {HTMLElement} root
+ * @param {DisplayPrefs | undefined} display
+ */
+function syncDisplayPrefs(root, display) {
+  const prefs = display ?? DEFAULT_DISPLAY_PREFS;
+  root.classList.toggle("pref-adaptive", prefs.adaptiveColor);
+  root.classList.toggle("pref-ambient", prefs.ambientBackdrop);
+  root.classList.toggle("pref-vinyl", prefs.vinylSleeve);
+  root.classList.toggle("pref-karaoke", prefs.karaokeFill);
+  root.classList.toggle("pref-focus", prefs.focusLyrics);
+  root.classList.toggle("pref-stats", prefs.visualStats);
 }
 
 /**
@@ -154,6 +196,8 @@ export function draw(root, step, state, data) {
   // An artist step whose record has not arrived (or was refused) is large art.
   const shown = step === "artist" && !data.artist ? "art" : step;
   const held = stateOf(root);
+  ensureBackdrop(root, held);
+  syncDisplayPrefs(root, data.display);
   setModifier(root, held, "step-", shown);
   setModifier(root, held, "state-", state);
   if (shown === "idle") {
@@ -164,22 +208,31 @@ export function draw(root, step, state, data) {
   dropWall(held);
   const settled = data.settled ?? {};
   const states = recordStates(data.view, data, settled);
+  const cells = data.cells ?? [...DEFAULT_CELLS];
+  const mediaType = /** @type {Track} */ (data.view.track).media_type;
+  const hasRealLyrics = lyricsStep(shown) && (!!data.lyrics || !settled.lyrics);
+  const podcastNotesFallback = wantsPodcastNotesFallback(
+    data.view,
+    mediaType,
+    cells,
+  );
+  const lyricsShowsNotes = podcastNotesFallback && states.song === "held";
   const available = {
     // The step says the frame flags lyrics; on their way they draw their
     // pane, which fills when they land, and a fetch that brought none
     // leaves the Lyrics cell its note.
-    lyrics: lyricsStep(shown) && (!!data.lyrics || !settled.lyrics),
+    lyrics: hasRealLyrics || lyricsShowsNotes,
     artist: states.artist === "held",
     album: states.album === "held",
     song: states.song === "held",
     facts: !!data.view.key,
   };
   const loading = {
+    lyrics: podcastNotesFallback && states.song === "loading",
     artist: states.artist === "loading",
     album: states.album === "loading",
     song: states.song === "loading",
   };
-  const cells = data.cells ?? [...DEFAULT_CELLS];
   const resolved = resolveTiles(cells, available, loading);
   const tiles = placeTiles(root, resolved, root.ownerDocument);
   // A waiting cell keeps its tile, empty: no view and no note yet.
@@ -194,14 +247,41 @@ export function draw(root, step, state, data) {
   const ended = data.view.ended === true;
   // A lyrics pane holds the end mark (a bare Lyrics over cover has none);
   // with neither, the caption does.
-  const hasLyrics = available.lyrics && (has("lyrics") || has("lyrics-over"));
+  const hasLyrics = hasRealLyrics && (has("lyrics") || has("lyrics-over"));
   placeCover(held, tileOf("cover"), data, ended && !hasLyrics);
   const footer = !has("cover");
-  placeLyrics(held, tileOf("lyrics"), shown, data, footer);
+  placeLyrics(
+    held,
+    lyricsShowsNotes ? undefined : tileOf("lyrics"),
+    shown,
+    data,
+    footer,
+  );
   placeArtist(held, tileOf("artist"), data);
-  placeExtraViews(held.extras, tileOf, shown, data, footer);
-  placeNotes(tiles, resolved.tiles, resolved.blank);
+  const extraTileOf = (/** @type {string} */ view) =>
+    view === "song" && lyricsShowsNotes ? tileOf("lyrics") : tileOf(view);
+  placeExtraViews(held.extras, extraTileOf, shown, data, footer);
+  placeNotes(tiles, resolved.tiles, resolved.blank, mediaType);
   return drawn;
+}
+
+/**
+ * Whether the Lyrics cell falls back to Episode notes: a podcast episode
+ * with no transcript, a flagged `/song` record, and a Lyrics cell without a
+ * Song cell alongside it.
+ * @param {View} view
+ * @param {string | undefined} mediaType
+ * @param {string[]} cells
+ * @returns {boolean}
+ */
+function wantsPodcastNotesFallback(view, mediaType, cells) {
+  return (
+    mediaType === "podcast" &&
+    view.lyrics === "none" &&
+    view.song === true &&
+    cells.includes("lyrics") &&
+    !cells.includes("song")
+  );
 }
 
 /**

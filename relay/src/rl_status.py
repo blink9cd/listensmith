@@ -27,8 +27,12 @@ Entry point assumptions: imported only, with `src/` on `sys.path`.
 
 from __future__ import annotations
 
+import enum
+import http.client
+import json
 import plistlib
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import Final
 from xml.parsers.expat import ExpatError
@@ -36,9 +40,14 @@ from xml.parsers.expat import ExpatError
 import rl_agents
 import rl_app
 import rl_config
+import rl_files
 import rl_libs  # noqa: F401 - puts the store and the shared libraries on sys.path
+import rl_routes
+import rl_win_agent
 from rl_host import Host
 
+import agent_scheduler
+import app_location
 import contract
 import launchd_agent
 import store_report
@@ -52,12 +61,72 @@ STEM: Final = "listensmith relay"
 LOOPBACK: Final = "127.0.0.1"
 #: What a reason about the app tells the reader to run.
 REINSTALL: Final = f"run `{contract.DISPATCHER_COMMAND} relay install` again"
+#: What the Monitor's reader, who is never sent to a terminal, is told instead.
+REINSTALL_PLAIN: Final = "Claude can reinstall the relay on request"
+#: The same of an earlier copy of the app.
+LEGACY_PLAIN: Final = (
+    "an earlier copy of Listensmith Relay.app remains in its old folder; Claude can "
+    "look into it and retire it on request"
+)
 #: The relay's name in the status JSON object `status --json` prints.
 JSON_TOOL: Final = "relay"
 #: The label each page address takes as a row of that object.
 PAGE_ROW: Final = "page"
 #: The `bind` row's value when the config names no address.
 EVERY_INTERFACE_ROW: Final = "every interface"
+#: Per-try timeout schedule for the Windows loopback health probe.
+PROBE_TIMEOUT_S: Final = 2.0
+PROBE_TIMEOUTS_S: Final = (PROBE_TIMEOUT_S, 2 * PROBE_TIMEOUT_S, 4 * PROBE_TIMEOUT_S)
+FIRST_TRY_FLOOR_S: Final = 1.0
+MAX_PROBE_BYTES: Final = 64 * 1024
+MAX_PLIST_BYTES: Final = 64 * 1024
+_RELAY_STATES: Final = frozenset({"idle", "playing", "paused", "stale"})
+
+
+class Answer(enum.Enum):
+    """What the loopback probe heard on the relay's port."""
+
+    SILENT = "no answer"
+    LATE = "no answer in time"
+    RELAY = "the relay's /now response"
+    OTHER = "an answer that is not the relay's"
+
+
+def probe(port: int, timeout: float) -> Answer:
+    """Probe `GET /now` on `127.0.0.1:<port>` with bounded `timeout`."""
+    connection = http.client.HTTPConnection(LOOPBACK, port, timeout=timeout)
+    try:
+        connection.request(
+            "GET", rl_routes.NOW_PATH, headers={"Host": f"{LOOPBACK}:{port}"}
+        )
+        response = connection.getresponse()
+        body = response.read(MAX_PROBE_BYTES)
+    except TimeoutError:
+        return Answer.LATE
+    except (OSError, http.client.HTTPException):
+        return Answer.SILENT
+    finally:
+        connection.close()
+    if response.status != HTTPStatus.OK:
+        return Answer.OTHER
+    try:
+        document = json.loads(body)
+    except (ValueError, RecursionError):
+        return Answer.OTHER
+    is_relay = isinstance(document, dict) and document.get("state") in _RELAY_STATES
+    return Answer.RELAY if is_relay else Answer.OTHER
+
+
+def probe_patiently(port: int, budget: store_report.Budget) -> Answer:
+    """`probe`, retried at each of `PROBE_TIMEOUTS_S` while it is late and budget remains."""
+    first, *retries = PROBE_TIMEOUTS_S
+    answer = probe(port, max(budget.timeout(first), FIRST_TRY_FLOOR_S))
+    for limit in retries:
+        wait = budget.timeout(limit)
+        if answer is not Answer.LATE or wait <= 0:
+            break
+        answer = probe(port, wait)
+    return answer
 
 
 @dataclass(frozen=True)
@@ -83,6 +152,8 @@ def page_hosts(
 ) -> tuple[str, ...]:  # pragma: only-on posix
     """The hosts the page answers on, given where the relay listens."""
     if config.bind == rl_config.EVERY_INTERFACE:
+        if config.local_name is None:
+            return (LOOPBACK,)
         return (config.local_name, LOOPBACK)
     # The config holds `127.0.0.1` alone (`rl_config.loopback_bind`): this Mac alone.
     return (config.bind,)
@@ -105,13 +176,10 @@ def bind_row(
 def check_agent(
     host: Host,
 ) -> tuple[store_report.Row, store_report.Reason | None]:  # pragma: only-on posix
-    """The agent's row; anything but loaded needs attention."""
-    state = launchd_agent.agent_state(host.launchctl, rl_agents.LABEL)
-    if state is launchd_agent.AgentState.LOADED:
-        return ("agent", state.value), None
-    return ("agent", state.value), store_report.Reason(
-        store_report.NEEDS_ATTENTION, f"the agent is {state.value}, not loaded"
-    )
+    """The agent's row, and a reason for anything but loaded."""
+    reading = launchd_agent.print_service(host.launchctl, rl_agents.LABEL)
+    reason = store_report.agent_reason("agent", reading)
+    return ("agent", reading.state.value), reason
 
 
 def plist_program(plist_path: Path) -> str | None:  # pragma: only-on posix
@@ -121,11 +189,26 @@ def plist_program(plist_path: Path) -> str | None:  # pragma: only-on posix
     XML, ExpatError; one that is not
     a dictionary, or whose ProgramArguments is not a list opening with a string, has none.
     """
-    document = plistlib.loads(plist_path.read_bytes())
+    raw = rl_files.read_regular_capped(plist_path, MAX_PLIST_BYTES)
+    if raw is None:
+        raise OSError(f"cannot read agent plist within {MAX_PLIST_BYTES} bytes")
+    document = plistlib.loads(raw)
     arguments = document.get("ProgramArguments") if isinstance(document, dict) else None
     if isinstance(arguments, list) and arguments and isinstance(arguments[0], str):
         return arguments[0]
     return None
+
+
+def reinstall_reason(
+    problem: str, *, partial: bool = False
+) -> store_report.Reason:  # pragma: only-on posix
+    """The attention reason for `problem`, which a reinstall cures."""
+    return store_report.MonitorReason(
+        store_report.NEEDS_ATTENTION,
+        f"{problem}; {REINSTALL}",
+        partial=partial,
+        plain=f"{problem}; {REINSTALL_PLAIN}",
+    )
 
 
 def check_app(
@@ -136,21 +219,32 @@ def check_app(
     try:
         program = plist_program(rl_agents.plist_path(host.home))
     except (OSError, ValueError, ExpatError) as error:
-        return ("app", "unknown"), store_report.Reason(
-            store_report.NEEDS_ATTENTION,
-            f"the agent's plist cannot be read ({type(error).__name__}); {REINSTALL}",
+        return ("app", "unknown"), reinstall_reason(
+            f"the agent's plist cannot be read ({type(error).__name__})", partial=True
         )
     if program != str(executable):
-        return ("app", "not run by the agent"), store_report.Reason(
-            store_report.NEEDS_ATTENTION,
-            f"the agent does not run Listensmith Relay.app; {REINSTALL}",
+        return ("app", "not run by the agent"), reinstall_reason(
+            "the agent does not run Listensmith Relay.app"
         )
     if not executable.is_file():
-        return ("app", "missing"), store_report.Reason(
-            store_report.NEEDS_ATTENTION,
-            f"Listensmith Relay.app is missing; {REINSTALL}",
-        )
+        return ("app", "missing"), reinstall_reason("Listensmith Relay.app is missing")
     return ("app", "present"), None
+
+
+def check_legacy(home: Path) -> store_report.Reason | None:  # pragma: only-on posix
+    """An attention reason when an earlier app copy remains in `relay_dir`, else None."""
+    reason = app_location.legacy_reason(
+        rl_app.legacy_path(home),
+        rl_app.APP.bundle_id,
+        app_location.agent_plists(rl_app.launch_agents_dir(home)),
+    )
+    if reason is None:
+        return None
+    return store_report.MonitorReason(
+        store_report.NEEDS_ATTENTION,
+        store_report.redact_home(reason, home),
+        plain=LEGACY_PLAIN,
+    )
 
 
 def check_roots(  # pragma: only-on posix
@@ -188,16 +282,105 @@ def check_token(
     return ("token", "readable"), None
 
 
+def read_config(
+    host: Host,
+) -> tuple[
+    rl_config.RelayConfig | None, store_report.Reason | None
+]:  # pragma: only-on posix
+    """The config, and a late reason when git was too slow to check it.
+
+    Such a config still says what to ask, every value but its folder's place checked, so
+    the checks after it run as ever. RelayConfigError when it cannot be read or is refused.
+    """
+    try:
+        return rl_config.load_config(host.home, host.run), None
+    except rl_config.RelayConfigTimeout as error:
+        text = store_report.redact_home(str(error), host.home)
+        why = f"the config was not checked: {text}"
+        reason = store_report.Reason(store_report.CANNOT_JUDGE, why, timed_out=True)
+        return rl_config.read_config_file(host.home), reason
+
+
+def _check_windows_server(
+    config: rl_config.RelayConfig,
+    budget: store_report.Budget,
+    *,
+    task_state: str,
+) -> tuple[store_report.Row, store_report.Reason | None]:
+    """Probe the configured loopback port on Windows without calling launchctl."""
+    where = f"{LOOPBACK}:{config.port}"
+    answer = probe_patiently(config.port, budget)
+    if answer is Answer.RELAY:
+        return ("server", f"running on {where}"), None
+    if answer is Answer.SILENT:
+        if task_state == "disabled":
+            return ("server", "stopped"), None
+        return ("server", "stopped"), store_report.Reason(
+            store_report.NEEDS_ATTENTION, f"the server is not running on {where}"
+        )
+    if answer is Answer.LATE:
+        return ("server", answer.value), store_report.Reason(
+            store_report.CANNOT_JUDGE,
+            f"the server on {where} did not answer in time",
+            timed_out=True,
+        )
+    return ("server", "answers, not as the relay"), store_report.Reason(
+        store_report.NEEDS_ATTENTION,
+        f"something answers on {where}, but not as the relay does",
+    )
+
+
+def _gather_windows(
+    host: Host,
+    *,
+    budget_s: float | None = None,
+    scheduler: agent_scheduler.Scheduler | None = None,
+) -> StatusReport:
+    """Windows status: task state, config (or loopback defaults), HTTP probe, and roots."""
+    budget = store_report.Budget(host.launchctl.clock, budget_s)
+    host = store_report.budgeted(host, budget)
+    try:
+        config, late_reason = read_config(host)
+    except rl_config.RelayConfigError as error:
+        text = store_report.redact_home(str(error), host.home)
+        reason = store_report.Reason(
+            store_report.CANNOT_JUDGE, f"the config cannot be read: {text}"
+        )
+        return StatusReport((("config", "unreadable"),), (reason,), ())
+    if config is None:
+        config = rl_config.default_serve_config()
+    task_state = rl_win_agent.read_windows_task_state(host, scheduler=scheduler)
+    server_row, server_reason = _check_windows_server(
+        config, budget, task_state=task_state
+    )
+    root_rows, root_reason = check_roots(config, host.home)
+    rows = (
+        ("task", task_state),
+        server_row,
+        ("port", str(config.port)),
+        bind_row(config),
+        *root_rows,
+    )
+    found = (late_reason, server_reason, root_reason)
+    reasons = tuple(reason for reason in found if reason is not None)
+    return StatusReport(rows, reasons, page_addresses(config))
+
+
 def gather(
-    host: Host, *, budget_s: float | None = None
+    host: Host,
+    *,
+    budget_s: float | None = None,
+    scheduler: agent_scheduler.Scheduler | None = None,
 ) -> StatusReport:  # pragma: only-on posix
     """Every check, each adding a row and, when wrong, a reason."""
+    if host.platform == "win32":
+        return _gather_windows(host, budget_s=budget_s, scheduler=scheduler)
     if not rl_agents.plist_path(host.home).exists():
         return not_installed((("agent", "not installed"),), "no agent plist")
     budget = store_report.Budget(host.launchctl.clock, budget_s)
     host = store_report.budgeted(host, budget)
     try:
-        config = rl_config.load_config(host.home, host.run)
+        config, late_reason = read_config(host)
     except rl_config.RelayConfigError as error:
         text = store_report.redact_home(str(error), host.home)
         reason = store_report.Reason(
@@ -208,11 +391,19 @@ def gather(
         return not_installed((("config", "absent"),), f"no {rl_config.CONFIG_NAME}")
     agent_row, agent_reason = check_agent(host)
     app_row, app_reason = check_app(host)
+    legacy_reason = check_legacy(host.home)
     root_rows, root_reason = check_roots(config, host.home)
     token_row, token_reason = check_token(host)
     port_row = ("port", str(config.port))
     rows = (agent_row, app_row, port_row, bind_row(config), *root_rows, token_row)
-    found = (agent_reason, app_reason, root_reason, token_reason)
+    found = (
+        late_reason,
+        agent_reason,
+        app_reason,
+        legacy_reason,
+        root_reason,
+        token_reason,
+    )
     reasons = tuple(reason for reason in found if reason is not None)
     return StatusReport(rows, reasons, page_addresses(config))
 
@@ -238,6 +429,10 @@ def session_lines(host: Host) -> list[str]:  # pragma: only-on posix
         STEM,
         DETAILS,
         host.home,
-        installed=lambda: rl_agents.plist_path(host.home).exists(),
-        gather=lambda: gather(host, budget_s=store_report.SESSION_BUDGET_S),
+        installed=lambda: (
+            host.platform == "win32" or rl_agents.plist_path(host.home).exists()
+        ),
+        gather=lambda: gather(
+            store_report.session_host(host), budget_s=store_report.SESSION_BUDGET_S
+        ),
     )

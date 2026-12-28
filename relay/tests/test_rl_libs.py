@@ -32,6 +32,8 @@ class LibraryFoldersTest(unittest.TestCase):
                 "bounded_run",
                 "os_schedule_gen",
                 "launchd_agent",
+                "agent_scheduler",
+                "schtasks_agent",
             ),
         )
 

@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import NoReturn, TextIO
 
 import store_libs  # noqa: F401 - puts launchd_agent and bounded_run on sys.path
 import launchd_agent
@@ -48,6 +49,23 @@ class Host:
     out: TextIO
     err: TextIO
     fstab: Path | None
+    platform: str = "darwin"
+
+
+def _no_launchctl(argv: Sequence[str], timeout: float) -> NoReturn:
+    """Placeholder launchctl runner on non-macOS hosts."""
+    del argv, timeout
+    raise launchd_agent.LaunchdError("launchd exists only on macOS")
+
+
+def non_darwin_launchctl(uid: int) -> launchd_agent.Launchctl:
+    """A Launchctl carrying real monotonic time and sleep whose runner refuses launchd."""
+    return launchd_agent.Launchctl(
+        run=_no_launchctl,
+        uid=uid,
+        clock=time.monotonic,
+        sleep=time.sleep,
+    )
 
 
 def local_now() -> datetime:
@@ -61,18 +79,28 @@ def real_host(script: Path) -> Host:  # pragma: no cover - the real host seam
     The CLI passes its own resolved path, so a renamed entry point needs no edit here.
     """
     if sys.platform == "win32":
-        raise RuntimeError("the listen store needs POSIX")
+        uid = 0
+        fstab: Path | None = None
+    else:
+        uid = os.getuid()
+        fstab = store_agent_env.LIVE_FSTAB
+    launchctl = (
+        launchd_agent.real_launchctl()
+        if sys.platform == "darwin"
+        else non_darwin_launchctl(uid)
+    )
     return Host(
         home=Path.home(),
-        uid=os.getuid(),
+        uid=uid,
         python=sys.executable,
         script=script,
         now=local_now,
-        launchctl=launchd_agent.real_launchctl(),
+        launchctl=launchctl,
         run=lambda argv, timeout: run_bounded(
             argv, timeout=timeout, env=store_config.untranslated(os.environ)
         ),
         out=sys.stdout,
         err=sys.stderr,
-        fstab=store_agent_env.LIVE_FSTAB,
+        fstab=fstab,
+        platform=sys.platform,
     )

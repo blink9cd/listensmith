@@ -1,0 +1,8 @@
+{
+  "version": "1.2.3",
+  "display_name": "Example Tool",
+  "job_name": "local.example.tray",
+  "exe_name": "TrayKit.Shell.exe",
+  "data_dir": "Example/Tool",
+  "install_dir": "Example/Tool/tray"
+}

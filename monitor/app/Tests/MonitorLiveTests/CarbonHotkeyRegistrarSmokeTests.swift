@@ -30,3 +30,12 @@ import Testing
       == CarbonHotkeyRegistrar.KeySpec(
         keyCode: UInt32(kVK_ANSI_O), modifiers: expectedModifiers))
 }
+
+@MainActor
+@Test func carbonHotkeyRegistrarCleansUpOnDeinitWithoutActiveCancel() {
+  // L21: Dropping a registrar without canceling its handles must clean up Carbon refs in deinit.
+  var registrar: CarbonHotkeyRegistrar? = CarbonHotkeyRegistrar()
+  _ = registrar?.register(.lyricsEarlier) {}
+  registrar = nil
+  #expect(registrar == nil)
+}

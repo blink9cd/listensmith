@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _mon_fixtures as fx  # noqa: E402 - import follows the sys.path bootstrap above
 import launchd_agent  # noqa: E402 - on sys.path once _mon_fixtures is imported
+import mk_agent  # noqa: E402 - on sys.path once _mon_fixtures is imported
 import mon_agent  # noqa: E402 - on sys.path once _mon_fixtures is imported
 import monitor  # noqa: E402 - on sys.path once _mon_fixtures is imported
 import store_agent_env  # noqa: E402 - on sys.path once _mon_fixtures is imported
@@ -43,7 +44,7 @@ class ScratchRoutingTest(unittest.TestCase):
 
     def test_the_agent_names_no_tmpdir_when_the_fstab_does_not(self) -> None:
         other = self.kit.home / "workspace_files" / "worktrees"
-        self.assertEqual(self.environment(other), {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(self.environment(other), {"PATH": mk_agent.PATH_VALUE})
 
 
 @unittest.skipIf(sys.platform == "win32", "signed_app real_host needs macOS")

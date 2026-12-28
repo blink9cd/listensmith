@@ -401,6 +401,44 @@ class CorrectTests(unittest.TestCase):
             ran.err, r"^ERROR: store correct could not run \(\w+Error: .+\)\n$"
         )
 
+    def test_corrupt_amend_json_exits_2_without_traceback(self) -> None:
+        made = self.made_id(
+            self.correct(
+                "--client",
+                "scrobbler",
+                "--play-id",
+                PLAY_A,
+                "--amend-json",
+                '{"track_name": "Harbor Lights"}',
+            )
+        )
+        for index, (bad, err_type) in enumerate(
+            (("[1,2]", "ValueError"), ("{bad", "JSONDecodeError"))
+        ):
+            dest = self.kit.home / f"exports-{index}"
+            dest.mkdir()
+            cli.write_config(self.kit, export_destination=dest)
+            conn = sqlite3.connect(store_config.database_path(self.config))
+            with conn:
+                conn.execute(
+                    "UPDATE corrections SET amend = ? WHERE id = ?", (bad, made)
+                )
+            conn.close()
+            for argv in (
+                ("correct", "--list"),
+                ("correct", "--recent"),
+                ("correct", "--undo", made),
+                ("export",),
+            ):
+                with self.subTest(bad=bad, argv=argv):
+                    self.kit.err.truncate(0)
+                    self.kit.err.seek(0)
+                    ran = cli.run_cli(self.kit, *argv)
+                    self.assertEqual(ran.code, 2)
+                    self.assertIn(
+                        f"ERROR: store {argv[0]} could not run ({err_type}:", ran.err
+                    )
+
     def test_misused_forms_exit_2(self) -> None:
         cases = [
             ("--client", "scrobbler", "--ignore"),

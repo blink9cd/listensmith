@@ -40,7 +40,9 @@ function drawView(name, extra) {
 
 /** The root's tiles, each as its view's class. */
 function tileViews(root) {
-  return [...root.children].map((tile) => tile.className);
+  return [...root.querySelectorAll(":scope > .tile")].map(
+    (tile) => tile.className,
+  );
 }
 
 /** Each note drawn, as its tile's class and its words. */
@@ -67,12 +69,15 @@ test("the default on timed lyrics: Cover, then Lyrics, side by side", () => {
   const root = drawView("playing-timed", { lyrics: timedLyrics() });
   assert.deepEqual(classes(root), [
     "layout-split",
+    "pref-adaptive",
+    "pref-ambient",
+    "pref-stats",
     "shape-two",
     "state-playing",
     "step-timed",
   ]);
   assert.deepEqual(tileViews(root), ["tile tile-cover", "tile tile-lyrics"]);
-  const [coverTile, lyricsTile] = root.children;
+  const [coverTile, lyricsTile] = root.querySelectorAll(":scope > .tile");
   // The timer sits under the cover and before the caption.
   const pane = coverTile.querySelector(".art-pane");
   assert.deepEqual(
@@ -87,7 +92,7 @@ test("the default on timed lyrics: Cover, then Lyrics, side by side", () => {
   // The Lyrics tile has the header and no timer, nor any footer.
   assert.equal(
     text(lyricsTile.querySelector(".lyrics-pane > .lyrics-header")),
-    "Synced lyrics · line 3 of 4",
+    "Word-synced lyrics · line 3 of 4",
   );
   assert.equal(lyricsTile.querySelector(".time-header"), null);
   assert.equal(root.querySelector(".lyrics-footer"), null);
@@ -103,6 +108,9 @@ test("art-only keeps the default's Two: Cover, and the lyrics' note", () => {
   const root = drawView("art-only");
   assert.deepEqual(classes(root), [
     "layout-split",
+    "pref-adaptive",
+    "pref-ambient",
+    "pref-stats",
     "shape-two",
     "state-playing",
     "step-art",
@@ -110,7 +118,7 @@ test("art-only keeps the default's Two: Cover, and the lyrics' note", () => {
   assert.deepEqual(tileViews(root), ["tile tile-cover", "tile tile-lyrics"]);
   assert.ok(root.querySelector(".tile-cover .art-pane .time-header"));
   assert.deepEqual(notes(root), [
-    ["tile tile-lyrics", "No lyrics for this track"],
+    ["tile tile-lyrics", "No transcript for this episode"],
   ]);
   assert.equal(root.querySelector(".lyrics-pane"), null);
 });
@@ -229,7 +237,7 @@ test("Four stays four whatever the track has", () => {
     cells: ["lyrics", "artist", "album", "song"],
   });
   assert.ok(root.classList.contains("shape-four"));
-  assert.equal(root.children.length, 4);
+  assert.equal(root.querySelectorAll(":scope > .tile").length, 4);
   assert.equal(notes(root).length, 4);
 });
 
@@ -318,9 +326,19 @@ test("idle draws the wall over every tile; leaving it restores them", () => {
     wall: wallData("few"),
     cells: THREE,
   });
-  assert.deepEqual(classes(root), ["layout-split", "state-idle", "step-idle"]);
-  assert.equal(root.children.length, 1);
-  assert.ok(root.firstElementChild.classList.contains("wall"));
+  assert.deepEqual(classes(root), [
+    "layout-split",
+    "pref-adaptive",
+    "pref-ambient",
+    "pref-stats",
+    "state-idle",
+    "step-idle",
+  ]);
+  assert.equal(
+    root.querySelectorAll(":scope > :not(.ambient-backdrop)").length,
+    1,
+  );
+  assert.ok(root.querySelector(":scope > .wall"));
   drawOn(root, "playing-timed", data);
   assert.equal(root.querySelector(".wall"), null);
   assert.deepEqual(tileViews(root), [

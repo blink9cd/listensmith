@@ -45,32 +45,32 @@ function page(
 test("the header names the line being sung among the sung lines", () => {
   // The intro mark and the outro gap mark count for nothing: four sung lines.
   const { header, redraw } = page(61.25);
-  assert.equal(header(), "Synced lyrics · line 3 of 4");
+  assert.equal(header(), "Word-synced lyrics · line 3 of 4");
   redraw(12.5);
-  assert.equal(header(), "Synced lyrics · line 1 of 4");
+  assert.equal(header(), "Word-synced lyrics · line 1 of 4");
 });
 
 test("before the first line, the header counts down to it", () => {
   const { header, redraw } = page(1);
   // The first line is at 12 s: 11 s away.
-  assert.equal(header(), "Synced lyrics · starts in 0:11");
+  assert.equal(header(), "Word-synced lyrics · starts in 0:11");
   redraw(2);
-  assert.equal(header(), "Synced lyrics · starts in 0:10");
+  assert.equal(header(), "Word-synced lyrics · starts in 0:10");
   // Nearer than the countdown's least wait, the count instead.
   redraw(3);
-  assert.equal(header(), "Synced lyrics · 4 lines");
+  assert.equal(header(), "Word-synced lyrics · 4 lines");
 });
 
 test("the header changes at a line boundary, and not between", () => {
   const { dom, root, redraw, header } = page(61.25);
   const changes = watchMutations(dom, root.querySelector(".lyrics-header"));
-  // Seconds later, still on the same line: nothing written.
+  // Seconds later, still on the same line (before line 4's 500 ms lead at 89.5 s): nothing written.
   redraw(75.4);
-  redraw(89.9);
+  redraw(89.4);
   assert.deepEqual(changes.take(), []);
-  redraw(90);
+  redraw(89.5);
   assert.ok(changes.take().length > 0);
-  assert.equal(header(), "Synced lyrics · line 4 of 4");
+  assert.equal(header(), "Word-synced lyrics · line 4 of 4");
 });
 
 test("a drag moves the lyrics but leaves the header alone", () => {
@@ -89,15 +89,15 @@ test("a drag moves the lyrics but leaves the header alone", () => {
   redraw(62);
   assert.equal(shiftOf(root), "160px");
   assert.deepEqual(changes.take(), []);
-  assert.equal(header(), "Synced lyrics · line 3 of 4");
+  assert.equal(header(), "Word-synced lyrics · line 3 of 4");
 });
 
 test("once ended, the header gives the count", () => {
   const { header, redraw } = page(61.25);
   redraw(61.25, true);
-  assert.equal(header(), "Synced lyrics · 4 lines");
+  assert.equal(header(), "Word-synced lyrics · 4 lines");
   redraw(61.25, false);
-  assert.equal(header(), "Synced lyrics · line 3 of 4");
+  assert.equal(header(), "Word-synced lyrics · line 3 of 4");
 });
 
 test("untimed lyrics: the header gives the kind and the lines", () => {

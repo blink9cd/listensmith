@@ -28,8 +28,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
 
@@ -51,6 +53,8 @@ STORE_ERRORS: Final = (sqlite3.Error, StoreError, OSError)
 _UNREAD: Final = object()
 #: The suffix sqlite gives a database's write-ahead log.
 WAL_SUFFIX: Final = "-wal"
+#: Number of trailing UTC calendar months returned in `Facts.monthly`.
+MONTHLY_BUCKETS: Final = 12
 
 #: A track's keys: its artist's, its album's ("" for none), and its title's.
 TrackKey = tuple[str, str, str]
@@ -60,16 +64,26 @@ Signature = tuple[tuple[int, int] | None, tuple[int, int] | None]
 
 @dataclass(frozen=True)
 class Facts:
-    """One track's facts: counted plays of it, its album, its artist, and its first play.
+    """One track's facts: counted plays, first play, monthly trend, and album track counts.
 
     `album` is None for a track with no album; `first_played` is the epoch seconds its
-    first counted play started, None before one.
+    first counted play started, None before one; `monthly` holds the trailing 12 UTC
+    calendar months `[oldest..current]`; `album_tracks` maps normalized track titles
+    in the queried album to their counted play counts (`{}` with no album or plays).
     """
 
     track: int
     album: int | None
     artist: int
     first_played: int | None
+    monthly: tuple[int, ...] = (0,) * MONTHLY_BUCKETS
+    album_tracks: Mapping[str, int] = field(default_factory=dict)
+
+
+def _utc_month_index(epoch: float) -> int:
+    """UTC calendar month as a monotonic index (`year * 12 + month - 1`)."""
+    moment = datetime.fromtimestamp(epoch, tz=timezone.utc)
+    return moment.year * 12 + (moment.month - 1)
 
 
 def _text(value: object) -> str:
@@ -98,29 +112,44 @@ def play_key(played: Play) -> TrackKey:
 
 @dataclass(frozen=True)
 class Tally:
-    """Counted plays by track (with the first's start), by album, and by artist."""
+    """Counted plays by track (with first start and monthly counts), album, and artist."""
 
     tracks: Mapping[TrackKey, tuple[int, int]] = field(default_factory=dict)
     albums: Mapping[tuple[str, str], int] = field(default_factory=dict)
     artists: Mapping[str, int] = field(default_factory=dict)
+    track_months: Mapping[TrackKey, Mapping[int, int]] = field(default_factory=dict)
+    album_tracks: Mapping[tuple[str, str], Mapping[str, int]] = field(
+        default_factory=dict
+    )
 
-    def facts(self, names: TrackNames) -> Facts:
-        """The facts of the track played under `names`."""
+    def facts(self, names: TrackNames, *, now: float | None = None) -> Facts:
+        """The facts of the track played under `names`, with `monthly` anchored at `now`."""
         artist, album, title = track_key(names.artist, names.album, names.title)
         count, first = self.tracks.get((artist, album, title), (0, None))
+        current_month = _utc_month_index(time.time() if now is None else now)
+        start_month = current_month - (MONTHLY_BUCKETS - 1)
+        by_month = self.track_months.get((artist, album, title), {})
+        monthly = tuple(
+            by_month.get(start_month + offset, 0) for offset in range(MONTHLY_BUCKETS)
+        )
+        album_counts = dict(self.album_tracks.get((artist, album), {})) if album else {}
         return Facts(
             track=count,
             album=self.albums.get((artist, album), 0) if album else None,
             artist=self.artists.get(artist, 0),
             first_played=first,
+            monthly=monthly,
+            album_tracks=album_counts,
         )
 
 
 def tally_plays(plays: Iterable[Play]) -> Tally:
-    """Every counted play in `plays`, counted by track, album, and artist."""
+    """Every counted play in `plays`, counted by track, album, artist, and UTC month."""
     tracks: dict[TrackKey, tuple[int, int]] = {}
     albums: dict[tuple[str, str], int] = {}
     artists: dict[str, int] = {}
+    track_months: dict[TrackKey, dict[int, int]] = {}
+    album_tracks: dict[tuple[str, str], dict[str, int]] = {}
     for played in plays:
         if not played.counted:
             continue
@@ -129,7 +158,13 @@ def tally_plays(plays: Iterable[Play]) -> Tally:
         tracks[key] = (count + 1, min(first, played.listened_at))
         albums[key[:2]] = albums.get(key[:2], 0) + 1
         artists[key[0]] = artists.get(key[0], 0) + 1
-    return Tally(tracks, albums, artists)
+        month_idx = _utc_month_index(played.listened_at)
+        months = track_months.setdefault(key, {})
+        months[month_idx] = months.get(month_idx, 0) + 1
+        if key[1]:
+            per_album = album_tracks.setdefault(key[:2], {})
+            per_album[key[2]] = per_album.get(key[2], 0) + 1
+    return Tally(tracks, albums, artists, track_months, album_tracks)
 
 
 def _read_plays(database: Path) -> list[Play]:
@@ -211,8 +246,8 @@ class FactsTable:
             self.on_problem(type(error).__name__)
         return self._tally
 
-    def answer(self, names: TrackNames) -> Facts | None:
+    def answer(self, names: TrackNames, *, now: float | None = None) -> Facts | None:
         """The facts of the track played under `names`; None when the store was never read."""
         with self._lock:
             tally = self._current()
-            return None if tally is None else tally.facts(names)
+            return None if tally is None else tally.facts(names, now=now)

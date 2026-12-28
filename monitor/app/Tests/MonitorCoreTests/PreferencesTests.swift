@@ -14,6 +14,7 @@ import Testing
   #expect(PreferenceKey.showMenuLyrics == "showLyricsInMenu")
   #expect(PreferenceKey.showLyricsTiming == "showLyricsTimingControls")
   #expect(PreferenceKey.globalHotkeys == "globalHotkeysEnabled")
+  #expect(PreferenceKey.showFloatingStrip == "showFloatingLyricsStrip")
 }
 
 @Test func thePreferencesWordingReadsAsPlaced() {
@@ -21,6 +22,7 @@ import Testing
   #expect(PreferencesText.showMenuLyrics == "Show the lyrics box in the menu")
   #expect(PreferencesText.showLyricsTiming == "Show lyrics timing controls")
   #expect(PreferencesText.globalHotkeys == "Global hotkeys")
+  #expect(PreferencesText.showFloatingStrip == "Show floating lyrics strip")
 }
 
 @MainActor
@@ -117,13 +119,16 @@ import Testing
   book.onChange = { calls += 1 }
   book.setShowLyricsTiming(false)
   book.setGlobalHotkeys(false)
+  book.setShowFloatingStrip(true)
   book.setShowLyricsTiming(false)
   book.setGlobalHotkeys(false)
-  #expect(calls == 2)
+  book.setShowFloatingStrip(true)
+  #expect(calls == 3)
   #expect(
     store.writes == [
       FakePreferenceStore.Write(key: PreferenceKey.showLyricsTiming, value: false),
       FakePreferenceStore.Write(key: PreferenceKey.globalHotkeys, value: false),
+      FakePreferenceStore.Write(key: PreferenceKey.showFloatingStrip, value: true),
     ])
   #expect(PreferencesBook(store: store).current == book.current)
 }

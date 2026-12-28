@@ -12,6 +12,8 @@ Builds go to a scratch dir under the system temp dir, never into the checkout, a
 base is made the user's alone; a ``--scratch-path`` base is judged as found instead,
 never chmodded, and a link there is refused rather than followed. Either base's parent must
 be the user's or root's, and the package's dir is made through the judged base's descriptor.
+Each package's dir records its package's path, and a run prunes the sibling dirs whose
+recorded package is gone (``src/swgate_prune.py``), so deleted worktrees leave no build.
 
 Findings are reported as ``CODE path:line: message`` (``CODE path: message`` for a
 file- or package-level finding):
@@ -37,6 +39,7 @@ Needs Python 3.11+ (stdlib ``tomllib``).
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import shutil
 import subprocess
@@ -186,7 +189,9 @@ def build_parser() -> argparse.ArgumentParser:
             "or malformed macos_floor or config, an untrusted dump or export, a scratch "
             "dir that cannot be created, secured or cleared, any other OS error, or with "
             "--sign a malformed signing setting, one inside a checkout, a git that cannot "
-            "answer, or no codesign)."
+            "answer, or no codesign). Trust boundary: swift package dump-package, swift "
+            "build, and swift test compile and execute Package.swift manifests, build-tool "
+            "plugins, and package tests; run swift_gate only on trusted packages."
         ),
     )
     parser.add_argument(
@@ -292,6 +297,11 @@ def main(argv: Sequence[str] | None = None, *, home: Path | None = None) -> int:
     stdio_utf8.force_utf8_streams(sys.stdout, sys.stderr)
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not math.isfinite(args.min_percent) or not (0.0 <= args.min_percent <= 100.0):
+        parser.error(
+            "--min-percent must be a finite number between 0 and 100, "
+            f"got {args.min_percent}"
+        )
     if not args.path.is_dir():
         parser.error(f"--path {args.path} is not a directory")
     home_dir = home_or_default(home)
@@ -300,8 +310,11 @@ def main(argv: Sequence[str] | None = None, *, home: Path | None = None) -> int:
         excludes = (*config.excludes, *(item.resolve() for item in args.exclude))
         discovery = discover(args.path, excludes)
         if discovery.status == SUBJECT_NOTHING:
-            shown = render_path(discovery.root, home_dir)
-            print(f"{shown}: no Swift found; nothing to gate (skipped).")
+            if args.json:
+                print(format_results((), args.min_percent, as_json=True, home=home_dir))
+            else:
+                shown = render_path(discovery.root, home_dir)
+                print(f"{shown}: no Swift found; nothing to gate (skipped).")
             return 0
         refusal = _refusal(discovery, home_dir)
         if refusal is not None:

@@ -69,18 +69,27 @@ public struct RelayView: Equatable, Sendable, Decodable {
   /// The track's saved lyrics nudge in milliseconds (item 46); an older relay sends none,
   /// which reads as 0. Shown only: the relay's lyrics already carry it.
   public let lyricsOffsetMs: Int
+  /// Whether the track's lyrics came from the relay's auto-fetch cache (`lyricsmith`),
+  /// rather than local tags or sidecar files. Omitted (false) when not auto-fetched.
+  public let lyricsCached: Bool
+  /// Monotonic revision bumped by the relay when a podcast supplement replaces lyrics for the
+  /// same track key (e.g., after async Shazam alignment). Omitted (0) when never supplemented.
+  public let lyricsRev: Int
 
   enum CodingKeys: String, CodingKey {
     case state, rate, track, key, art, ended
     case positionSeconds = "position_seconds"
     case lyricsOffsetMs = "lyrics_offset_ms"
+    case lyricsCached = "lyrics_cached"
+    case lyricsRev = "lyrics_rev"
   }
 
-  /// A view from its parts, each but the state absent by default, not ended, no nudge.
+  /// A view from its parts, each but the state absent by default, not ended, no nudge, not
+  /// auto-fetched from cache, and supplement revision 0.
   public init(
     state: PlayState, positionSeconds: Double? = nil, rate: Double? = nil,
     track: RelayTrack? = nil, key: String? = nil, art: Bool? = nil, ended: Bool = false,
-    lyricsOffsetMs: Int = 0
+    lyricsOffsetMs: Int = 0, lyricsCached: Bool = false, lyricsRev: Int = 0
   ) {
     self.state = state
     self.positionSeconds = positionSeconds
@@ -90,10 +99,12 @@ public struct RelayView: Equatable, Sendable, Decodable {
     self.art = art
     self.ended = ended
     self.lyricsOffsetMs = lyricsOffsetMs
+    self.lyricsCached = lyricsCached
+    self.lyricsRev = lyricsRev
   }
 
-  /// The view as the relay sent it, `ended` false and the nudge 0 when absent; a key of the
-  /// wrong type makes it no view.
+  /// The view as the relay sent it, `ended` and `lyricsCached` false and the nudge and
+  /// supplement revision 0 when absent; a key of the wrong type makes it no view.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.init(
@@ -104,7 +115,9 @@ public struct RelayView: Equatable, Sendable, Decodable {
       key: try container.decodeIfPresent(String.self, forKey: .key),
       art: try container.decodeIfPresent(Bool.self, forKey: .art),
       ended: try container.decodeIfPresent(Bool.self, forKey: .ended) ?? false,
-      lyricsOffsetMs: try container.decodeIfPresent(Int.self, forKey: .lyricsOffsetMs) ?? 0)
+      lyricsOffsetMs: try container.decodeIfPresent(Int.self, forKey: .lyricsOffsetMs) ?? 0,
+      lyricsCached: try container.decodeIfPresent(Bool.self, forKey: .lyricsCached) ?? false,
+      lyricsRev: try container.decodeIfPresent(Int.self, forKey: .lyricsRev) ?? 0)
   }
 
   /// The view in an event's `data`, or nil when it is not one.

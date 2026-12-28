@@ -77,7 +77,7 @@ def server_plist(
     return launchd_agent.build_keepalive_plist(
         label=SERVER_LABEL,
         program_arguments=program.arguments("serve"),
-        working_directory=str(host.script.parent),
+        working_directory=host.script.parent.as_posix(),
         log_paths=log_paths(config, "server"),
         path_value=PATH_VALUE,
         # The scrobbler, the relay and the Monitor wait on its answers; a Background job
@@ -108,7 +108,7 @@ def export_plist(
         label=EXPORT_LABEL,
         args=tuple(rest),
         run_at_load=True,
-        working_directory=str(host.script.parent),
+        working_directory=host.script.parent.as_posix(),
         log_paths=log_paths(config, "export"),
         environment=store_agent_env.agent_environment(host.home, host.fstab),
         apps=(APP_BUNDLE_ID,),

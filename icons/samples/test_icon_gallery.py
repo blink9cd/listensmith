@@ -14,6 +14,7 @@ sys.path.insert(0, str(_SAMPLES))
 
 import icon_gallery  # noqa: E402 - the sample, beside this file
 import ic_art  # noqa: E402 - on sys.path once icon_gallery is imported
+import ic_menu  # noqa: E402 - on sys.path once icon_gallery is imported
 
 
 class IconGalleryTest(unittest.TestCase):
@@ -30,6 +31,11 @@ class IconGalleryTest(unittest.TestCase):
             full = (self.out / f"{app}.svg").read_text(encoding="utf-8")
             self.assertEqual(ic_art.app_icon_svg(app, small=False), full)
             self.assertTrue((self.out / f"{app}-small.svg").is_file())
+
+    def test_each_menu_icon_is_drawn(self) -> None:
+        for app in ic_art.UNBADGED_APPS:
+            menu = (self.out / f"{app}-menu-icon.svg").read_text(encoding="utf-8")
+            self.assertEqual(ic_menu.menu_icon_svg(app), menu)
 
     def test_the_page_shows_every_drawing_and_is_named(self) -> None:
         page = (self.out / icon_gallery.INDEX).read_text(encoding="utf-8")

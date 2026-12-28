@@ -22,11 +22,12 @@ final class LoopbackServer: @unchecked Sendable {
   /// The most of a request read.
   private static let maxRequestBytes = 65_536
 
-  /// A listener answering one connection with `reply`, then closing it.
-  init(reply: Data) throws {
+  /// A listener answering one connection with `reply`, then closing it; when `holdOpen` is true,
+  /// keeps the accepted connection open without replying until `stop()` is called.
+  init(reply: Data, holdOpen: Bool = false) throws {
     listener = try Self.bindLoopback()
     port = try Self.boundPort(of: listener)
-    Thread { [self] in serve(reply) }.start()
+    Thread { [self] in serve(reply, holdOpen: holdOpen) }.start()
   }
 
   deinit {
@@ -55,8 +56,9 @@ final class LoopbackServer: @unchecked Sendable {
   }
   private var request = Data()
 
-  /// Accept one connection, read its request head, write `reply`, and close.
-  private func serve(_ reply: Data) {
+  /// Accept one connection, read its request head, write `reply` (or hold open until stopped),
+  /// and close.
+  private func serve(_ reply: Data, holdOpen: Bool) {
     defer { finished.signal() }
     while !isStopped {
       var entry = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
@@ -66,7 +68,14 @@ final class LoopbackServer: @unchecked Sendable {
       Self.configure(connection)
       let read = Self.readRequest(connection)
       lock.withLock { request = read }
-      Self.writeAll(reply, to: connection)
+      if holdOpen {
+        while !isStopped {
+          var peer = pollfd(fd: connection, events: Int16(POLLIN), revents: 0)
+          if poll(&peer, 1, Self.pollMilliseconds) > 0 { break }
+        }
+      } else {
+        Self.writeAll(reply, to: connection)
+      }
       close(connection)
       return
     }

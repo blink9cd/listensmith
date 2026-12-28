@@ -37,6 +37,8 @@ LIBRARIES: Final = (
     "bounded_run",
     "os_schedule_gen",
     "launchd_agent",
+    "agent_scheduler",
+    "schtasks_agent",
 )
 #: Where signed_app lives, relative to the repository root.
 SIGNED_APP: Final = PurePosixPath("signed_app")

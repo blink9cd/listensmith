@@ -79,6 +79,26 @@ EXPECTED_INVALID = {
         INFO + "/ls_compilation",
         "is not of type 'boolean'",
     ),
+    "unknown-catalog-provider.json": (
+        INFO + "/ls_catalog_provider",
+        "'tidal' is not one of",
+    ),
+    "catalog-provider-without-catalog-source.json": (
+        INFO + "/ls_source",
+        "'catalog' was expected",
+    ),
+    "non-https-artwork-url.json": (
+        INFO + "/ls_artwork_url",
+        "does not match",
+    ),
+    "bad-device-type.json": (
+        INFO + "/ls_device_type",
+        "'fridge' is not one of",
+    ),
+    "bad-device-whitespace.json": (
+        INFO + "/ls_device",
+        "does not match",
+    ),
 }
 
 

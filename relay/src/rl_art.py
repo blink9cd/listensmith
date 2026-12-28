@@ -6,7 +6,7 @@ no file was read (a stream, or a path the roots check refused or that is missing
 cover linernotes holds by catalog ID and then by artist and album. A file that was
 read never falls through to linernotes. Else None, and the page draws its placeholder.
 
-Only JPEG and PNG are served, recognized by `rl_files.sniff` from their first bytes, and
+Only JPEG, PNG, and WebP are served, recognized by `rl_files.sniff` from their first bytes, and
 an image file is read through `rl_files.read_regular_capped`, at most
 `rl_tags.MAX_ART_BYTES` plus one byte, so an over-cap file is refused without being read
 whole. A folder cover is read only from the playing file's own folder,
@@ -82,6 +82,7 @@ def art_for(
     catalog_id: str | None,
     artist: str,
     album: str | None,
+    catalog_provider: str | None = None,
 ) -> Art | None:
     """A track's art in order; `audio` is the confined file, None when none was read.
 
@@ -95,7 +96,11 @@ def art_for(
     if audio is not None:
         return folder_cover(audio.parent)
     held = ln_read.cover_for(
-        ln_paths, catalog_id=catalog_id, artist=artist, album=album
+        ln_paths,
+        catalog_id=catalog_id,
+        catalog_provider=catalog_provider,
+        artist=artist,
+        album=album,
     )
     # linernotes wrote the file or the listener named it, so a symlink there is followed.
     return None if held is None else read_image(held, follow_symlinks=True)

@@ -51,7 +51,7 @@ class PlistTests(unittest.TestCase):
         expected = {
             "Label": "local.listensmith.store",
             "ProgramArguments": [kits.PYTHON, str(self.script), "serve"],
-            "WorkingDirectory": str(self.script.parent),
+            "WorkingDirectory": self.script.parent.as_posix(),
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": 10,
@@ -78,7 +78,7 @@ class PlistTests(unittest.TestCase):
             ],
             "StartCalendarInterval": {"Hour": 6, "Minute": 5},
             "RunAtLoad": True,
-            "WorkingDirectory": str(self.script.parent),
+            "WorkingDirectory": self.script.parent.as_posix(),
             "StandardOutPath": str(self.logs / "export.out.log"),
             "StandardErrorPath": str(self.logs / "export.err.log"),
             "EnvironmentVariables": {"PATH": "/usr/bin:/bin"},

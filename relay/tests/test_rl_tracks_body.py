@@ -50,7 +50,7 @@ class BodyCase(unittest.TestCase):
 
     def resolve(self, index: int, lyrics: Lyrics = None) -> rl_tracks.Resolved:
         """Track `index` resolved as if its file held `lyrics`."""
-        read = (lyrics if lyrics is not None else lyric(index), None)
+        read = (lyrics if lyrics is not None else lyric(index), False, None)
         with mock.patch.object(self.tracks, "_read", return_value=read):
             return self.tracks.resolve(stream(index))
 
@@ -98,7 +98,7 @@ class LyricsBodyTest(BodyCase):
         self.assertEqual(self.tracks.held_bytes, 0)
 
     def test_a_refreshed_track_s_old_body_stops_counting(self) -> None:
-        with mock.patch.object(self.tracks, "_read", return_value=(None, None)):
+        with mock.patch.object(self.tracks, "_read", return_value=(None, False, None)):
             resolved = self.tracks.resolve(stream(0))
         self.tracks.lyrics_body(resolved)
         self.assertGreater(self.tracks.held_bytes, 0)

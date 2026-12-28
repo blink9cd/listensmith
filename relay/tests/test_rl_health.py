@@ -24,6 +24,7 @@ import _rl_server_fixtures as fx
 import rl_health
 import rl_server
 from rl_health import StatusBoard
+from rl_patience import LastAnswers
 
 #: How long a test waits for the refresher to finish a gather.
 WAIT_S = 10.0
@@ -67,6 +68,11 @@ class FakeRunner:
 
 def commands() -> tuple[rl_health.Command, ...]:
     return rl_health.status_commands("python-invented", rl_health.DISPATCHER)
+
+
+def last_answers() -> LastAnswers:
+    """No answers yet, on clocks that stand still."""
+    return LastAnswers(clock=lambda: 1000.0, awake=lambda: 0.0)
 
 
 class CommandsTest(unittest.TestCase):
@@ -138,15 +144,15 @@ class PieceTest(unittest.TestCase):
             "the answer says exit 0 but the command exited 1",
         )
 
-    def test_a_command_that_hangs_or_cannot_start_cannot_be_judged(self) -> None:
+    def test_a_command_that_hangs_is_slow_and_one_that_cannot_start_is_not(
+        self,
+    ) -> None:
         run = FakeRunner({
             "store": subprocess.TimeoutExpired(["invented"], 20.0),
             "relay": FileNotFoundError(2, "invented"),
         })  # fmt: skip
-        self.assert_unjudged(
-            rl_health.ask("store", ("p", "d", "store"), run),
-            "the status command timed out",
-        )
+        with self.assertRaises(rl_health.SlowError):
+            rl_health.ask("store", ("p", "d", "store"), run)
         self.assert_unjudged(
             rl_health.ask("relay", ("p", "d", "relay"), run),
             "the status command could not start: FileNotFoundError",
@@ -167,9 +173,11 @@ class PieceTest(unittest.TestCase):
 
     def test_gather_asks_each_in_order_and_stops_when_told(self) -> None:
         run = FakeRunner({tool: (0, answer(tool)) for tool in NAMES})
-        pieces = rl_health.gather(commands(), run, lambda: False)
+        pieces = rl_health.gather(commands(), run, lambda: False, last_answers())
         self.assertEqual([piece["name"] for piece in pieces], list(NAMES.values()))
-        self.assertEqual(rl_health.gather(commands(), run, lambda: True), [])
+        self.assertEqual(
+            rl_health.gather(commands(), run, lambda: True, last_answers()), []
+        )
 
     def test_scrobbler_piece_and_gather_order_match_the_monitor(self) -> None:
         self.assertEqual(
@@ -183,7 +191,7 @@ class PieceTest(unittest.TestCase):
             "python-invented", rl_health.DISPATCHER, scrobbler=script
         )
         run = FakeRunner({tool: (0, answer(tool)) for tool in ALL_NAMES})
-        pieces = rl_health.gather(four, run, lambda: False)
+        pieces = rl_health.gather(four, run, lambda: False, last_answers())
         self.assertEqual(
             [(piece["tool"], piece["name"]) for piece in pieces],
             list(ALL_NAMES.items()),

@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "display_name": "ListenSmith",
+  "version": "0.1.0",
+  "python": "C:\\Example\\venv\\Scripts\\pythonw.exe",
+  "command": "C:\\Example\\listensmith\\tray\\tray.py",
+  "tray_file": "C:\\Example\\LocalAppData\\listensmith\\tray\\tray.json",
+  "attention_key": "items",
+  "stale_after_minutes": 15,
+  "pages": [],
+  "left_click_action": "Open ListenSmith\u2026",
+  "actions": [
+    {
+      "name": "Open ListenSmith\u2026",
+      "kind": "page_app",
+      "settings_path": "C:\\Example\\LocalAppData\\listensmith\\tray\\page-app.json",
+      "web_root": "C:\\Example\\listensmith\\tray\\web"
+    },
+    {
+      "name": "Open Live Page",
+      "kind": "open_url",
+      "url": "http://127.0.0.1:47832"
+    },
+    {
+      "name": "Check status now",
+      "kind": "command",
+      "command": "C:\\Example\\listensmith\\tray\\tray.py",
+      "args": [
+        "--mode",
+        "check"
+      ],
+      "busy_label": "Checking status\u2026",
+      "timeout_seconds": 60
+    }
+  ],
+  "login_job": "local.listensmith.tray",
+  "icon_small": "C:\\Example\\listensmith\\tray\\icon\\app-icon-small.svg",
+  "icon_large": "C:\\Example\\listensmith\\tray\\icon\\app-icon.svg"
+}

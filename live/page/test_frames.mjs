@@ -15,6 +15,7 @@ import {
   watchMutations,
 } from "./live_test_helpers.mjs";
 import { draw } from "./render.js";
+import { DEFAULT_DISPLAY_PREFS } from "./setup_store.js";
 
 const views = loadViews();
 const TIMED = views["playing-timed"];
@@ -28,7 +29,7 @@ function drawnOnce(step, state, data) {
   return { dom, root, reads, changes: watchMutations(dom, root) };
 }
 
-test("a second timed draw on the same word touches nothing", () => {
+test("a second timed draw on the same word touches nothing by default and sweeps fill only in karaoke mode", () => {
   const lyrics = timedLyrics();
   const page = drawnOnce("timed", "playing", {
     view: TIMED,
@@ -36,7 +37,7 @@ test("a second timed draw on the same word touches nothing", () => {
     lyrics,
   });
   page.reads.count = 0;
-  // 61.4 s: still "light", still second 61.
+  // 61.4 s: still "light", still second 61; with karaokeFill off, zero DOM writes.
   draw(page.root, "timed", "playing", {
     view: TIMED,
     positionSeconds: 61.4,
@@ -44,9 +45,39 @@ test("a second timed draw on the same word touches nothing", () => {
   });
   assert.deepEqual(page.changes.take(), []);
   assert.equal(page.reads.count, 0);
+
+  // With karaokeFill enabled, only --word-fill updates on the word spans.
+  const karaoke = { ...DEFAULT_DISPLAY_PREFS, karaokeFill: true };
+  draw(page.root, "timed", "playing", {
+    view: TIMED,
+    positionSeconds: 61.25,
+    lyrics,
+    display: karaoke,
+  });
+  page.changes.take();
+  page.reads.count = 0;
+  draw(page.root, "timed", "playing", {
+    view: TIMED,
+    positionSeconds: 61.4,
+    lyrics,
+    display: karaoke,
+  });
+  const swept = page.changes.take();
+  assert.ok(swept.length > 0);
+  assert.ok(swept.every((record) => record.attributeName === "style"));
+  assert.ok(swept.every((record) => record.target.classList.contains("word")));
+  // Drawing the exact same position again touches nothing at all.
+  draw(page.root, "timed", "playing", {
+    view: TIMED,
+    positionSeconds: 61.4,
+    lyrics,
+    display: karaoke,
+  });
+  assert.deepEqual(page.changes.take(), []);
+  assert.equal(page.reads.count, 0);
 });
 
-test("a new word moves only the word marks, with no layout read", () => {
+test("a new word moves only the word marks and fills, with no layout read", () => {
   const lyrics = timedLyrics();
   const page = drawnOnce("timed", "playing", {
     view: TIMED,
@@ -61,7 +92,12 @@ test("a new word moves only the word marks, with no layout read", () => {
   });
   const changed = page.changes.take();
   assert.ok(changed.length > 0);
-  assert.ok(changed.every((record) => record.attributeName === "class"));
+  assert.ok(
+    changed.every(
+      (record) =>
+        record.attributeName === "class" || record.attributeName === "style",
+    ),
+  );
   assert.ok(
     changed.every((record) => record.target.classList.contains("word")),
   );

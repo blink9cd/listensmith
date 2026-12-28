@@ -306,6 +306,19 @@ test("dropping the pane cancels its snap-back timer", () => {
   assert.equal(host.pending(), 0);
 });
 
+test("pointerdown inside player controls does not capture or drag the pane", () => {
+  const { dom, root, pane } = timedPage(61.25);
+  const controls = dom.window.document.createElement("div");
+  controls.className = "player-controls";
+  const btn = dom.window.document.createElement("button");
+  controls.append(btn);
+  pane.append(controls);
+  pointer(dom, btn, "pointerdown", 300);
+  pointer(dom, pane, "pointermove", 360);
+  assert.equal(shiftOf(root), "60px");
+  assert.ok(!pane.classList.contains("is-dragging"));
+});
+
 test("a dropped pane mid-drag takes no more input and arms no timer", () => {
   const { dom, root, host, pane } = timedPage(61.25);
   pointer(dom, pane, "pointerdown", 300);
@@ -382,14 +395,23 @@ test("a tap does not freeze the lyrics", () => {
 
 test("a release that never passed the slop is reported as a tap", () => {
   const host = { ...fakeHost(), taps: 0 };
-  host.tap = () => {
-    host.taps += 1;
-  };
-  const { dom, pane } = timedPage(61.25, host);
+  host.tap = () => (host.taps += 1);
+  const { dom, root, pane } = timedPage(61.25, host);
   pointer(dom, pane, "pointerdown", 300);
   pointer(dom, pane, "pointermove", 302);
   pointer(dom, pane, "pointerup", 302);
   assert.equal(host.taps, 1);
+  const line = pane.querySelector(".line[data-seek-ms]");
+  pointer(dom, line, "pointerdown", 300);
+  // Real browsers retarget pointerup to pane under setPointerCapture.
+  pointer(dom, pane, "pointerup", 300);
+  assert.equal(host.taps, 1);
+  pane.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: 40 }));
+  pane.dispatchEvent(new dom.window.MouseEvent("dblclick", { bubbles: true }));
+  assert.ok(pane.classList.contains("is-wheeling"));
+  line.dispatchEvent(new dom.window.MouseEvent("dblclick", { bubbles: true }));
+  assert.ok(!pane.classList.contains("is-wheeling"));
+  assert.equal(shiftOf(root), "60px");
 });
 
 test("a drag past the slop, or a canceled press, is never a tap", () => {

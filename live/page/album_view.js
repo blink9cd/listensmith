@@ -35,17 +35,43 @@ export function summaryWithCredit(doc, summary, pageUrl, prefix) {
 }
 
 /**
- * The track list, the playing track lit and marked current; none for an
- * album whose list is unknown.
+ * Normalize a track title for play-count lookup, matching `ln_names.name_key`:
+ * NFKC, lowercase, strip apostrophes (`'`, `’`, `ʼ`), fold `&` to ` and `,
+ * replace non-word runs with a single space, and trim.
+ * @param {string} title
+ * @returns {string}
+ */
+function normalizeTitle(title) {
+  return title
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/['\u2019\u02bc]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
+    .trim()
+    .normalize("NFKC");
+}
+
+/**
+ * The track list, the playing track lit and marked current, and optional
+ * per-track play-count bars; none for an album whose list is unknown.
  * @param {Document} doc
  * @param {string[]} tracks
  * @param {string} title  the playing track's
+ * @param {Record<string, number> | null} albumTracks
  * @returns {HTMLElement | null}
  */
-function trackList(doc, tracks, title) {
+function trackList(doc, tracks, title, albumTracks) {
   if (tracks.length === 0) {
     return null;
   }
+  const playsByTrack = tracks.map((name) => {
+    const key = normalizeTitle(name);
+    return albumTracks && Object.hasOwn(albumTracks, key)
+      ? albumTracks[key]
+      : 0;
+  });
+  const maxPlays = Math.max(0, ...playsByTrack);
   const list = element(doc, "ol", "album-tracks");
   const lit = playingIndex(tracks, title);
   tracks.forEach((name, index) => {
@@ -53,6 +79,11 @@ function trackList(doc, tracks, title) {
     if (index === lit) {
       item.classList.add("is-playing");
       item.setAttribute("aria-current", "true");
+    }
+    const plays = playsByTrack[index];
+    if (plays > 0) {
+      item.classList.add("has-plays");
+      item.style.setProperty("--bar-share", (plays / maxPlays).toFixed(4));
     }
     list.append(item);
   });
@@ -64,9 +95,10 @@ function trackList(doc, tracks, title) {
  * @param {Document} doc
  * @param {View} view  a view with a track and a key
  * @param {AlbumInfo} album
+ * @param {Record<string, number> | null} [albumTracks]
  * @returns {HTMLElement}
  */
-export function albumPanel(doc, view, album) {
+export function albumPanel(doc, view, album, albumTracks = null) {
   const panel = element(doc, "section", "album-panel");
   const head = element(doc, "div", "album-head");
   if (view.art) {
@@ -91,7 +123,7 @@ export function albumPanel(doc, view, album) {
     ...summaryWithCredit(doc, album.summary, album.page_url, "album"),
   );
   const track = /** @type {Track} */ (view.track);
-  const list = trackList(doc, album.tracks, track.title);
+  const list = trackList(doc, album.tracks, track.title, albumTracks);
   if (list) {
     panel.append(list);
   }
@@ -105,15 +137,16 @@ export function albumPanel(doc, view, album) {
  * @param {View} view
  * @param {ArtistInfo | undefined} artist
  * @param {AlbumInfo | undefined} album
+ * @param {Record<string, number> | null} [albumTracks]
  * @returns {HTMLElement}
  */
-export function artistAlbumView(doc, view, artist, album) {
+export function artistAlbumView(doc, view, artist, album, albumTracks = null) {
   const node = element(doc, "section", "artist-album");
   if (artist) {
     node.append(artistPanel(doc, /** @type {string} */ (view.key), artist));
   }
   if (album) {
-    node.append(albumPanel(doc, view, album));
+    node.append(albumPanel(doc, view, album, albumTracks));
   }
   return node;
 }

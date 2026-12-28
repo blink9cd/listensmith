@@ -146,7 +146,8 @@ def make_private_folder_exclusive(path: Path) -> None:
     """
     path.mkdir(mode=store_config.FOLDER_MODE)
     # mkdir's mode is cut by the umask, so the mode is set again to be exact.
-    path.chmod(store_config.FOLDER_MODE)
+    if sys.platform != "win32":  # pragma: only-on posix
+        path.chmod(store_config.FOLDER_MODE)
 
 
 def put(staging: Path, name: str, data: bytes) -> str:

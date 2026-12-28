@@ -9,7 +9,7 @@
 
 /**
  * @typedef {"lyrics" | "cover" | "artist" | "facts" | "album" | "artist-album"
- *   | "lyrics-over" | "wall" | "status" | "song"} ViewName
+ *   | "lyrics-over" | "wall" | "status" | "song" | "history"} ViewName
  */
 /** @typedef {"one" | "two" | "three" | "four"} Shape */
 
@@ -39,7 +39,7 @@
 /**
  * The records the frame flags and no fetch has yet settled (steps.js
  * `recordStates`); a missing one reads as false.
- * @typedef {{artist?: boolean, album?: boolean, song?: boolean}} Loading
+ * @typedef {{lyrics?: boolean, artist?: boolean, album?: boolean, song?: boolean}} Loading
  */
 
 /** The layouts, each at its cell count less one. */
@@ -59,6 +59,7 @@ export const VIEWS = Object.freeze([
   "wall",
   "status",
   "song",
+  "history",
 ]);
 
 /** The setup of a device with none kept: Two, today's page. */
@@ -70,8 +71,8 @@ const RETIRED_PARAM = "layout";
 
 /**
  * What a view needs to have something to show; a view not listed (Cover,
- * Lyrics over cover, Recent wall, Status) always has. Lyrics over cover
- * with no lyrics draws its cover alone.
+ * Lyrics over cover, Recent wall, Status, History) always has. Lyrics over
+ * cover with no lyrics draws its cover alone.
  * @type {Readonly<Record<string, (available: Available) => boolean>>}
  */
 const NEEDS = Object.freeze({
@@ -96,6 +97,30 @@ export const CELL_NOTES = Object.freeze({
   song: "No notes on this song yet",
   facts: "No play counts for this track",
 });
+
+/**
+ * Empty-state overrides when the playing track is a podcast episode.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const PODCAST_CELL_NOTES = Object.freeze({
+  lyrics: "No transcript for this episode",
+  artist: "No show notes",
+  song: "No episode notes",
+});
+
+/**
+ * The note a blank cell draws for `view`, honoring podcast wording when
+ * `mediaType === "podcast"`.
+ * @param {string} view
+ * @param {string} [mediaType]
+ * @returns {string}
+ */
+export function cellNote(view, mediaType) {
+  if (mediaType === "podcast" && Object.hasOwn(PODCAST_CELL_NOTES, view)) {
+    return PODCAST_CELL_NOTES[view];
+  }
+  return CELL_NOTES[view];
+}
 
 /**
  * Whether `value` is a setup: one to four known views, none twice.
@@ -217,6 +242,7 @@ export function withCount(cells, count) {
 export function resolveTiles(cells, available, loading = {}) {
   const landed = {
     ...available,
+    lyrics: available.lyrics || !!loading.lyrics,
     artist: available.artist || !!loading.artist,
     album: !!available.album || !!loading.album,
     song: !!available.song || !!loading.song,

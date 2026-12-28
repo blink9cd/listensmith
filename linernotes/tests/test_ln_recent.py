@@ -42,6 +42,7 @@ def listen(
     title: str = "Quiet Engines",
     path: str | None = None,
     catalog_id: str | None = None,
+    catalog_provider: str | None = None,
     play: str | None = None,
 ) -> dict[str, object]:
     """One invented listen heard at `at`, its own play unless `play` names one."""
@@ -58,6 +59,8 @@ def listen(
     if catalog_id is not None:
         info["ls_source"] = "catalog"
         info["ls_catalog_id"] = catalog_id
+    if catalog_provider is not None:
+        info["ls_catalog_provider"] = catalog_provider
     metadata: dict[str, object] = {
         "artist_name": artist,
         "track_name": title,
@@ -146,6 +149,106 @@ class RecentAlbumsTest(RecentCase):
         self.assertEqual(
             [(a.artist, a.album) for a in self.recent()],
             [("Ghost Choir", "Night Transit"), ("Marigold Static", "Night Transit")],
+        )
+
+    def test_compilation_tracks_in_one_folder_collapse_to_one_entry(self) -> None:
+        self.ingest(
+            listen(
+                "Marigold Static",
+                "Holiday Compilation",
+                T0,
+                title="Track One",
+                path="/Volumes/Library/Music/Compilations/Holiday/01.mp3",
+            ),
+            listen(
+                "Ghost Choir",
+                "Holiday Compilation",
+                T0 + 10,
+                title="Track Two",
+                path="/Volumes/Library/Music/Compilations/Holiday/02.mp3",
+            ),
+            listen(
+                "Radio Voice",
+                "Holiday Compilation",
+                T0 + 5,
+                title="Different Album",
+                path="/Volumes/Library/Music/Radio Voice/Holiday/01.mp3",
+            ),
+        )
+        self.assertEqual(
+            [(a.artist, a.album, a.last_title) for a in self.recent()],
+            [
+                ("Ghost Choir", "Holiday Compilation", "Track Two"),
+                ("Radio Voice", "Holiday Compilation", "Different Album"),
+            ],
+        )
+
+    def test_compilation_tracks_with_one_catalog_id_collapse_to_one_entry(self) -> None:
+        self.ingest(
+            listen(
+                "Marigold Static",
+                "Holiday Compilation",
+                T0,
+                title="Track One",
+                catalog_id="1700000099",
+            ),
+            listen(
+                "Ghost Choir",
+                "Holiday Compilation",
+                T0 + 10,
+                title="Track Two",
+                catalog_id="1700000099",
+            ),
+            listen(
+                "Radio Voice",
+                "Holiday Compilation",
+                T0 + 5,
+                title="Other Catalog",
+                catalog_id="1700000100",
+            ),
+        )
+        self.assertEqual(
+            [(a.artist, a.album, a.catalog_id) for a in self.recent()],
+            [
+                ("Ghost Choir", "Holiday Compilation", "1700000099"),
+                ("Radio Voice", "Holiday Compilation", "1700000100"),
+            ],
+        )
+
+    def test_non_apple_providers_group_by_normalized_artist_and_album(self) -> None:
+        self.ingest(
+            listen(
+                "Marigold Static",
+                "Night Transit",
+                T0,
+                title="Track 1",
+                catalog_id="spTrack1",
+                catalog_provider="spotify",
+            ),
+            listen(
+                "marigold  static!",
+                "night transit",
+                T0 + 10,
+                title="Track 2",
+                catalog_id="spTrack2",
+                catalog_provider="spotify",
+            ),
+            listen(
+                "Ghost Choir",
+                "Night Transit",
+                T0 + 5,
+                title="Other Artist",
+                catalog_id="spTrack1",
+                catalog_provider="spotify",
+            ),
+        )
+        got = self.recent()
+        self.assertEqual(
+            [(a.artist, a.album, a.catalog_provider, a.last_title) for a in got],
+            [
+                ("marigold  static!", "night transit", "spotify", "Track 2"),
+                ("Ghost Choir", "Night Transit", "spotify", "Other Artist"),
+            ],
         )
 
     def test_a_listen_without_an_album_is_skipped(self) -> None:

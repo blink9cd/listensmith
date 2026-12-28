@@ -117,16 +117,54 @@ class IdentityTest(unittest.TestCase):
         entry = album(file_path="/invented/Music/Almanac/01.mp3", catalog_id=CATALOG_ID)
         self.assertEqual(
             rl_recent.album_identity(entry),
-            ("file", "/invented/Music/Almanac", ARTIST, f"{ALBUM} 0"),
+            ("file", "/invented/Music/Almanac", f"{ALBUM} 0"),
+        )
+
+    def test_compilation_tracks_in_one_folder_share_an_identity(self) -> None:
+        first = album(
+            artist="Band A",
+            album="Holiday Compilation",
+            file_path="/invented/Music/Comp/01.mp3",
+        )
+        second = album(
+            artist="Band B",
+            album="Holiday Compilation",
+            file_path="/invented/Music/Comp/02.mp3",
+        )
+        self.assertEqual(
+            rl_recent.album_identity(first), rl_recent.album_identity(second)
         )
 
     def test_a_catalog_listen_names_its_catalog_id(self) -> None:
         entry = album(catalog_id=CATALOG_ID)
         self.assertEqual(rl_recent.album_identity(entry), ("catalog", CATALOG_ID))
 
+    def test_apple_music_catalog_provider_uses_catalog_id(self) -> None:
+        entry = album(catalog_id=CATALOG_ID, catalog_provider="apple_music")
+        self.assertEqual(rl_recent.album_identity(entry), ("catalog", CATALOG_ID))
+
+    def test_non_apple_provider_groups_by_normalized_artist_and_album(self) -> None:
+        first = album(
+            artist=" The Band ",
+            album="My Album",
+            catalog_id="sp1",
+            catalog_provider="spotify",
+        )
+        second = album(
+            artist="the band",
+            album="MY ALBUM",
+            catalog_id="sp2",
+            catalog_provider="spotify",
+        )
+        self.assertEqual(
+            rl_recent.album_identity(first), rl_recent.album_identity(second)
+        )
+        self.assertEqual(rl_recent.album_identity(first)[0], "names")
+
     def test_else_the_artist_and_album(self) -> None:
         self.assertEqual(
-            rl_recent.album_identity(album()), ("names", ARTIST, f"{ALBUM} 0")
+            rl_recent.album_identity(album()),
+            ("names", ln_names.name_key(ARTIST), ln_names.name_key(f"{ALBUM} 0")),
         )
 
 
@@ -236,6 +274,15 @@ class CoverTest(RecentCase):
     def test_a_catalog_listen_takes_linernotes_cover(self) -> None:
         self.hold_cover(ln_names.catalog_cover_key(CATALOG_ID), PNG.data)
         self.assertEqual(self.cover_of(album(catalog_id=CATALOG_ID)), PNG)
+
+    def test_non_apple_cover_lookup_passes_catalog_provider(self) -> None:
+        webp = Art(
+            b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00\x00\x00\x00\x00",
+            "image/webp",
+        )
+        self.hold_cover(ln_names.catalog_cover_key("sp999", "spotify"), webp.data)
+        entry = album(catalog_id="sp999", catalog_provider="spotify")
+        self.assertEqual(self.cover_of(entry), webp)
 
     def test_a_named_album_takes_linernotes_cover_by_names(self) -> None:
         entry = album()

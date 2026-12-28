@@ -321,6 +321,11 @@ test("which answers the drawn tiles want fetched", () => {
     status: false,
     facts: false,
   });
+  assert.deepEqual(wantedAnswers("idle", ["facts", "album", "artist-album"]), {
+    recent: true,
+    status: false,
+    facts: false,
+  });
   assert.deepEqual(wantedAnswers("timed", ["cover", "lyrics"]), {
     recent: false,
     status: false,
@@ -330,5 +335,20 @@ test("which answers the drawn tiles want fetched", () => {
     recent: true,
     status: true,
     facts: true,
+  });
+  assert.deepEqual(wantedAnswers("art", ["album"]), {
+    recent: false,
+    status: false,
+    facts: true,
+  });
+  assert.deepEqual(wantedAnswers("art", ["artist-album"]), {
+    recent: false,
+    status: false,
+    facts: true,
+  });
+  assert.deepEqual(wantedAnswers("art", ["history"]), {
+    recent: true,
+    status: false,
+    facts: false,
   });
 });

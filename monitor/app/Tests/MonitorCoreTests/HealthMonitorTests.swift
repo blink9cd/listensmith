@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+import struct MenubarKitCore.Acknowledgments
 import struct MenubarKitCore.Command
 import enum MenubarKitCore.CommandOutcome
 
@@ -47,7 +48,7 @@ private func healthyAnswer(_ command: Command) -> CommandOutcome {
   #expect(rig.monitor.board.rows.map(\.tool) == [.relay, .store, .linernotes])
   rig.runner.answerAll(with: healthyAnswer)
   #expect(rig.monitor.board.rows.allSatisfy { $0.light == .good })
-  #expect(!rig.monitor.board.needsAttention)
+  #expect(!rig.monitor.board.needsAttention(Acknowledgments()))
 }
 
 @MainActor
@@ -78,12 +79,12 @@ private func healthyAnswer(_ command: Command) -> CommandOutcome {
   var changes = 0
   rig.monitor.onChange = { changes += 1 }
   rig.monitor.start()
-  rig.runner.answer(containing: "relay", with: .timedOut)
+  rig.runner.answer(containing: "relay", with: .couldNotStart("gone"))
   #expect(changes == 0)  // held for the recheck
   rig.clock.advance(by: HealthMonitor.recheckSeconds)
-  rig.runner.answer(containing: "relay", with: .timedOut)
+  rig.runner.answer(containing: "relay", with: .couldNotStart("gone"))
   #expect(changes == 1)
-  #expect(rig.monitor.board.row(for: .relay).problem == "the status command timed out")
+  #expect(rig.monitor.board.row(for: .relay).problem == "the status command could not start: gone")
   rig.runner.answerAll(with: healthyAnswer)
   #expect(changes == 4)
   #expect(rig.monitor.board.rows.filter { $0.light == .good }.count == 3)
@@ -133,12 +134,12 @@ private func goodAnswer(_ tool: Tool) -> CommandOutcome {
   rig.clock.advance(by: HealthMonitor.intervalSeconds)
   rig.runner.answer(containing: "store", with: badAnswer(.store))
   #expect(rig.monitor.board.row(for: .store).light == .good)
-  #expect(!rig.monitor.board.needsAttention)
+  #expect(!rig.monitor.board.needsAttention(Acknowledgments()))
   #expect(rig.clock.onceDelays == [HealthMonitor.recheckSeconds])
   rig.clock.advance(by: HealthMonitor.recheckSeconds)
   #expect(rig.runner.commands.last?.arguments.contains("store") == true)
   rig.runner.answer(containing: "store", with: goodAnswer(.store))
-  #expect(!rig.monitor.board.needsAttention)
+  #expect(!rig.monitor.board.needsAttention(Acknowledgments()))
   #expect(lights == [.good, .good, .good, .good])
 }
 
@@ -153,12 +154,12 @@ private func goodAnswer(_ tool: Tool) -> CommandOutcome {
   rig.clock.advance(by: HealthMonitor.recheckSeconds)
   rig.runner.answer(containing: "store", with: badAnswer(.store))
   #expect(rig.monitor.board.row(for: .store).light == .attention)
-  #expect(rig.monitor.board.needsAttention)
+  #expect(rig.monitor.board.needsAttention(Acknowledgments()))
   #expect(changed == [.store])
 }
 
 @MainActor
-@Test func aRowAlreadyLitTakesTheNextBadAnswerAtOnce() {
+@Test func aRowAlreadyLitTakesTheSameFailureAtOnceAndHoldsANewOne() {
   let rig = MonitorRig()
   var lightChanges = 0
   rig.monitor.onLightChange = { _ in lightChanges += 1 }
@@ -167,9 +168,16 @@ private func goodAnswer(_ tool: Tool) -> CommandOutcome {
   rig.clock.advance(by: HealthMonitor.recheckSeconds)
   rig.runner.answer(containing: "store", with: badAnswer(.store))
   rig.monitor.refresh()
-  rig.runner.answer(containing: "store", with: .timedOut)
-  #expect(rig.monitor.board.row(for: .store).light == .unknown)
+  rig.runner.answer(containing: "store", with: badAnswer(.store))
   #expect(rig.clock.onceDelays.count == 1)
+  // A failure the row did not have may be a moment's: asked again before it shows.
+  rig.monitor.refresh()
+  rig.runner.answer(containing: "store", with: .couldNotStart("gone"))
+  #expect(rig.monitor.board.row(for: .store).light == .attention)
+  #expect(rig.clock.onceDelays.count == 2)
+  rig.clock.advance(by: HealthMonitor.recheckSeconds)
+  rig.runner.answer(containing: "store", with: .couldNotStart("gone"))
+  #expect(rig.monitor.board.row(for: .store).light == .unknown)
   #expect(lightChanges == 2)
 }
 

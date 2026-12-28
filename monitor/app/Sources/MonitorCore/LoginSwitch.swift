@@ -4,15 +4,12 @@ import MenubarKitCore
 /// Start at login's command and failure line: `listensmith.py monitor enable|disable`,
 /// through the kit's `LoginToggle`.
 public enum LoginSwitchCommands {
-  /// The longest Start at login may take, in seconds, since it writes launchd's override
-  /// and reads launchd back to confirm.
-  public static let timeoutSeconds: Double = 150
-
-  /// `<python> <listensmith> monitor enable|disable`, stopped after `timeoutSeconds`.
+  /// `<python> <listensmith> monitor enable|disable`, under the kit's
+  /// `agentSwitchLimitSeconds`: one stopped partway leaves the agent half switched.
   public static func command(_ settings: MonitorSettings, turnOn: Bool) -> Command {
     LoginToggle.command(
       python: settings.python, prefix: [settings.listensmith, "monitor"],
-      turnOn: turnOn, timeoutSeconds: timeoutSeconds)
+      turnOn: turnOn, timeoutSeconds: agentSwitchLimitSeconds)
   }
 
   /// The switch's failure line, or nil when it took: the command prints its reason as its

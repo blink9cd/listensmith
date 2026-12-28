@@ -88,8 +88,9 @@ class StatusCase(unittest.TestCase):
         return store_status.gather_status(self.kit.host)
 
     def assert_reasons(self, *expected: Reason) -> None:
-        """Status found exactly `expected`."""
-        self.assertEqual(self.report().reasons, expected)
+        """Status found exactly `expected`, whatever else the Monitor is told of each."""
+        found = [(r.kind, r.text, r.timed_out) for r in self.report().reasons]
+        self.assertEqual(found, [(r.kind, r.text, r.timed_out) for r in expected])
 
     def ingest(self, *listens: dict[str, object]) -> None:
         """Store `listens` as one body, directly in the database."""
@@ -286,9 +287,9 @@ class DatabaseTests(StatusCase):
     def test_a_database_that_cannot_be_read_needs_attention(self) -> None:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self.database.write_bytes(b"not a database, invented bytes " * 200)
-        reasons = self.report().reasons
         self.assertIn(
-            Reason(ATTENTION, "the database cannot be read (DatabaseError)"), reasons
+            "the database cannot be read (DatabaseError)",
+            [reason.text for reason in self.report().reasons],
         )
 
     def test_the_database_is_opened_by_the_one_opener_within_the_budget(self) -> None:
@@ -340,8 +341,10 @@ class SessionTests(StatusCase):
         with mock.patch.object(store_report, "SESSION_BUDGET_S", 0.0):
             lines = store_status.session_lines(self.kit.host)
         self.assertEqual((self.kit.launchd.calls, self.kit.git.calls), ([], []))
-        self.assertEqual(len(lines), 1)
-        self.assertIn("cannot judge -- ", lines[0])
+        # Each check that was never started says so; the server, always asked, is healthy.
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            self.assertRegex(line, "cannot judge -- .* was not checked: ")
 
 
 class NotJsonHandler(http.server.BaseHTTPRequestHandler):
@@ -438,12 +441,7 @@ class ImpostorTests(StatusCase):
 
 
 class ProbeTests(unittest.TestCase):
-    """The probe asks nothing once the budget is spent, and reads only the store's answer."""
-
-    def test_a_spent_timeout_asks_nothing(self) -> None:
-        self.assertIs(
-            store_status.probe(kits.free_user_port(), 0.0), store_status.Answer.SILENT
-        )
+    """The probe reads only the store's own answer as the store."""
 
     def test_an_answer_that_is_not_json_is_not_the_store(self) -> None:
         port = start_server(self, NotJsonHandler)

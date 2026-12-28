@@ -47,7 +47,7 @@ class WriteModeTest(CliCase):
         manifest = ic_outputs.read_manifest(self.root)
         self.assertEqual([], ic_outputs.stale(self.root, manifest))
         self.assertIn(f"wrote: {ic_outputs.PNG_TARGET}", out)
-        self.assertIn("icons: wrote 10, skipped 0", out)
+        self.assertIn("icons: wrote 23, skipped 0", out)
 
     def test_write_names_each_skipped_target(self) -> None:
         (self.root / _SCROBBLER_PROJECT / "scrobbler" / "icon").rmdir()
@@ -57,7 +57,7 @@ class WriteModeTest(CliCase):
         self.assertEqual(icons.EXIT_OK, code)
         self.assertEqual(2, out.count(f"skipped: {_SCROBBLER_PROJECT}/"))
         self.assertIn(f"({_SCROBBLER_PROJECT} is absent from this tree)", out)
-        self.assertIn("icons: wrote 8, skipped 2", out)
+        self.assertIn("icons: wrote 21, skipped 2", out)
 
     def test_inkscape_failing_cannot_write(self) -> None:
         code, _, err = self.main("--mode", "write", run=RecordingRun(exit_code=1))
@@ -85,14 +85,14 @@ class CheckModeTest(CliCase):
         self.main("--mode", "write")
         code, out, _ = self.main("--mode", "check")
         self.assertEqual(icons.EXIT_OK, code)
-        self.assertIn("icons: 10 current, 0 stale, 0 skipped", out)
+        self.assertIn("icons: 23 current, 0 stale, 0 skipped", out)
         self.assertEqual([], self.recorder.calls[1:], "check never renders")
 
     def test_stale_outputs_are_named(self) -> None:
         code, out, _ = self.main("--mode", "check")
         self.assertEqual(icons.EXIT_STALE, code)
         self.assertIn(f"stale: {ic_outputs.PNG_TARGET}", out)
-        self.assertIn("icons: 0 current, 10 stale, 0 skipped", out)
+        self.assertIn("icons: 0 current, 23 stale, 0 skipped", out)
         self.assertIn("--mode write", out)
 
     def test_an_unreadable_manifest_cannot_judge(self) -> None:

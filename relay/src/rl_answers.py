@@ -53,13 +53,15 @@ class SongJson(_SongBase, total=False):
 
 
 class FactsJson(TypedDict):
-    """The `/track-facts/<key>` answer: counted plays, and the first counted play's time."""
+    """The `/track-facts/<key>` answer: counted plays, monthly trend, and album track counts."""
 
     format: int
     track: int
     album: int | None
     artist: int
     first_played: int | None
+    monthly: list[int]
+    album_tracks: dict[str, int]
 
 
 def album_json(album: AlbumInfo) -> AlbumJson:
@@ -104,4 +106,6 @@ def facts_json(facts: Facts) -> FactsJson:
         "album": facts.album,
         "artist": facts.artist,
         "first_played": facts.first_played,
+        "monthly": list(facts.monthly),
+        "album_tracks": dict(facts.album_tracks),
     }

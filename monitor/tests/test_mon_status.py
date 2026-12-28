@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import plistlib
 import subprocess
 import sys
 import unittest
@@ -106,6 +107,24 @@ class HealthyTest(StatusCase):
         self.assertEqual(rows["app"], "signed")
         self.assertEqual(rows["settings"], "ok")
         self.assertEqual(rows["relay"], "http://127.0.0.1:47832/")
+
+    def test_a_legacy_copy_in_the_data_folder_needs_attention(self) -> None:
+        self.kit.install_app()
+        legacy = self.kit.paths.legacy_bundle
+        (legacy / "Contents").mkdir(parents=True)
+        (legacy / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": self.kit.layout.bundle_id})
+        )
+        report = self.gather()
+        self.assertEqual(report.exit_code, 1)
+        self.assertTrue(any(str(legacy) in r.text for r in report.reasons))
+
+    def test_no_app_dir_skips_legacy_check(self) -> None:
+        self.kit.layout = dataclasses.replace(self.kit.layout, app_dir=None)
+        self.kit.paths = self.kit.layout.paths(self.kit.home)
+        self.kit.install_app()
+        report = self.gather()
+        self.assertEqual(report.exit_code, 0, report.reasons)
 
 
 class AgentTest(StatusCase):
@@ -249,7 +268,7 @@ class BudgetTest(StatusCase):
     def test_a_spent_budget_starts_no_call(self) -> None:
         self.kit.install_app()
         report = mon_status.gather_status(self.kit.host, self.kit.layout, budget_s=0.0)
-        self.assertEqual(report.exit_code, 2)
+        self.assertEqual(report.exit_code, 75)
         self.assertEqual(self.kit.tools.calls, [])
 
 

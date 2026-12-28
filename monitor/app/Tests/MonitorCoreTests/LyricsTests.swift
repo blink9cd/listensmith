@@ -15,7 +15,7 @@ private func decoded(_ text: String) -> LyricsDoc? {
 
 // MARK: decode
 
-@Test func aTimedAnswerDecodesItsLinesAndIgnoresTheWords() {
+@Test func aTimedAnswerDecodesItsLinesAndOptionalWords() {
   let text = """
     {"kind": "timed", "lines": [
       {"ms": 1200, "text": "paper boats", "words": [{"ms": 1200, "text": "paper"}]},
@@ -23,7 +23,9 @@ private func decoded(_ text: String) -> LyricsDoc? {
     ]}
     """
   let expected: [TimedLine] = [
-    TimedLine(milliseconds: 1200, text: "paper boats"),
+    TimedLine(
+      milliseconds: 1200, text: "paper boats",
+      words: [TimedWord(milliseconds: 1200, text: "paper")]),
     TimedLine(milliseconds: 2500.5, text: "drift away"),
   ]
   #expect(decoded(text) == .timed(expected))
@@ -114,10 +116,28 @@ func aMalformedAnswerIsNil(text: String) {
   #expect(LyricsTiming.stamps([]) == [])
 }
 
-// MARK: currentIndex
+// MARK: lineStartMs and currentIndex
+
+@Test func lineStartMsLeadsSungLinesAndClampsTightGaps() {
+  #expect(LyricsTiming.lineLeadMs == 500)
+  let tight = [
+    TimedLine(milliseconds: 0, text: ""),
+    TimedLine(milliseconds: 800, text: "first"),
+    TimedLine(milliseconds: 1100, text: "second"),
+    TimedLine(milliseconds: 2500, text: "   "),
+    TimedLine(milliseconds: 5000, text: "third"),
+  ]
+  #expect(LyricsTiming.lineStartMs(tight, at: 0) == 0)
+  #expect(LyricsTiming.lineStartMs(tight, at: 1) == 400)
+  #expect(LyricsTiming.lineStartMs(tight, at: 2) == 950)
+  #expect(LyricsTiming.lineStartMs(tight, at: 3) == 2500)
+  #expect(LyricsTiming.lineStartMs(tight, at: 4) == 4500)
+  #expect(LyricsTiming.lineStartMs([TimedLine(milliseconds: 300, text: "solo")], at: 0) == 0)
+}
 
 @Test func beforeTheFirstStampIsMinusOne() {
-  #expect(LyricsTiming.currentIndex(lines([500, 1000]), atMilliseconds: 499) == -1)
+  #expect(LyricsTiming.currentIndex(lines([1000, 2000]), atMilliseconds: 499) == -1)
+  #expect(LyricsTiming.currentIndex(lines([1000, 2000]), atMilliseconds: 500) == 0)
   #expect(LyricsTiming.currentIndex([], atMilliseconds: 0) == -1)
 }
 
@@ -125,7 +145,8 @@ func aMalformedAnswerIsNil(text: String) {
   let stamps = lines([500, 1000, 1500])
   #expect(LyricsTiming.currentIndex(stamps, atMilliseconds: 500) == 0)
   #expect(LyricsTiming.currentIndex(stamps, atMilliseconds: 1000) == 1)
-  #expect(LyricsTiming.currentIndex(stamps, atMilliseconds: 1499) == 1)
+  #expect(LyricsTiming.currentIndex(stamps, atMilliseconds: 1249) == 1)
+  #expect(LyricsTiming.currentIndex(stamps, atMilliseconds: 1250) == 2)
 }
 
 @Test func equalStampsPickTheLastOfThem() {
@@ -133,8 +154,8 @@ func aMalformedAnswerIsNil(text: String) {
 }
 
 @Test func theScanStopsAtTheFirstLaterStamp() {
-  // Out of order: the scan stops at 900 and never reaches the later 100.
-  #expect(LyricsTiming.currentIndex(lines([0, 900, 100]), atMilliseconds: 500) == 0)
+  // Out of order: 900 leads to 450, so at 400 the scan stops before reaching the later 100.
+  #expect(LyricsTiming.currentIndex(lines([0, 900, 100]), atMilliseconds: 400) == 0)
 }
 
 // MARK: barContent
@@ -162,7 +183,8 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
     TimedLine(milliseconds: 0, text: "before"), TimedLine(milliseconds: 1000, text: text),
     TimedLine(milliseconds: 2000, text: "after"),
   ]
-  #expect(LyricsTiming.barContent(given, atMilliseconds: 1500, ended: false) == .mark(.gap))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 1499, ended: false) == .mark(.gap))
+  #expect(LyricsTiming.barContent(given, atMilliseconds: 1500, ended: false) == .line("after"))
 }
 
 // MARK: the intro, matching the live page
@@ -294,15 +316,17 @@ func theBarShowsTheGapMarkOnAWordlessLineMidSong(text: String) {
 
 // MARK: nextChangeMs
 
-@Test func theNextChangeIsTheFirstStampStrictlyAfter() {
+@Test func theNextChangeIsTheFirstEffectiveStartStrictlyAfter() {
   let stamps = lines([0, 1000, 1000, 2000])
+  // Effective starts: 0, 500, 1000 (gap 0), 1500.
   #expect(LyricsTiming.nextChangeMs(stamps, afterMilliseconds: -5) == 0)
-  #expect(LyricsTiming.nextChangeMs(stamps, afterMilliseconds: 0) == 1000)
-  #expect(LyricsTiming.nextChangeMs(stamps, afterMilliseconds: 1000) == 2000)
+  #expect(LyricsTiming.nextChangeMs(stamps, afterMilliseconds: 0) == 500)
+  #expect(LyricsTiming.nextChangeMs(stamps, afterMilliseconds: 500) == 1000)
+  #expect(LyricsTiming.nextChangeMs(stamps, afterMilliseconds: 1000) == 1500)
 }
 
 @Test func noLaterStampIsNoChange() {
-  #expect(LyricsTiming.nextChangeMs(lines([0, 1000]), afterMilliseconds: 1000) == nil)
+  #expect(LyricsTiming.nextChangeMs(lines([0, 1000]), afterMilliseconds: 500) == nil)
   #expect(LyricsTiming.nextChangeMs([], afterMilliseconds: 0) == nil)
 }
 
@@ -332,7 +356,8 @@ private struct SpreadGenerator {
     let stamps = LyricsTiming.stamps(lines(starts))
     for _ in 0..<20 {
       let position = Double(generator.next(below: UInt64(start) + 6000)) - 500
-      let expected = stamps.indices.filter { stamps[$0].milliseconds <= position }.max() ?? -1
+      let expected =
+        stamps.indices.filter { LyricsTiming.lineStartMs(stamps, at: $0) <= position }.max() ?? -1
       #expect(LyricsTiming.currentIndex(stamps, atMilliseconds: position) == expected)
       if let next = LyricsTiming.nextChangeMs(stamps, afterMilliseconds: position) {
         #expect(next > position)

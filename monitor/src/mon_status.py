@@ -6,7 +6,10 @@ plist (absent is "not installed", which cannot be judged, exit 2, and nothing el
 asked), the agent's state in launchd, the installed app and its strict signature, and
 `settings.json`. Each check adds rows and, when something is wrong, a reason: "needs
 attention" (exit 1) for something a person should act on, or "cannot judge" (exit 2, which
-outranks it) when a check got no answer.
+outranks it) when a check got no answer. A check that only ran out of time marks its
+reason `timed_out`: with nothing else wrong the exit is 75, and any other reason decides
+the code without it. An absent agent whose switch was read late is such a reason too,
+since it may be switched off.
 
 The agent and app checks are the kit's (`mk_status.check_agent` and `check_app`): a
 running app is healthy, and so is one not running whose last exit was 0 or that has not
@@ -26,7 +29,10 @@ exit code, the text form, the status JSON object (`tool` is `monitor`), and the 
 lines, which say nothing when the agent is not installed, one line per reason otherwise
 with the home folder written as `$HOME`, and one line naming only the exception's type,
 never a traceback, when the check itself fails. Every launchctl and codesign call a
-session check makes is clamped to what remains of `store_report.SESSION_BUDGET_S`.
+session check makes is clamped to what remains of `store_report.SESSION_BUDGET_S`, and
+each launchctl call to the short session limit besides (`store_report.session_host`).
+`status --json` runs within `store_report.JSON_BUDGET_S`, each launchctl call held to its
+share (`store_report.BUDGETED_CALL_TIMEOUT_S`), so codesign is always really asked.
 
 Entry point assumptions: imported by the Monitor's modules, with `src/`, the store's
 `src/`, the kit's `src/`, and the shared libraries on `sys.path`.
@@ -35,16 +41,18 @@ Entry point assumptions: imported by the Monitor's modules, with `src/`, the sto
 from __future__ import annotations
 
 import dataclasses
-import json
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
+import app_location
 import atomic_write
 import contract
 import mk_status
 import mon_layout
+import mon_podcasts
+import mon_spotify
 import store_report
 from app_host import Host
 from mk_layout import Layout, Paths
@@ -78,9 +86,7 @@ def _clamp_tools(run: RunFn, budget: store_report.Budget) -> RunFn:
 
 def _budgeted(host: Host, budget: store_report.Budget) -> Host:
     """`host` with its launchctl and codesign calls clamped to `budget`."""
-    launchctl = dataclasses.replace(
-        host.launchctl, run=budget.clamp(host.launchctl.run)
-    )
+    launchctl = store_report.budgeted_launchctl(host.launchctl, budget)
     return dataclasses.replace(
         host, launchctl=launchctl, run=_clamp_tools(host.run, budget)
     )
@@ -91,23 +97,43 @@ def _carry(
     rows: list[mk_status.Row],
     reasons: list[mk_status.Reason],
 ) -> None:
-    """Add the kit's rows and reasons to `found`; the two frames' kinds are the same text."""
+    """Add the kit's rows and reasons to `found` as they are, timeout marks and all."""
     found.rows.extend(rows)
-    found.reasons.extend(store_report.Reason(r.kind, r.text) for r in reasons)
+    found.reasons.extend(reasons)
 
 
-def check_agent(found: store_report.Found, host: Host, layout: Layout) -> None:
-    """The agent's, its process's, and its launch constraint's rows (the kit's check)."""
-    _carry(found, *mk_status.check_agent(host, layout.launchd_label))
+def check_agent(
+    found: store_report.Found,
+    host: Host,
+    layout: Layout,
+    switch: Sequence[mk_status.Reason],
+) -> None:
+    """The agent's, its process's, and its launch constraint's rows (the kit's check).
+
+    `switch` is what reading the agent's switch gave, so an absent agent is not called
+    broken when nobody could read whether it is switched off.
+    """
+    _carry(found, *mk_status.check_agent(host, layout.launchd_label, switch=switch))
 
 
 def check_app(
     found: store_report.Found, host: Host, layout: Layout, paths: Paths
 ) -> None:
     """The app's row: missing, or failing its strict signature check, needs attention."""
+    legacy = (
+        (
+            paths.legacy_bundle,
+            layout.bundle_id,
+            app_location.agent_plists(paths.launch_agents_dir),
+        )
+        if paths.legacy_bundle != paths.app_bundle
+        else None
+    )
     _carry(
         found,
-        *mk_status.check_app(host, paths.app_bundle, executable=layout.executable),
+        *mk_status.check_app(
+            host, paths.app_bundle, executable=layout.executable, legacy=legacy
+        ),
     )
 
 
@@ -158,10 +184,75 @@ def check_settings(found: store_report.Found, paths: Paths) -> None:
     found.row("relay", settings.relay_url)
 
 
+def check_spotify(found: store_report.Found, home: Path, layout: Layout) -> None:
+    """Optional Spotify adapter row; quiet when the adapter is not installed."""
+    if not mon_layout.spotify_installed(home, layout):
+        return
+    payload, error = mon_spotify.read_status_file(
+        mon_layout.spotify_status_path(home, layout)
+    )
+    if error == "missing":
+        found.rows.append(("spotify", "status file missing"))
+        found.reasons.append(
+            mk_status.Reason(
+                mk_status.CANNOT_JUDGE, "spotify adapter status file not found"
+            )
+        )
+        return
+    if error is not None or payload is None:
+        found.row(
+            "spotify",
+            "unreadable",
+            f"spotify status file cannot be read ({error})",
+        )
+        return
+    problems = mon_spotify.evaluate_status(payload)
+    if problems:
+        found.row(
+            "spotify",
+            "needs attention",
+            "; ".join(text for text, _cause in problems),
+        )
+    else:
+        found.row("spotify", "ok")
+
+
+def check_podcasts(found: store_report.Found, home: Path, layout: Layout) -> None:
+    """Optional Podcasts adapter row; quiet when the adapter is not installed."""
+    if not mon_layout.podcasts_installed(home, layout):
+        return
+    payload, error = mon_podcasts.read_status_file(
+        mon_layout.podcasts_status_path(home, layout)
+    )
+    if error == "missing":
+        found.rows.append(("podcasts", "status file missing"))
+        found.reasons.append(
+            mk_status.Reason(
+                mk_status.CANNOT_JUDGE, "podcasts adapter status file not found"
+            )
+        )
+        return
+    if error is not None or payload is None:
+        found.row(
+            "podcasts",
+            "unreadable",
+            f"podcasts status file cannot be read ({error})",
+        )
+        return
+    problems = mon_podcasts.evaluate_status(payload)
+    if problems:
+        found.row(
+            "podcasts",
+            "needs attention",
+            "; ".join(text for text, _cause in problems),
+        )
+    else:
+        found.row("podcasts", "ok")
+
+
 def _as_store_report(report: mk_status.StatusReport) -> store_report.StatusReport:
     """View a kit report through the store's report frame."""
-    reasons = tuple(store_report.Reason(r.kind, r.text) for r in report.reasons)
-    return store_report.StatusReport(report.rows, reasons)
+    return store_report.StatusReport(report.rows, report.reasons)
 
 
 def gather_status(
@@ -186,11 +277,12 @@ def gather_status(
         )
     found = store_report.Found()
     _carry(found, switch_rows, switch_reasons)
-    check_agent(found, host, layout)
+    check_agent(found, host, layout, switch_reasons)
     check_app(found, host, layout, paths)
     check_settings(found, paths)
-    reasons = tuple(mk_status.Reason(r.kind, r.text) for r in found.reasons)
-    return mk_status.StatusReport(JSON_TOOL, tuple(found.rows), reasons)
+    check_spotify(found, host.home, layout)
+    check_podcasts(found, host.home, layout)
+    return mk_status.StatusReport(JSON_TOOL, tuple(found.rows), tuple(found.reasons))
 
 
 def format_lines(report: mk_status.StatusReport) -> list[str]:
@@ -202,8 +294,7 @@ def format_lines(report: mk_status.StatusReport) -> list[str]:
 
 def report_json(report: mk_status.StatusReport) -> dict[str, object]:
     """`report` as the status JSON object every listensmith role prints."""
-    parsed: dict[str, object] = json.loads(mk_status.report_json(report))
-    return parsed
+    return store_report.framed_json(report)
 
 
 def session_lines(host: Host, layout: Layout) -> list[str]:
@@ -215,7 +306,11 @@ def session_lines(host: Host, layout: Layout) -> list[str]:
         host.home,
         installed=plist.exists,
         gather=lambda: _as_store_report(
-            gather_status(host, layout, budget_s=store_report.SESSION_BUDGET_S)
+            gather_status(
+                store_report.session_host(host),
+                layout,
+                budget_s=store_report.SESSION_BUDGET_S,
+            )
         ),
     )
 

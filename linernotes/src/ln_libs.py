@@ -7,8 +7,8 @@ library named in `LIBRARIES` it then appends the folder `store_libs.library_fold
 finds, the folder of that name at the repository root, and finally the `cover_art`
 folder, `COVER_ART` at the root.
 
-`cover_art.py` prepends its own `src/` (modules `artwork_match`, `artwork_redirect`) when it
-is imported, which is why linernotes' own modules carry the `ln_` prefix.
+`cover_art.py` prepends its own `src/` (modules `artwork_match`, `artwork_redirect` and
+`artwork_url_rule`) when it is imported, which is why linernotes' own modules carry the `ln_` prefix.
 
 Entry point assumptions: imported only; no output and no side effect beyond `sys.path`.
 A missing library, store or `cover_art` raises `ImportError` naming it and where the
@@ -23,7 +23,8 @@ from typing import Final
 
 #: The shared libraries linernotes reaches: UTF-8 streams, the `--help` formatter, atomic
 #: file replacement, the run lock, the bounded subprocess runner, the bounded HTTPS fetch,
-#: the library walk, the scheduler artifacts and the confirmed LaunchAgent install.
+#: the library walk, the scheduler artifacts, the confirmed LaunchAgent install, and the
+#: Windows Task Scheduler backends.
 LIBRARIES = (
     "stdio_utf8",
     "help_formatter",
@@ -34,6 +35,8 @@ LIBRARIES = (
     "library_walk",
     "os_schedule_gen",
     "launchd_agent",
+    "agent_scheduler",
+    "schtasks_agent",
 )
 
 #: Where `cover_art` lives, relative to the repository root: the one place

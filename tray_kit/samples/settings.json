@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "display_name": "Example Tool",
+  "version": "1.2.3",
+  "python": "C:\\Example\\venv\\Scripts\\pythonw.exe",
+  "command": "C:\\Example\\tool\\example_tray.py",
+  "tray_file": "C:\\Example\\state\\tray.json",
+  "attention_key": "items",
+  "stale_after_minutes": 90,
+  "pages": [
+    {"name": "Status", "path": "C:\\Example\\pages\\status.html"},
+    {"name": "Findings", "path": "C:\\Example\\pages\\findings.html"}
+  ],
+  "login_job": "local.example.tray"
+}

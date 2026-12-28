@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "display_name": "ListenSmith",
+  "job_name": "local.listensmith.tray",
+  "exe_name": "ListenSmith.exe",
+  "data_dir": "listensmith/tray",
+  "install_dir": "listensmith/tray-app"
+}

@@ -117,6 +117,8 @@ def record_of(document: Object) -> rl_types.NowRecord:
         catalog_id=optional_text(info, "ls_catalog_id"),
         year=optional_int(info, "ls_year"),
         favorited=cast("bool | None", info.get("ls_music_favorited")),
+        catalog_provider=optional_text(info, "ls_catalog_provider"),
+        artwork_url=optional_text(info, "ls_artwork_url"),
     )
 
 

@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Core/TrayKit.Core.csproj" />
+  <Project Path="Shell/TrayKit.Shell.csproj" />
+  <Project Path="Tests/TrayKit.Core.Tests.csproj" />
+</Solution>

@@ -39,6 +39,24 @@ class OpenCacheTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
         self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
         self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        self.assertEqual(
+            conn.execute("PRAGMA busy_timeout").fetchone()[0], ln_cache.BUSY_TIMEOUT_MS
+        )
+        self.assertGreaterEqual(ln_cache.BUSY_TIMEOUT_MS, 30_000)
+
+    def test_reopening_current_wal_cache_needs_no_write_lock(self) -> None:
+        home = _ln_fixtures.temp_home(self)
+        path = home / "c" / "locked.sqlite3"
+        writer = ln_cache.open_cache(path)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        self.addCleanup(
+            lambda: writer.execute("ROLLBACK") if writer.in_transaction else None
+        )
+        with mock.patch.object(ln_cache, "BUSY_TIMEOUT_MS", 50):
+            second = ln_cache.open_cache(path)
+            self.addCleanup(second.close)
+            self.assertEqual(second.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
     def test_takes_the_stores_one_pair_of_modes(self) -> None:
         path = _ln_fixtures.temp_home(self) / "linernotes" / "linernotes.sqlite3"

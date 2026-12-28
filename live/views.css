@@ -40,6 +40,7 @@
 /* The frame is a size container too, so the placeholder can measure both
    of its sides. */
 .art-frame {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -47,6 +48,25 @@
   width: var(--art-side);
   height: var(--art-side);
   container-type: size;
+}
+
+.art-frame.has-art {
+  border-radius: clamp(0.25rem, 0.8vw, 0.75rem);
+  box-shadow:
+    0 18px 44px rgb(0 0 0 / 55%),
+    0 0 56px var(--art-glow);
+  transition:
+    transform 0.35s ease-out,
+    filter 0.35s ease-out,
+    box-shadow 0.35s ease-out;
+}
+
+.state-paused .art-frame.has-art {
+  transform: scale(0.94);
+  filter: brightness(0.88);
+  box-shadow:
+    0 10px 24px rgb(0 0 0 / 45%),
+    0 0 28px var(--art-glow);
 }
 
 .art-stack > .time-header {
@@ -58,6 +78,7 @@
   height: 100%;
   max-width: 100%;
   aspect-ratio: 1;
+  border-radius: clamp(0.25rem, 0.8vw, 0.75rem);
   object-fit: contain;
 }
 
@@ -156,6 +177,13 @@
   user-select: none;
 }
 
+.lyrics-pane.has-controls {
+  --foot-space: calc(
+    var(--foot-font) * 1.25 + var(--time-gap) + var(--time-font) *
+      var(--time-line) + 2.95rem
+  );
+}
+
 /* The still window the lyrics slide through (lyrics_pane.js), filling the
    pane. Its mask hides everything above the header's line and fades a line
    in over a short band under it, so a passing line fades out before it
@@ -232,10 +260,13 @@
   padding: 0;
   transform: translateY(var(--lyrics-shift, 0));
   transition: transform 0.4s ease-out;
+  will-change: transform;
 }
 
 .lyrics-pane.is-dragging .lyrics-timed,
-.lyrics-pane.is-dragging .lyrics-untimed {
+.lyrics-pane.is-dragging .lyrics-untimed,
+.lyrics-pane.is-wheeling .lyrics-timed,
+.lyrics-pane.is-wheeling .lyrics-untimed {
   transition: none;
 }
 
@@ -278,20 +309,80 @@
   transition: transform 1s linear;
 }
 
+.state-paused .time-fill {
+  transition: none;
+}
+
 .line {
   margin: 0 0 0.6em;
   color: var(--ink-dim);
   font-size: var(--line-font);
   line-height: 1.25;
-  transition: color 0.3s;
+  transition:
+    color 0.3s,
+    opacity 0.35s ease;
+}
+
+.line[data-depth="1"] {
+  opacity: 0.62;
+}
+
+.line[data-depth="2"] {
+  opacity: 0.36;
+}
+
+.line[data-depth="3"] {
+  opacity: 0.22;
 }
 
 .line.is-current {
   color: var(--ink);
 }
 
+.line.is-duet-right {
+  text-align: right;
+}
+
+.line-bg {
+  margin-top: 0.25em;
+  font-size: 0.72em;
+  color: var(--ink-dim);
+  opacity: 0.75;
+  transition:
+    color 0.3s,
+    opacity 0.3s;
+}
+
+.line.is-current .line-bg {
+  opacity: 1;
+}
+
+.line.is-current .line-bg.is-active {
+  color: var(--ink);
+  opacity: 1;
+}
+
+.word {
+  transition: color 80ms ease-out;
+}
+
 .word.is-current-word {
   color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .art-frame.has-art {
+    transition: none;
+  }
+
+  .line[data-depth] {
+    transform: none;
+    transition-delay: 0ms;
+  }
+
+  .word {
+    transition: none;
+  }
 }
 
 /* The end mark closing the list: a final barline, left-aligned like the
@@ -368,8 +459,8 @@
 }
 
 /* Shrinks to the room the rest leaves (overflow: hidden lets it go below
-   its text's height), its foot fading out where the text is cut; Read more
-   holds the rest. */
+   its text's height), its foot fading out via a mask so the ambient wash
+   flows seamlessly behind it; Read more holds the rest. */
 .artist-summary {
   flex: 0 1 auto;
   min-height: 0;
@@ -377,20 +468,7 @@
   overflow: hidden;
   font-size: clamp(0.95rem, 1.8vw, 1.5rem);
   line-height: 1.45;
-}
-
-/* The fade, one line tall (the 1.45 line height). Sticky at the summary's
-   foot: when the text is cut it is pinned over the last line shown; when
-   the text fits it sits in flow under the last line, over empty space, so
-   a short summary keeps that one line of room below it. The gradient ends
-   in the page's ground, which the panel sits on. */
-.artist-summary::after {
-  content: "";
-  display: block;
-  position: sticky;
-  bottom: 0;
-  height: 1.45em;
-  background: linear-gradient(transparent, var(--ground));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.45em), transparent);
 }
 
 .artist-credit {

@@ -76,6 +76,48 @@ func aRefusedPostIsAFailure() async throws {
   #expect(outcomes.all == [.failed("the relay answered HTTP 409")])
 }
 
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func posterDisablesProxiesRefusesRedirectsAndSuppressesCanceledCallbacks() async throws {
+  // M11: Configuration disables all system proxies and caches/cookies/credentials.
+  let config = URLSessionPoster.makeConfiguration()
+  let proxies = try #require(config.connectionProxyDictionary)
+  #expect((proxies[kCFNetworkProxiesHTTPEnable as String] as? Bool) == false)
+  #expect((proxies[kCFNetworkProxiesHTTPSEnable as String] as? Bool) == false)
+  #expect((proxies[kCFNetworkProxiesSOCKSEnable as String] as? Bool) == false)
+  #expect((proxies[kCFNetworkProxiesProxyAutoConfigEnable as String] as? Bool) == false)
+  #expect((proxies[kCFNetworkProxiesProxyAutoDiscoveryEnable as String] as? Bool) == false)
+  #expect(config.urlCache == nil)
+  #expect(config.httpCookieStorage == nil)
+  #expect(config.httpShouldSetCookies == false)
+  #expect(config.urlCredentialStorage == nil)
+  #expect(config.waitsForConnectivity == false)
+
+  // M11: 302 redirect is refused without forwarding the Authorization header.
+  let redirectHead =
+    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal\r\n"
+    + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+  let redirectServer = try LoopbackServer(reply: Data(redirectHead.utf8))
+  defer { redirectServer.stop() }
+  let redirectOutcomes = Outcomes()
+  let redirectHandle = try post(to: redirectServer, into: redirectOutcomes)
+  defer { redirectHandle.cancel() }
+  #expect(await waitUntil(seconds: 10) { !redirectOutcomes.all.isEmpty })
+  #expect(redirectOutcomes.all == [.failed("the relay answered HTTP 302")])
+
+  // M12: Canceling an in-flight post suppresses the completion callback.
+  let silentServer = try LoopbackServer(reply: Data(), holdOpen: true)
+  defer { silentServer.stop() }
+  let canceledOutcomes = Outcomes()
+  let canceledHandle = try post(to: silentServer, into: canceledOutcomes)
+  #expect(await waitUntil(seconds: 5) { !silentServer.received.isEmpty })
+  canceledHandle.cancel()
+  // Stop the server so any uncanceled reader would immediately finish and deliver an outcome.
+  silentServer.stop()
+  try? await Task.sleep(for: .milliseconds(100))
+  #expect(canceledOutcomes.all.isEmpty)
+}
+
 // MARK: the token file
 
 /// A throwaway folder for one test, removed after it.

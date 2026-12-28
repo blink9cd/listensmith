@@ -67,6 +67,7 @@ enum LyricsBox {
 /// draws SONG's, so the two empty sections match; this then draws nothing.
 struct LyricsSectionView: View {
   let section: LyricsSection
+  let playing: Bool
   let state: AppState
 
   var body: some View {
@@ -80,7 +81,9 @@ struct LyricsSectionView: View {
     Group {
       switch section {
       case .timed(let lines, let current, let following):
-        TimedLyricsBox(lines: lines, current: current, following: following) {
+        TimedLyricsBox(
+          lines: lines, current: current, following: following, playing: playing, state: state
+        ) {
           state.controller.lyricsHandScrolled()
         }
       case .untimed(let note, let text, let mark):
@@ -136,6 +139,8 @@ private struct TimedLyricsBox: View {
   let lines: [LyricContent]
   let current: Int?
   let following: Bool
+  let playing: Bool
+  let state: AppState
   /// Called for each scroll-wheel event over the box.
   let onHandScroll: @MainActor () -> Void
 
@@ -157,23 +162,60 @@ private struct TimedLyricsBox: View {
   }
 
   /// One row: a line at the left, wrapping to its row cap and ending in an ellipsis past
-  /// it, or a mark centered.
+  /// it, or a mark centered. Word-timed active lines bold and accent the current word.
   @ViewBuilder
   private func row(_ content: LyricContent, isCurrent: Bool) -> some View {
     switch content {
     case .line(let text):
-      Text(text)
-        .fontWeight(isCurrent ? .semibold : .regular)
-        .foregroundStyle(isCurrent ? .primary : .secondary)
-        .lineLimit(isCurrent ? LyricsBox.currentLineLimit : LyricsBox.otherLineLimit)
-        .truncationMode(.tail)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      if isCurrent {
+        let words = state.controller.currentLineWords()
+        if playing && !words.isEmpty {
+          TimelineView(.periodic(from: .now, by: 0.12)) { _ in
+            currentLineText(fallback: text, words: state.controller.currentLineWords())
+          }
+        } else {
+          currentLineText(fallback: text, words: words)
+        }
+      } else {
+        Text(text)
+          .fontWeight(.regular)
+          .foregroundStyle(.secondary)
+          .lineLimit(LyricsBox.otherLineLimit)
+          .truncationMode(.tail)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
     case .mark(let mark):
-      LyricMarkView(mark: mark)
+      LyricMarkView(mark: mark, animate: isCurrent && playing)
         .foregroundStyle(isCurrent ? .primary : .secondary)
         .frame(maxWidth: .infinity, alignment: .center)
     }
+  }
+
+  /// Render the active line at constant semibold weight so orange word accents never reflow.
+  private func currentLineText(fallback: String, words: [FloatingStripWord]) -> some View {
+    let view: Text
+    if !words.isEmpty {
+      var attributed = AttributedString()
+      for (idx, word) in words.enumerated() {
+        if idx > 0 { attributed.append(AttributedString(" ")) }
+        var part = AttributedString(word.text)
+        if word.isCurrent {
+          part.foregroundColor = .orange
+        }
+        attributed.append(part)
+      }
+      view = Text(attributed).fontWeight(.semibold)
+    } else {
+      view = Text(fallback).fontWeight(.semibold)
+    }
+    return
+      view
+      .foregroundStyle(.primary)
+      .lineLimit(LyricsBox.currentLineLimit)
+      .truncationMode(.tail)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   /// Scroll the row before the current line to the box's top, unless the box is holding a
@@ -198,17 +240,36 @@ struct LyricMarkView: View {
   static let noteSpacing: CGFloat = 4
 
   let mark: LyricMark
+  /// When true, gently oscillates `.start` / `.gap` notes in accent orange while playing.
+  var animate = false
 
   var body: some View {
     let count = mark == .gap ? LyricMark.gapNotes : 1
-    // Spaced as a space between characters would be: the gap reads as the live page's ♪ ♪ ♪.
-    HStack(spacing: Self.noteSpacing) {
-      ForEach(0..<count, id: \.self) { _ in piece }
+    if animate && (mark == .start || mark == .gap) {
+      TimelineView(.periodic(from: .now, by: 0.35)) { context in
+        let step = Int(context.date.timeIntervalSinceReferenceDate / 0.35) % (count + 1)
+        HStack(spacing: Self.noteSpacing) {
+          ForEach(0..<count, id: \.self) { idx in
+            let lit = idx == step
+            piece
+              .foregroundStyle(lit ? Color.orange : Color.secondary)
+              .fontWeight(.medium)
+          }
+        }
+      }
+      .accessibilityElement(children: .ignore)
+      .imageScale(.small)
+      .accessibilityLabel(mark.spokenName)
+    } else {
+      // Spaced as a space between characters would be: the gap reads as the live page's ♪ ♪ ♪.
+      HStack(spacing: Self.noteSpacing) {
+        ForEach(0..<count, id: \.self) { _ in piece }
+      }
+      .accessibilityElement(children: .ignore)
+      .imageScale(.small)
+      .fontWeight(.medium)
+      .accessibilityLabel(mark.spokenName)
     }
-    .accessibilityElement(children: .ignore)
-    .imageScale(.small)
-    .fontWeight(.light)
-    .accessibilityLabel(mark.spokenName)
   }
 
   /// One piece of the mark: its SF Symbol, or the barline filled in the row's color.

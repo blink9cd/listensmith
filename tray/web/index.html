@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
+    />
+    <title>ListenSmith</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="stage2.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <h1>ListenSmith</h1>
+        <span id="header-meta" class="meta-text">Loading...</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="open-live-btn" type="button" class="btn btn-secondary">
+          Open Live Page
+        </button>
+        <button id="refresh-all-btn" type="button" class="btn btn-secondary">
+          Refresh All
+        </button>
+      </div>
+    </header>
+
+    <div
+      class="tab-bar"
+      role="tablist"
+      aria-label="ListenSmith control panel sections"
+    >
+      <button
+        id="tab-now-playing"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-now-playing"
+        data-tab="now-playing"
+      >
+        Now Playing
+      </button>
+      <button
+        id="tab-players"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-players"
+        tabindex="-1"
+        data-tab="players"
+      >
+        Players
+        <span id="unknown-tab-badge" class="badge badge-warn" hidden>0</span>
+      </button>
+      <button
+        id="tab-services"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-services"
+        tabindex="-1"
+        data-tab="services"
+      >
+        Services
+      </button>
+      <button
+        id="tab-store-recap"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-store-recap"
+        tabindex="-1"
+        data-tab="store-recap"
+      >
+        Store &amp; Recap
+      </button>
+      <button
+        id="tab-edit-plays"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-edit-plays"
+        tabindex="-1"
+        data-tab="edit-plays"
+      >
+        Edit Plays
+      </button>
+      <button
+        id="tab-liner-notes"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-liner-notes"
+        tabindex="-1"
+        data-tab="liner-notes"
+      >
+        Liner Notes
+      </button>
+    </div>
+
+    <div id="status-banner" class="banner banner-info" hidden role="status"></div>
+    <div id="error-banner" class="banner banner-error" hidden role="alert"></div>
+
+    <main class="main-content">
+      <section
+        id="panel-now-playing"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-now-playing"
+      >
+        <div id="np-empty" class="card empty-state">
+          <h2 id="np-empty-title">Checking playback...</h2>
+          <p id="np-empty-message" class="meta-text">
+            Connecting to the local ListenSmith relay.
+          </p>
+        </div>
+
+        <div id="np-content" class="np-layout" hidden>
+          <section class="card np-track-card" aria-label="Current track">
+            <div class="cover-frame">
+              <img id="np-art" class="cover-art" alt="Album artwork" hidden />
+              <div
+                id="np-art-placeholder"
+                class="cover-placeholder"
+                aria-hidden="true"
+              >
+                No Art
+              </div>
+            </div>
+            <div class="np-meta">
+              <div class="np-status-row">
+                <span id="np-state-badge" class="badge">Idle</span>
+                <span id="np-media-type" class="meta-text"></span>
+              </div>
+              <h2 id="np-title" class="np-title"></h2>
+              <p id="np-artist" class="np-artist"></p>
+              <p id="np-album" class="meta-text"></p>
+              <div class="progress-block">
+                <progress
+                  id="np-progress"
+                  class="np-progress"
+                  max="100"
+                  value="0"
+                  aria-label="Track playback progress"
+                ></progress>
+                <div class="progress-times">
+                  <span id="np-time-pos" class="meta-text">0:00</span>
+                  <span id="np-time-dur" class="meta-text">0:00</span>
+                </div>
+              </div>
+              <div class="action-row">
+                <button
+                  id="np-open-live-btn"
+                  type="button"
+                  class="btn btn-primary"
+                >
+                  Open Live Page in Browser
+                </button>
+                <button
+                  id="np-copy-live-btn"
+                  type="button"
+                  class="btn btn-secondary"
+                  disabled
+                >
+                  Copy Live Page Link
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card np-lyrics-card" aria-label="Lyrics">
+            <div class="card-header">
+              <div class="header-group">
+                <h3>Lyrics</h3>
+                <span id="np-offset-badge" class="badge" hidden>0 ms</span>
+              </div>
+              <div class="action-row">
+                <button
+                  id="np-earlier-btn"
+                  type="button"
+                  class="btn btn-small"
+                  disabled
+                >
+                  Earlier
+                </button>
+                <button
+                  id="np-later-btn"
+                  type="button"
+                  class="btn btn-small"
+                  disabled
+                >
+                  Later
+                </button>
+                <button
+                  id="np-reset-offset-btn"
+                  type="button"
+                  class="btn btn-small"
+                  disabled
+                >
+                  Reset
+                </button>
+                <button
+                  id="np-never-search-btn"
+                  type="button"
+                  class="btn btn-small btn-danger"
+                  disabled
+                >
+                  Never search lyrics
+                </button>
+              </div>
+            </div>
+            <div id="np-lyrics-body" class="lyrics-body">
+              <p class="meta-text">No lyrics available for this track.</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section
+        id="panel-players"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-players"
+        hidden
+      >
+        <section class="card" aria-labelledby="unknown-heading">
+          <div class="card-header">
+            <div class="header-group">
+              <h2 id="unknown-heading">Unknown Media Players</h2>
+              <span id="unknown-count" class="count-pill">0</span>
+            </div>
+            <span class="meta-text">
+              Allow or ignore unseen Windows media players.
+            </span>
+          </div>
+          <p id="unknown-empty" class="meta-text">
+            No unknown players are waiting for triage.
+          </p>
+          <div id="unknown-list" class="stack-list"></div>
+        </section>
+
+        <div class="two-col-grid">
+          <section class="card" aria-labelledby="allowed-heading">
+            <div class="card-header">
+              <div class="header-group">
+                <h2 id="allowed-heading">Allowed Players</h2>
+                <span id="allowed-count" class="count-pill">0</span>
+              </div>
+            </div>
+            <p id="default-players-note" class="meta-text"></p>
+            <p id="allowed-empty" class="meta-text">
+              No custom allowed players configured.
+            </p>
+            <div id="allowed-list" class="stack-list"></div>
+          </section>
+
+          <section class="card" aria-labelledby="ignored-heading">
+            <div class="card-header">
+              <div class="header-group">
+                <h2 id="ignored-heading">Ignored Players</h2>
+                <span id="ignored-count" class="count-pill">0</span>
+              </div>
+            </div>
+            <p id="ignored-empty" class="meta-text">
+              No custom ignored players configured.
+            </p>
+            <div id="ignored-list" class="stack-list"></div>
+          </section>
+        </div>
+
+        <section class="card" aria-labelledby="device-heading">
+          <div class="card-header">
+            <h2 id="device-heading">Device Metadata</h2>
+            <span class="meta-text">
+              Attached to listens recorded on this PC.
+            </span>
+          </div>
+          <form id="device-form" class="device-form" novalidate>
+            <div class="field">
+              <label for="device-name-input">Device Label</label>
+              <input
+                id="device-name-input"
+                name="device"
+                type="text"
+                maxlength="64"
+                placeholder="Windows Desktop"
+                autocomplete="off"
+              />
+            </div>
+            <div class="field">
+              <label for="device-type-select">Device Type</label>
+              <select id="device-type-select" name="device_type">
+                <option value="">Unspecified</option>
+                <option value="desktop">Desktop</option>
+                <option value="laptop">Laptop</option>
+                <option value="phone">Phone</option>
+                <option value="tablet">Tablet</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div class="form-action-end">
+              <button
+                id="device-save-btn"
+                type="submit"
+                class="btn btn-primary"
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </section>
+      </section>
+
+      <section
+        id="panel-services"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-services"
+        hidden
+      >
+        <div class="section-toolbar">
+          <h2>Background Services</h2>
+          <button
+            id="services-refresh-btn"
+            type="button"
+            class="btn btn-secondary"
+          >
+            Refresh All
+          </button>
+        </div>
+        <div id="services-grid" class="services-grid"></div>
+      </section>
+
+      <section
+        id="panel-store-recap"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-store-recap"
+        hidden
+      >
+        <div class="two-col-grid">
+          <section class="card" aria-labelledby="export-heading">
+            <div class="card-header">
+              <h2 id="export-heading">Export Handoff Bundle</h2>
+            </div>
+            <p class="meta-text">
+              Creates a timestamped subfolder inside the destination folder you
+              choose, ready to copy to another machine.
+            </p>
+            <div class="field">
+              <label for="export-since-input">
+                Since (optional date or timestamp)
+              </label>
+              <input
+                id="export-since-input"
+                type="text"
+                placeholder="2026-01-01"
+                autocomplete="off"
+              />
+            </div>
+            <div class="action-row">
+              <button id="export-btn" type="button" class="btn btn-primary">
+                Export Handoff Bundle...
+              </button>
+            </div>
+            <p id="export-result" class="result-text" role="status"></p>
+          </section>
+
+          <section class="card" aria-labelledby="import-heading">
+            <div class="card-header">
+              <h2 id="import-heading">Import Handoff Bundle</h2>
+            </div>
+            <p class="meta-text">
+              Select a handoff bundle folder from another machine to merge its
+              listens into your local store.
+            </p>
+            <div class="action-row">
+              <button id="import-btn" type="button" class="btn btn-primary">
+                Import Handoff Bundle...
+              </button>
+            </div>
+            <p id="import-result" class="result-text" role="status"></p>
+          </section>
+        </div>
+
+        <div class="two-col-grid">
+          <section class="card" aria-labelledby="recap-heading">
+            <div class="card-header">
+              <h2 id="recap-heading">Generate Recap</h2>
+            </div>
+            <p class="meta-text">
+              Builds an HTML listening recap from your local store and opens it
+              in your default browser.
+            </p>
+            <div class="recap-controls">
+              <div class="field">
+                <label for="recap-window-select">Time Window</label>
+                <select id="recap-window-select">
+                  <option value="week">Past Week</option>
+                  <option value="month" selected>Past Month</option>
+                  <option value="year">Past Year</option>
+                  <option value="all">All Time</option>
+                </select>
+              </div>
+              <div class="form-action-end">
+                <button id="recap-btn" type="button" class="btn btn-primary">
+                  Generate Recap
+                </button>
+              </div>
+            </div>
+            <p id="recap-result" class="result-text" role="status"></p>
+          </section>
+
+          <section class="card" aria-labelledby="validate-heading">
+            <div class="card-header">
+              <h2 id="validate-heading">Validate Record</h2>
+            </div>
+            <p class="meta-text">
+              Choose a JSON listen record file to check against the ListenSmith
+              contract schema.
+            </p>
+            <div class="action-row">
+              <button id="validate-btn" type="button" class="btn btn-primary">
+                Validate Record...
+              </button>
+            </div>
+            <p id="validate-result" class="result-text" role="status"></p>
+            <ul id="validate-findings" class="findings-list" hidden></ul>
+          </section>
+        </div>
+      </section>
+
+      <section
+        id="panel-edit-plays"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-edit-plays"
+        hidden
+      ></section>
+
+      <section
+        id="panel-liner-notes"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-liner-notes"
+        hidden
+      ></section>
+    </main>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

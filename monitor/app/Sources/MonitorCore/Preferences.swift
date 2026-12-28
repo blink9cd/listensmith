@@ -5,7 +5,8 @@ public struct MonitorPreferences: Equatable, Sendable {
   /// What a fresh install shows: no lyric line in the bar, the lyrics section and timing
   /// controls in the menu, and global hotkeys enabled.
   public static let defaults = MonitorPreferences(
-    showBarLine: false, showMenuLyrics: true, showLyricsTiming: true, globalHotkeys: true)
+    showBarLine: false, showMenuLyrics: true, showLyricsTiming: true, globalHotkeys: true,
+    showFloatingStrip: false)
 
   /// Whether the current lyric line shows in the menu bar.
   public var showBarLine: Bool
@@ -15,16 +16,19 @@ public struct MonitorPreferences: Equatable, Sendable {
   public var showLyricsTiming: Bool
   /// Whether the five system-wide keyboard shortcuts are registered.
   public var globalHotkeys: Bool
+  /// Whether the floating desktop lyrics strip shows while a song with timed lyrics plays.
+  public var showFloatingStrip: Bool
 
-  /// Preferences from their four switches.
+  /// Preferences from their five switches.
   public init(
     showBarLine: Bool, showMenuLyrics: Bool, showLyricsTiming: Bool = true,
-    globalHotkeys: Bool = true
+    globalHotkeys: Bool = true, showFloatingStrip: Bool = false
   ) {
     self.showBarLine = showBarLine
     self.showMenuLyrics = showMenuLyrics
     self.showLyricsTiming = showLyricsTiming
     self.globalHotkeys = globalHotkeys
+    self.showFloatingStrip = showFloatingStrip
   }
 }
 
@@ -38,6 +42,8 @@ public enum PreferencesText {
   public static let showLyricsTiming = "Show lyrics timing controls"
   /// The switch for system-wide keyboard shortcuts.
   public static let globalHotkeys = "Global hotkeys"
+  /// The switch for the floating desktop lyrics strip (item 49).
+  public static let showFloatingStrip = "Show floating lyrics strip"
 }
 
 /// Where the preferences are kept: UserDefaults in the live layer, a dictionary in tests.
@@ -60,6 +66,8 @@ public enum PreferenceKey {
   public static let showLyricsTiming = "showLyricsTimingControls"
   /// The key of the global hotkeys switch.
   public static let globalHotkeys = "globalHotkeysEnabled"
+  /// The key of the floating desktop lyrics strip switch.
+  public static let showFloatingStrip = "showFloatingLyricsStrip"
 }
 
 /// The preferences as read from a store, kept current as the switches are flipped.
@@ -83,7 +91,9 @@ public final class PreferencesBook {
       showLyricsTiming: store.bool(forKey: PreferenceKey.showLyricsTiming)
         ?? defaults.showLyricsTiming,
       globalHotkeys: store.bool(forKey: PreferenceKey.globalHotkeys)
-        ?? defaults.globalHotkeys)
+        ?? defaults.globalHotkeys,
+      showFloatingStrip: store.bool(forKey: PreferenceKey.showFloatingStrip)
+        ?? defaults.showFloatingStrip)
   }
 
   /// Turn the menu-bar lyric line on or off.
@@ -104,6 +114,11 @@ public final class PreferencesBook {
   /// Turn system-wide keyboard shortcuts on or off.
   public func setGlobalHotkeys(_ value: Bool) {
     update(\.globalHotkeys, to: value, key: PreferenceKey.globalHotkeys)
+  }
+
+  /// Turn the floating desktop lyrics strip on or off.
+  public func setShowFloatingStrip(_ value: Bool) {
+    update(\.showFloatingStrip, to: value, key: PreferenceKey.showFloatingStrip)
   }
 
   /// Write `value` to `key` and the switch at `path`, telling the listener; a value equal to

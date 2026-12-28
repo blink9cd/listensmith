@@ -13,6 +13,7 @@ Entry point assumptions: imported only, after `_ln_fixtures`.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import os
 import subprocess
@@ -75,6 +76,8 @@ class FakeLaunchd:
                 self.loaded.add(label)
             return done(args, 0)
         label = args[2].rsplit("/", 1)[1]
+        if verb == "enable":
+            return done(args, 0)
         if verb == "bootout":
             self.loaded.discard(label)
             return done(args, 0)
@@ -127,6 +130,12 @@ class Kit:
     err: io.StringIO
 
 
+def later(kit: Kit, seconds: float) -> ln_host.Host:
+    """`kit`'s host, `seconds` further on."""
+    then = kit.host.now() + timedelta(seconds=seconds)
+    return dataclasses.replace(kit.host, now=lambda: then)
+
+
 def make_kit(
     test: unittest.TestCase,
     responses: dict[str, bytes | Exception] | None = None,
@@ -145,7 +154,7 @@ def make_kit(
         home=home,
         uid=UID,
         python=PYTHON,
-        script=home.parent / "checkout" / "linernotes" / "linernotes.py",
+        script=Path("/invented/checkout/linernotes/linernotes.py"),
         now=lambda: NOW,
         launchctl=launchd.launchctl(),
         run=git.run,

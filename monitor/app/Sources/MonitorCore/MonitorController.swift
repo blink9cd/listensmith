@@ -1,5 +1,9 @@
 import Foundation
+
+import protocol MenubarKitCore.AcknowledgmentStore
+import struct MenubarKitCore.Acknowledgments
 import protocol MenubarKitCore.Cancellable
+import struct MenubarKitCore.Command
 import enum MenubarKitCore.CommandOutcome
 import protocol MenubarKitCore.CommandRunner
 import enum MenubarKitCore.LaunchdOverrides
@@ -14,16 +18,18 @@ import protocol MenubarKitCore.MenubarClock
 @MainActor
 public final class MonitorController {
   /// The pieces a configured Monitor runs.
-  private struct Running {
+  struct Running {
     let settings: MonitorSettings
     let health: HealthMonitor
     let feed: NowPlayingFeed
     let lyrics: LyricsFeed
     let nudger: LyricsNudger
+    let playerControl: PlayerController
+    let lookupPrefs: LookupPrefsClient
   }
 
   /// What the controller has: running pieces, or the reason there are none.
-  private enum State {
+  enum State {
     case running(Running)
     case unconfigured(SettingsProblem)
   }
@@ -38,68 +44,103 @@ public final class MonitorController {
   /// Called when the Open Live Page global hotkey fires with the configured page URL.
   public var onOpenPage: (@MainActor (URL) -> Void)?
 
-  private let runner: any CommandRunner
-  private let clock: any MenubarClock
-  private let state: State
+  let runner: any CommandRunner
+  let source: any EventSource
+  let clock: any MenubarClock
+  let fetcher: any HTTPFetcher
+  let poster: any HTTPPoster
+  let tokens: any TokenReader
+  var state: State
   /// The Mac's name, which the tablet address uses in place of a loopback host.
   private let hostName: String
   /// The user whose launchd domain Start at login reads.
   private let uid: UInt32
   /// Ends the app once Start at login switches off.
   private let quit: (@MainActor () -> Void)?
+  /// Probes whether the optional Spotify adapter is installed on this Mac.
+  let spotifyInstalled: @MainActor () -> Bool
+  /// Probes whether the optional Podcasts adapter is installed on this Mac.
+  let podcastsInstalled: @MainActor () -> Bool
+  /// Backing store for the Podcasts adapter's transcript mode (`podcasts.json`), if wired.
+  let podcastTranscriptModeStore: (any PodcastTranscriptModeStoring)?
+  /// Current transcript mode for the Podcasts adapter (`Line`, `Word`, or `Off`).
+  public internal(set) var podcastTranscriptMode: PodcastTranscriptMode
+  /// The last failed podcast transcript mode write's error line, until the next success.
+  public internal(set) var podcastTranscriptModeError: String?
   /// The Settings switches, as stored.
-  private let book: PreferencesBook
+  let book: PreferencesBook
   /// Registers and unregisters the five global hotkeys when a registrar is provided.
-  private var hotkeyManager: GlobalHotkeyManager?
+  var hotkeyManager: GlobalHotkeyManager?
   /// Whether `start()` has been called and `stop()` has not yet been called.
-  private var started = false
+  var started = false
   /// Whether Start at login shows on, from launchd's overrides as last read.
   public private(set) var loginOn = true
   /// Whether a Start at login command, or the read-back after it, is running.
   public private(set) var loginPending = false
   /// The last failed Start at login's line, until the next try.
   public private(set) var loginFailure: String?
+  /// The health failures the user has seen and has nothing to do about.
+  public private(set) var acknowledgments: Acknowledgments
+  /// Keeps them between launches.
+  private let acknowledgmentStore: any AcknowledgmentStore
   /// Whether the lyrics box follows the current line or holds a hand scroll.
-  private var follow = ScrollFollow()
+  var follow = ScrollFollow()
   /// The timer redrawing when the current lyric line next changes.
   private var lineTimer: (any Cancellable)?
   /// When the line timer is due, on the clock's seconds.
   private var lineDue: Double = 0
   /// The timer redrawing when the lyrics box snaps back after a hand scroll.
-  private var snapTimer: (any Cancellable)?
+  var snapTimer: (any Cancellable)?
 
   /// A controller over `settings`, running commands through `runner`, streaming through
   /// `source`, timed by `clock`, fetching lyrics through `fetcher`, saving a lyrics nudge
   /// through `poster` with the token `tokens` reads, keeping its switches in `preferences`,
-  /// on a Mac named `hostName`.
+  /// and what was acknowledged in `acknowledgmentStore`, on a Mac named `hostName`.
   public init(
     settings: SettingsLoad, runner: any CommandRunner, source: any EventSource,
     clock: any MenubarClock, fetcher: any HTTPFetcher, poster: any HTTPPoster,
-    tokens: any TokenReader, preferences: any PreferenceStore, hostName: String,
+    tokens: any TokenReader, preferences: any PreferenceStore,
+    acknowledgmentStore: any AcknowledgmentStore, hostName: String,
     uid: UInt32 = 0, quit: (@MainActor () -> Void)? = nil,
-    hotkeys: (any GlobalHotkeyRegistrar)? = nil
+    hotkeys: (any GlobalHotkeyRegistrar)? = nil,
+    spotifyInstalled: @escaping @MainActor () -> Bool = { false },
+    podcastsInstalled: @escaping @MainActor () -> Bool = { false },
+    podcastTranscriptModeStore: (any PodcastTranscriptModeStoring)? = nil
   ) {
+    self.acknowledgmentStore = acknowledgmentStore
+    acknowledgments = acknowledgmentStore.load()
     self.runner = runner
+    self.source = source
     self.clock = clock
+    self.fetcher = fetcher
+    self.poster = poster
+    self.tokens = tokens
     self.hostName = hostName
     self.uid = uid
     self.quit = quit
+    self.spotifyInstalled = spotifyInstalled
+    self.podcastsInstalled = podcastsInstalled
+    self.podcastTranscriptModeStore = podcastTranscriptModeStore
+    podcastTranscriptMode = podcastTranscriptModeStore?.read() ?? .lines
     book = PreferencesBook(store: preferences)
     switch settings {
     case .failed(let problem):
       state = .unconfigured(problem)
     case .loaded(let loaded):
-      let running = Running(
-        settings: loaded, health: HealthMonitor(settings: loaded, runner: runner, clock: clock),
-        feed: NowPlayingFeed(settings: loaded, source: source, clock: clock),
-        lyrics: LyricsFeed(settings: loaded, fetcher: fetcher),
-        nudger: LyricsNudger(settings: loaded, poster: poster, tokens: tokens))
-      state = .running(running)
-      running.health.onChange = { [weak self] in self?.changed() }
-      running.health.onLightChange = { [weak self] in self?.onLightChange?($0) }
-      running.feed.onChange = { [weak self] in self?.feedChanged() }
-      running.lyrics.onChange = { [weak self] in self?.changed() }
+      state = .running(
+        Running(
+          settings: loaded,
+          health: HealthMonitor(
+            settings: loaded, runner: runner, clock: clock, spotifyInstalled: spotifyInstalled,
+            podcastsInstalled: podcastsInstalled),
+          feed: NowPlayingFeed(settings: loaded, source: source, clock: clock),
+          lyrics: LyricsFeed(settings: loaded, fetcher: fetcher),
+          nudger: LyricsNudger(settings: loaded, poster: poster, tokens: tokens),
+          playerControl: PlayerController(settings: loaded, poster: poster, tokens: tokens),
+          lookupPrefs: LookupPrefsClient(
+            settings: loaded, fetcher: fetcher, poster: poster, tokens: tokens)))
     }
+    bindRunningCallbacks()
     book.onChange = { [weak self] in self?.changed() }
     if let hotkeys {
       hotkeyManager = GlobalHotkeyManager(registrar: hotkeys) { [weak self] action in
@@ -109,13 +150,16 @@ public final class MonitorController {
   }
 
   /// The running pieces, when configured.
-  private var running: Running? {
+  var running: Running? {
     guard case .running(let running) = state else { return nil }
     return running
   }
 
   /// Whether Start at login can run: the settings name the dispatcher and interpreter.
   public var canToggleLogin: Bool { running != nil }
+
+  /// Whether the optional Podcasts adapter is installed on this Mac.
+  public var isPodcastsInstalled: Bool { podcastsInstalled() }
 
   /// The two lyrics switches now.
   public var preferences: MonitorPreferences { book.current }
@@ -141,16 +185,31 @@ public final class MonitorController {
     running?.feed.stop()
     running?.lyrics.stop()
     running?.nudger.stop()
+    running?.playerControl.stop()
+    running?.lookupPrefs.stop()
     lineTimer?.cancel()
     lineTimer = nil
     snapTimer?.cancel()
     snapTimer = nil
   }
 
-  /// The menu opened: ask every tool afresh and read launchd's overrides.
+  /// The menu opened: ask every tool afresh, read launchd's overrides, and refresh
+  /// `podcastTranscriptMode` from disk.
   public func menuOpened() {
     running?.health.refresh()
     refreshLogin()
+    if let store = podcastTranscriptModeStore {
+      switch store.readResult() {
+      case .success(let latest):
+        if latest != podcastTranscriptMode || podcastTranscriptModeError != nil {
+          podcastTranscriptMode = latest
+          podcastTranscriptModeError = nil
+          onChange?()
+        }
+      case .failure:
+        break
+      }
+    }
   }
 
   /// The status window's Refresh: ask every tool afresh.
@@ -209,37 +268,6 @@ public final class MonitorController {
     onChange?()
   }
 
-  /// The user scrolled the lyrics box by hand: hold it there, and redraw once the wait
-  /// after this, the latest, scroll is over, so the box follows again.
-  public func lyricsHandScrolled() {
-    follow.handScrolled(at: clock.now)
-    snapTimer?.cancel()
-    snapTimer = clock.once(after: ScrollFollow.snapBackSeconds) { [weak self] in
-      self?.onChange?()
-    }
-  }
-
-  /// A click on the Lyrics timing row: post `step` for the track shown, when its lyrics are
-  /// timed. After the relay saves it, show the new nudge and fetch the lyrics afresh; a
-  /// failure leaves the lyrics and the nudge as they are, with nothing louder than the
-  /// health row.
-  public func nudgeLyrics(_ step: NudgeStep) {
-    guard let running, let key = running.lyrics.key,
-      case .loaded(.timed) = running.lyrics.state
-    else { return }
-    running.nudger.send(step, key: key) { [weak self] outcome in
-      guard case .saved(let milliseconds) = outcome else { return }
-      self?.nudgeSaved(milliseconds, forKey: key)
-    }
-  }
-
-  /// The relay saved `milliseconds` as `key`'s nudge: the feed refetches if it still
-  /// follows that key, and the row redraws.
-  private func nudgeSaved(_ milliseconds: Int, forKey key: String) {
-    running?.lyrics.saved(offsetMs: milliseconds, forKey: key)
-    changed()
-  }
-
   /// What the menu shows now.
   public func menu() -> MenuModel {
     switch state {
@@ -249,7 +277,7 @@ public final class MonitorController {
       let now = clock.now
       return MenuModel.build(
         settings: running.settings, board: running.health.board, feed: running.feed.state,
-        now: now, hostName: hostName
+        now: now, hostName: hostName, acknowledgments: acknowledgments
       ).addingLyrics(
         running.lyrics.state, preferences: book.current,
         following: follow.isFollowing(at: now), latest: running.feed.latest, now: now,
@@ -257,14 +285,16 @@ public final class MonitorController {
     }
   }
 
-  /// The status window's sections, one per tool; none without settings.
-  public func statusSections() -> [StatusSection] {
-    running.map(\.health.board.sections) ?? []
+  /// Make `change` to the acknowledgments, and keep the result when it differs.
+  func keepAcknowledgments(_ change: (inout Acknowledgments) -> Void) {
+    acknowledgmentStore.update(&acknowledgments, change)
   }
 
   /// The stream changed: follow the shown track's lyrics, the box following afresh on a
   /// new track, then redraw.
-  private func feedChanged() {
+  func feedChanged() {
+    running?.playerControl.reconcilePendingPlaying(
+      livePlaying: running?.feed.latest.map { $0.view.state == .playing })
     // Only a configured controller has a feed to hear from, so `running` is set here.
     let shown = MenuModel.shownTrack(running?.feed.latest)?.view
     let key = shown?.key
@@ -273,13 +303,15 @@ public final class MonitorController {
       snapTimer?.cancel()
       snapTimer = nil
     }
-    // A changed nudge for the same track refetches its lyrics, as the relay now shifts them.
-    running?.lyrics.follow(key: key, offsetMs: shown?.lyricsOffsetMs ?? 0)
+    // A changed nudge, auto-fetch cache state, or supplement revision refetches lyrics.
+    running?.lyrics.follow(
+      key: key, offsetMs: shown?.lyricsOffsetMs ?? 0, lyricsCached: shown?.lyricsCached ?? false,
+      lyricsRev: shown?.lyricsRev ?? 0)
     changed()
   }
 
   /// Something the menu shows changed: time the next lyric line afresh, then redraw.
-  private func changed() {
+  func changed() {
     scheduleLineTimer()
     onChange?()
   }
@@ -307,7 +339,7 @@ public final class MonitorController {
   /// every view redraws.
   private func nextLineDelay() -> Double? {
     let prefs = book.current
-    guard prefs.showBarLine || prefs.showMenuLyrics, let running,
+    guard prefs.showBarLine || prefs.showMenuLyrics || prefs.showFloatingStrip, let running,
       let latest = running.feed.latest, latest.view.state == .playing, !latest.view.ended,
       case .loaded(.timed(let lines)) = running.lyrics.state
     else { return nil }
@@ -322,54 +354,5 @@ public final class MonitorController {
     // The position stops at the track's end, so a later stamp is never reached.
     if let duration = latest.view.track?.durationSeconds, nextSeconds > duration { return nil }
     return (nextSeconds - position) / rate
-  }
-}
-
-// MARK: Settings switches and global hotkeys
-
-extension MonitorController {
-  /// Turn the menu-bar lyric line on or off.
-  public func setShowBarLine(_ value: Bool) {
-    book.setShowBarLine(value)
-  }
-
-  /// Turn the menu lyrics section on or off.
-  public func setShowMenuLyrics(_ value: Bool) {
-    book.setShowMenuLyrics(value)
-  }
-
-  /// Turn the menu lyrics timing controls row on or off.
-  public func setShowLyricsTiming(_ value: Bool) {
-    book.setShowLyricsTiming(value)
-  }
-
-  /// Turn system-wide keyboard shortcuts on or off, registering or unregistering them while
-  /// the controller is started.
-  public func setGlobalHotkeys(_ value: Bool) {
-    book.setGlobalHotkeys(value)
-    syncHotkeys()
-  }
-
-  /// Align global hotkey registrations with `started` and the current preference.
-  private func syncHotkeys() {
-    guard started else { return }
-    hotkeyManager?.setEnabled(book.current.globalHotkeys)
-  }
-
-  /// Dispatch one global hotkey action.
-  private func handleHotkey(_ action: GlobalHotkeyAction) {
-    switch action {
-    case .lyricsEarlier:
-      nudgeLyrics(.earlier)
-    case .lyricsLater:
-      nudgeLyrics(.later)
-    case .lyricsReset:
-      nudgeLyrics(.reset)
-    case .toggleBarLine:
-      setShowBarLine(!book.current.showBarLine)
-    case .openLivePage:
-      guard let running else { return }
-      onOpenPage?(running.settings.pageURL)
-    }
   }
 }

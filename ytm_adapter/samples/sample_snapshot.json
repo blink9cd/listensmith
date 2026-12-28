@@ -1,0 +1,20 @@
+{
+  "type": "snapshot",
+  "isAd": false,
+  "tabId": 1,
+  "now": 1700000042.5,
+  "state": "playing",
+  "title": "Time",
+  "artist": "Pink Floyd",
+  "album": "The Dark Side of the Moon",
+  "pageUrl": "https://music.youtube.com/watch?v=JwYX52BP2Sk",
+  "linkHref": null,
+  "artwork": [
+    {
+      "src": "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
+      "sizes": "544x544"
+    }
+  ],
+  "position": 42.5,
+  "duration": 413.4
+}
