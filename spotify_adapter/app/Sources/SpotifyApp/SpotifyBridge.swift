@@ -7,11 +7,23 @@
 
   /// macOS `AutomationGate` backed by `AEDeterminePermissionToAutomateTarget` for Spotify.
   ///
-  /// Checks `NSRunningApplication` first so permission probing never launches Spotify.
+  /// Checks `NSRunningApplication` first so permission probing never launches Spotify, and
+  /// dispatches the blocking TCC call onto a dedicated serial queue off `@MainActor`.
   public final class SpotifyAutomationGate: AutomationGate, Sendable {
+    private let queue = DispatchQueue(label: "\(AdapterConfig.bundleIdentifier).automation")
+
     public init() {}
 
-    public func checkPermission(askUserIfNeeded: Bool) -> AutomationState {
+    public func checkPermission(askUserIfNeeded: Bool) async -> AutomationState {
+      await withCheckedContinuation { continuation in
+        queue.async {
+          let state = Self.checkPermissionSync(askUserIfNeeded: askUserIfNeeded)
+          continuation.resume(returning: state)
+        }
+      }
+    }
+
+    private static func checkPermissionSync(askUserIfNeeded: Bool) -> AutomationState {
       guard SpotifyWorkspaceObserver.isSpotifyRunning() else {
         return .unknown
       }
@@ -50,21 +62,28 @@
   /// macOS `AppleScriptReader` backed by `NSAppleScript` against Spotify desktop.
   ///
   /// Always checks `NSRunningApplication` before executing so AppleScript can never launch
-  /// Spotify while it is closed.
+  /// Spotify while it is closed, and runs all `NSAppleScript` work on a dedicated serial queue
+  /// off `@MainActor`.
   public final class SpotifyAppleScriptReader: AppleScriptReader, @unchecked Sendable {
     private let log = Logger(subsystem: AdapterConfig.bundleIdentifier, category: "applescript")
-    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "\(AdapterConfig.bundleIdentifier).applescript")
     private var compiledScript: NSAppleScript?
 
     public init() {}
 
-    public func readCurrentTrack() -> Result<String, Error> {
+    public func readCurrentTrack() async -> Result<String, Error> {
+      await withCheckedContinuation { continuation in
+        queue.async {
+          let outcome = self.readCurrentTrackSync()
+          continuation.resume(returning: outcome)
+        }
+      }
+    }
+
+    private func readCurrentTrackSync() -> Result<String, Error> {
       guard SpotifyWorkspaceObserver.isSpotifyRunning() else {
         return .failure(AppleScriptReadError.spotifyNotRunning)
       }
-
-      lock.lock()
-      defer { lock.unlock() }
 
       let script = loadCompiledScript()
       var errorDict: NSDictionary?

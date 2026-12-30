@@ -25,13 +25,22 @@ internal static class NativeFileOpener
 
     /// <summary>
     /// Opens <paramref name="path"/> without following reparse points and collects handle-bound
-    /// <see cref="FileFacts"/>.
+    /// <see cref="FileFacts"/> using the default 1 MiB size limit.
     /// </summary>
     /// <param name="path">Absolute local path to open.</param>
     /// <returns>An <see cref="OpenedFile"/> owning the open stream when valid, or facts-only on refusal.</returns>
-    public static OpenedFile OpenForRead(string? path)
+    public static OpenedFile OpenForRead(string? path) => OpenForRead(path, MaxFileBytes);
+
+    /// <summary>
+    /// Opens <paramref name="path"/> without following reparse points and collects handle-bound
+    /// <see cref="FileFacts"/>, refusing files larger than <paramref name="maxFileBytes"/>.
+    /// </summary>
+    /// <param name="path">Absolute local path to open.</param>
+    /// <param name="maxFileBytes">Maximum permitted file size in bytes.</param>
+    /// <returns>An <see cref="OpenedFile"/> owning the open stream when valid, or facts-only on refusal.</returns>
+    public static OpenedFile OpenForRead(string? path, long maxFileBytes)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (string.IsNullOrWhiteSpace(path) || maxFileBytes < 0)
         {
             return Missing();
         }
@@ -65,7 +74,7 @@ internal static class NativeFileOpener
             long length = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
             FileFacts facts = new FileFacts(true, isRegular, isReparse, length);
 
-            if (!isRegular || isReparse || length < 0 || length > MaxFileBytes)
+            if (!isRegular || isReparse || length < 0 || length > maxFileBytes)
             {
                 return new OpenedFile(facts, null);
             }

@@ -77,12 +77,14 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
   @MainActor static weak var sharedState: AppState?
 
   /// Show the standalone Monitor window on interactive launch, staying quiet when started by
-  /// `launchd`.
+  /// `launchd` while applying the Keep in Dock policy.
   @MainActor
   func applicationDidFinishLaunching(_ notification: Notification) {
-    guard !LaunchContext.isLaunchAgent() else { return }
     if let state = Self.sharedState {
-      MonitorWindowController.shared.show(state: state)
+      DockWindowCoordinator.shared.setKeepInDock(state.controller.preferences.keepInDock)
+      if !LaunchContext.isLaunchAgent() {
+        MonitorWindowController.shared.show(state: state)
+      }
     }
   }
 
@@ -99,6 +101,77 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
       MonitorWindowController.shared.show(state: state)
     }
     return true
+  }
+
+  /// Right-click Dock menu giving direct access to every Monitor window and Live/Studio.
+  @MainActor
+  func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    guard Self.sharedState != nil else { return nil }
+    let menu = NSMenu(title: Layout.displayName)
+    let items: [(String, Selector)] = [
+      (MenuItemKind.openPage.title, #selector(dockOpenLivePage)),
+      (MenuItemKind.studio.title, #selector(dockOpenStudio)),
+      (MenuItemKind.recap.title, #selector(dockOpenRecap)),
+      ("", #selector(dockOpenLivePage)),
+      (MenuItemKind.linernotesReview.title, #selector(dockOpenLinernotes)),
+      (MenuItemKind.storePlayEdit.title, #selector(dockOpenStorePlayEdit)),
+      ("", #selector(dockOpenLivePage)),
+      (MenuItemKind.fullStatus.title, #selector(dockOpenStatus)),
+      (MenuItemKind.setupDoctor.title, #selector(dockOpenSetupDoctor)),
+      (MenuItemKind.settings.title, #selector(dockOpenSettings)),
+    ]
+    for (title, action) in items {
+      if title.isEmpty {
+        menu.addItem(.separator())
+      } else {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+      }
+    }
+    return menu
+  }
+
+  @MainActor @objc private func dockOpenLivePage() {
+    guard let state = Self.sharedState,
+      case .ready(let ready) = state.controller.menu().content
+    else { return }
+    PageActions.openPage(ready.pageURL)
+  }
+
+  @MainActor @objc private func dockOpenStudio() {
+    guard let state = Self.sharedState else { return }
+    StudioWindowController.shared.show(state: state)
+  }
+
+  @MainActor @objc private func dockOpenRecap() {
+    guard let state = Self.sharedState else { return }
+    RecapWindowController.shared.show(state: state)
+  }
+
+  @MainActor @objc private func dockOpenLinernotes() {
+    guard let state = Self.sharedState else { return }
+    LinernotesReviewWindowController.shared.show(state: state)
+  }
+
+  @MainActor @objc private func dockOpenStorePlayEdit() {
+    guard let state = Self.sharedState else { return }
+    StorePlayEditWindowController.shared.show(state: state)
+  }
+
+  @MainActor @objc private func dockOpenStatus() {
+    guard let state = Self.sharedState else { return }
+    StatusWindowController.shared.show(state: state)
+  }
+
+  @MainActor @objc private func dockOpenSetupDoctor() {
+    guard let state = Self.sharedState else { return }
+    SetupDoctorWindowController.shared.show(state: state)
+  }
+
+  @MainActor @objc private func dockOpenSettings() {
+    guard let state = Self.sharedState else { return }
+    SettingsWindowController.shared.show(state: state)
   }
 }
 

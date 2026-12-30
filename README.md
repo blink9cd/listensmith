@@ -14,7 +14,7 @@ share and serve:
 | `contract` | `contract/` | The schemas, the shared defaults, and a checker for one record file | [contract/contract.md](contract/contract.md) |
 | `store` | `store/` | The listen log: a SQLite store with a ListenBrainz-style endpoint on `127.0.0.1`, imports, corrections, and a daily export | [store/store.md](store/store.md) |
 | `relay` | `relay/` | Takes now-playing records, reads the playing file's lyrics and art, and pushes what to show to every live page over server-sent events | [relay/relay.md](relay/relay.md) |
-| `live` | `live/` | The page the relay serves to a tablet or a browser: 1 to 4 tiles choosing from Cover, Lyrics, Artist, Album, Song, Track facts, Lyrics over cover, Recent wall, and Status | [live/live.md](live/live.md) |
+| `live` | `live/` | The page the relay serves to a tablet or a browser: 1 to 4 tiles choosing from Cover, Lyrics, Artist, Album, Song, Track facts, Artist and album, Lyrics over cover, Recent wall, History, and Status | [live/live.md](live/live.md) |
 | `linernotes` | `linernotes/` | Finds and keeps artist summaries and photos, album and song notes, and covers for streamed songs, from open sources | [linernotes/linernotes.md](linernotes/linernotes.md) |
 | `monitor` | `monitor/` | A menu-bar app, Listensmith Monitor: what is playing and its lyrics (with timing nudge and global hotkeys), each role's health, and native Dock windows for Live, Recap, and Studio | [monitor/monitor.md](monitor/monitor.md) |
 | `recap` | `recap/` | Year-in-review and date-range listening analysis (Markdown, JSON, and offline HTML) | [recap/recap.md](recap/recap.md) |
@@ -23,11 +23,13 @@ share and serve:
 | `lastfm` | `lastfm/` | Optional read-only Last.fm enrichment cache, offline obscurity/genre stats, and outbound scrobbler bridge | [lastfm/lastfm.md](lastfm/lastfm.md) |
 | `compare` | `compare/` | Privacy-safe taste-card export, multi-source Blend matching, and offline 3×3 / 5×5 Album Collage and 9:16 Listening Receipt SVGs | [compare/compare.md](compare/compare.md) |
 | `studio` | `studio/` | Local loopback (`127.0.0.1`) GUI dashboard and guided setup (`studio init`) with full CLI parity | [studio/studio.md](studio/studio.md) |
+| `apple-music` | `apple_music_adapter/` | Builds, installs, and inspects the macOS `Listensmith Apple Music.app` adapter for Apple Music | [apple_music_adapter/apple_music_adapter.md](apple_music_adapter/apple_music_adapter.md) |
 | `spotify` | `spotify_adapter/` | Builds, installs, and inspects the macOS `Listensmith Spotify.app` adapter for the local Spotify desktop app | [spotify_adapter/spotify_adapter.md](spotify_adapter/spotify_adapter.md) |
 | `podcasts` | `podcasts_adapter/` | Builds, installs, and inspects the macOS `Listensmith Podcasts.app` adapter for Apple Podcasts | [podcasts_adapter/podcasts_adapter.md](podcasts_adapter/podcasts_adapter.md) |
 | `windows` | `windows_adapter/` | Builds, runs, installs, and configures the Windows SMTC adapter (`WindowsAdapter.Host.exe`) | [windows_adapter/windows_adapter.md](windows_adapter/windows_adapter.md) |
 | `tray` | `tray/` | The Windows system tray companion (`ListenSmith.exe`) and interactive `PageAppWindow` control panel | [tray/tray.md](tray/tray.md) |
 | `ytm_adapter` | `ytm_adapter/` | Chromium Manifest V3 extension that observes YouTube Music playback and forwards listens to `store` and live playback to `relay` | [ytm_adapter/ytm_adapter.md](ytm_adapter/ytm_adapter.md) |
+| `icons` | `icons/` | Generates the SVG app and web icons and metadata-stripped PNG touch icon | [icons/icons.md](icons/icons.md) |
 
 The store keeps two sibling pages for its deeper sections:
 [store/store-data.md](store/store-data.md) (the data model, corrections, and counting) and
@@ -35,13 +37,12 @@ The store keeps two sibling pages for its deeper sections:
 
 ## Where the listens come from
 
-listensmith records nothing by itself: a player-side client writes the contract's records.
-The client it was built with is the `scrobbler`, a signed app from a separate project,
-apple-music-toolbox, which is not published. It watches what Music.app plays, posts each
-finished listen to the store and each now-playing record to the relay, both on
-`127.0.0.1`, and reads the store's token file to do it. No copy of it ships here, and
-nothing here needs it: the store, the relay, the live page, linernotes, and the Monitor
-all work without it, and the Monitor then shows no Scrobbler row.
+listensmith ships player-side adapters that write the contract's records: `apple-music`,
+`spotify`, and `podcasts` on macOS, `windows` on Windows, and the `ytm_adapter` Chromium
+extension for YouTube Music. Each watches its player, posts finished listens to the store
+and now-playing records to the relay on `127.0.0.1`, and reads the store's token file to
+do it. The store, the relay, the live page, linernotes, and the Monitor also work without
+any adapter installed.
 
 Any other client that writes the contract's records works the same way: a `single` or
 `import` submission to the store, a `playing_now` submission to the relay, each with the
@@ -58,28 +59,29 @@ second account*).
 - Python 3.12 or newer. macOS's own `python3` is 3.9, so name a newer one when you make
   the virtual environment (*Install*, below).
 - macOS for the LaunchAgent `install`, `uninstall`, and `status` commands (`store`,
-  `relay`, `linernotes`, `monitor`, `spotify`, and `podcasts`), which load and read
-  LaunchAgents through `launchctl` (on Windows, `store`, `relay`, `linernotes`, `windows`,
-  and `tray` run via Task Scheduler instead). The relay's `install` also asks `scutil` for
-  the Mac's `.local` name.
+  `relay`, `linernotes`, `monitor`, `apple-music`, `spotify`, and `podcasts`), which load
+  and read LaunchAgents through `launchctl` (on Windows, `store`, `relay`, `linernotes`,
+  `windows`, and `tray` run via Task Scheduler instead). The relay's `install` also asks
+  `scutil` for the Mac's `.local` name.
 - For the relay's `install`, which builds Listensmith Relay.app, a signed copy of the
   interpreter ([relay/relay.md](relay/relay.md)): a framework build of Python, such as
   Homebrew's, as the virtual environment's base (*Install* says how to check); `otool`,
   `install_name_tool`, and `codesign`, from Xcode or its Command Line Tools; and a
   codesign identity (*The signing identity*, below).
-- For the Monitor, `spotify`, and `podcasts`, macOS 14 or newer and the Swift toolchain,
-  from Xcode or its Command Line Tools, which builds each app and runs its Swift tests.
-  Their `install` commands, and `build --sign`, also need `codesign` and the same codesign
-  identity as the relay's `install` (`~/.config/swift_gate/signing.toml`; see *The signing
-  identity*, below).
+- For the Monitor, `apple-music`, `spotify`, and `podcasts`, macOS 14 or newer and the
+  Swift toolchain, from Xcode or its Command Line Tools, which builds each app and runs
+  its Swift tests. Their `install` commands, and `build --sign`, also need `codesign` and
+  the same codesign identity as the relay's `install` (`~/.config/swift_gate/signing.toml`;
+  see *The signing identity*, below).
 - For `windows` and `tray`, Windows 10 (2004 / build 19041 or newer) or Windows 11, and
   the `.NET 10` SDK (`dotnet`) to build and publish `WindowsAdapter.Host.exe` and
   `ListenSmith.exe`.
 - Inkscape (`brew install --cask inkscape`), for rendering the `.icns` app icons during
-  `relay install`, `monitor build`, `monitor install`, `spotify build`, `spotify install`,
-  `podcasts build`, and `podcasts install` (together with macOS's `sips` and `iconutil`),
-  and for regenerating the live page's PNG touch icon with `icons/icons.py --mode write`.
-  Not needed for the samples, tests, or `store` and `linernotes` commands.
+  `relay install`, `monitor build`, `monitor install`, `apple-music build`,
+  `apple-music install`, `spotify build`, `spotify install`, `podcasts build`, and
+  `podcasts install` (together with macOS's `sips` and `iconutil`), and for regenerating
+  the live page's PNG touch icon with `icons/icons.py --mode write`. Not needed for the
+  samples, tests, or `store` and `linernotes` commands.
 - git. The store refuses a data folder or an export destination, and the relay its config
   file, unless git says the folder is outside every git work tree, and each role's
   `install` asks git whether its own folder is a linked git worktree. A copy that is not a
@@ -133,8 +135,8 @@ options you first gave it.
 
 ### The signing identity
 
-The relay's `install`, the Monitor's `install`, `spotify install`, `podcasts install`,
-and `build --sign` sign an app with a codesign identity named in
+The relay's `install`, the Monitor's `install`, `apple-music install`, `spotify install`,
+`podcasts install`, and `build --sign` sign an app with a codesign identity named in
 `~/.config/swift_gate/signing.toml`. Nothing else reads it: the samples, the tests,
 `relay serve` run by hand, and `build` without `--sign` need no identity.
 
@@ -177,13 +179,14 @@ find a streamed song's cover and to match an artist to your albums. The relay sh
 covers linernotes keeps and never calls `cover_art` itself. `live_pid_guard` ships only
 for `bounded_run`'s tests and samples.
 
-Four apps are built with `signed_app`: the relay's `install` builds Listensmith Relay.app,
-the Monitor's `install` builds Listensmith Monitor.app, `spotify install` builds
-Listensmith Spotify.app, and `podcasts install` builds Listensmith Podcasts.app.
-`signed_app` holds the steps all four share, to bundle, sign, and install an app, and uses
-`inkscape_locate` to find Inkscape when rendering each app's `.icns` icon from its own
-`icon/` folder (the Relay, Monitor, and Podcasts SVGs are generated by `icons/`, while
-Spotify's is maintained in `spotify_adapter/icon/`). It imports the signing-setting reader
+Five apps are built with `signed_app`: the relay's `install` builds Listensmith Relay.app,
+the Monitor's `install` builds Listensmith Monitor.app, `apple-music install` builds
+Listensmith Apple Music.app, `spotify install` builds Listensmith Spotify.app, and
+`podcasts install` builds Listensmith Podcasts.app. `signed_app` holds the steps all five
+share, to bundle, sign, and install an app, and uses `inkscape_locate` to find Inkscape
+when rendering each app's `.icns` icon from its own `icon/` folder (the Relay, Monitor,
+and Podcasts SVGs are generated by `icons/`, while Apple Music's and Spotify's are
+maintained in their own `icon/` folders). It imports the signing-setting reader
 and redaction from `swift_gate`. `swift_gate` ships whole, with the libraries its modules
 import (`pyproject_config`, `venv_prune`, `nested_checkout`) and `tool_subdirs`, which
 `pyproject_config`'s test aggregator imports. The Monitor reaches `signed_app` through
@@ -205,9 +208,9 @@ hands everything after the role, untouched, to that role's own command line. `py
 the roles, and `python listensmith.py ROLE --help` prints the role's own help, with each
 option's default, its prerequisites, and its exit codes. Each role also runs alone from
 its own folder (`<role>/<role>.py`, or `<folder>/<folder>.py` where the folder name
-differs: `importers/importers.py`, `spotify_adapter/spotify_adapter.py`,
-`podcasts_adapter/podcasts_adapter.py`, and `windows_adapter/windows_adapter.py`), which
-is how its LaunchAgents run it. The contract's checker runs
+differs: `importers/importers.py`, `apple_music_adapter/apple_music_adapter.py`,
+`spotify_adapter/spotify_adapter.py`, `podcasts_adapter/podcasts_adapter.py`, and
+`windows_adapter/windows_adapter.py`), which is how its LaunchAgents run it. The contract's checker runs
 directly, and the live page is served by the relay.
 
 ### contract
@@ -396,6 +399,18 @@ Serves Listensmith Studio, a loopback-only (`127.0.0.1`) GUI dashboard with full
 parity across Import, Cleanup, Discover, Last.fm, and Compare & Share, plus guided setup
 (`studio init`). [studio/studio.md](studio/studio.md) covers the server and views.
 
+### apple-music
+
+```bash
+python listensmith.py apple-music install
+python listensmith.py apple-music status
+```
+
+Builds, signs, installs, and inspects the macOS Apple Music adapter, which watches Apple
+Music playback and forwards listens to `store` and live playback to `relay`.
+[apple_music_adapter/apple_music_adapter.md](apple_music_adapter/apple_music_adapter.md)
+covers every command and option.
+
 ### spotify
 
 ```bash
@@ -501,25 +516,28 @@ something real, and a fourth the tests that run for minutes:
   with `LISTENSMITH_SOAK=1`, for `LISTENSMITH_SOAK_SECONDS` seconds each when it is set.
   [store/store.md](store/store.md), *The soak*, says more.
 
-The Monitor's app, the menu-bar kit it is built on, and the macOS Spotify and Podcasts
-adapters have their own tests, in Swift, each run from its package on macOS:
+The Monitor's app, the menu-bar kit it is built on, and the macOS Apple Music, Spotify,
+and Podcasts adapters have their own tests, in Swift, each run from its package on macOS:
 
 ```bash
 (cd menubar_kit/swift && swift test)
 (cd monitor/app && swift test)
+(cd apple_music_adapter/app && swift test)
 (cd spotify_adapter/app && swift test)
 (cd podcasts_adapter/app && swift test)
 ```
 
 `swift_gate` runs them with the bar the repository holds them to, 100% region coverage
 of each package's tested core, apart from the Monitor's live layer and executable, the
-kit's views, and the Spotify and Podcasts adapter executables. The Monitor and kit seams
-are smoke-tested instead: `MonitorLiveTests` against a stub server on `127.0.0.1`, and
-the kit's `MenubarKitViewsSmokeTests` against throwaway scripts and folders of its own:
+kit's views, the Apple Music adapter's live layer and executable, and the Spotify and
+Podcasts adapter executables. The Monitor and kit seams are smoke-tested instead:
+`MonitorLiveTests` against a stub server on `127.0.0.1`, and the kit's
+`MenubarKitViewsSmokeTests` against throwaway scripts and folders of its own:
 
 ```bash
 python swift_gate/swift_gate.py --path menubar_kit/swift
 python swift_gate/swift_gate.py --path monitor/app
+python swift_gate/swift_gate.py --path apple_music_adapter/app
 python swift_gate/swift_gate.py --path spotify_adapter/app
 python swift_gate/swift_gate.py --path podcasts_adapter/app
 ```
@@ -587,17 +605,18 @@ python -m ruff check .
 python -m ruff format --check .
 ```
 
-The Swift sources (`monitor/app`, `menubar_kit/swift`, `spotify_adapter/app`, and
-`podcasts_adapter/app`) are linted by swift-format, which comes with Xcode, and SwiftLint,
-a separate install (`brew install swiftlint`). SwiftLint reads its rules from
-`.swiftlint.yml` at the repository root, which turns off or adjusts only the default rules
-that would reject swift-format's layout:
+The Swift sources (`monitor/app`, `menubar_kit/swift`, `apple_music_adapter/app`,
+`spotify_adapter/app`, and `podcasts_adapter/app`) are linted by swift-format, which comes
+with Xcode, and SwiftLint, a separate install (`brew install swiftlint`). SwiftLint reads
+its rules from `.swiftlint.yml` at the repository root, which turns off or adjusts only
+the default rules that would reject swift-format's layout:
 
 ```bash
 xcrun swift-format lint --strict --recursive monitor/app menubar_kit/swift \
-  spotify_adapter/app podcasts_adapter/app
+  apple_music_adapter/app spotify_adapter/app podcasts_adapter/app
 swiftlint lint --strict monitor/app/Sources monitor/app/Tests monitor/app/Package.swift \
   menubar_kit/swift/Sources menubar_kit/swift/Tests menubar_kit/swift/Package.swift \
+  apple_music_adapter/app/Sources apple_music_adapter/app/Tests apple_music_adapter/app/Package.swift \
   spotify_adapter/app/Sources spotify_adapter/app/Tests spotify_adapter/app/Package.swift \
   podcasts_adapter/app/Sources podcasts_adapter/app/Tests podcasts_adapter/app/Package.swift
 ```

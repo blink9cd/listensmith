@@ -4,6 +4,12 @@ import Testing
 
 @testable import PodcastsCore
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 private struct MinimalProtocolReader: PodcastsDatabaseReading {
   func statSignature() throws -> FileSignature {
     FileSignature(
@@ -147,5 +153,119 @@ private let plainNullsSchemaSQL = """
     Issue.record("expected sqliteError for ENAMETOOLONG")
   } catch DatabaseAccessError.sqliteError {
     // Expected.
+  }
+}
+
+@Test func readerEnforcesTempCopySizeCapAndIntegrityCheck() throws {
+  let dir = try makeEdgeTempDir(prefix: "podcasts-db-temp-guards")
+  defer { try? FileManager.default.removeItem(at: dir) }
+
+  let dbURL = dir.appendingPathComponent("Capped.sqlite")
+  try createSQLiteFile(at: dbURL, sql: plainNullsSchemaSQL)
+  // Plant a -wal without -shm to force readViaTempCopy().
+  let wal = dir.appendingPathComponent("Capped.sqlite-wal")
+  try Data().write(to: wal)
+
+  let tinyCapReader = SQLitePodcastsReader(databaseURL: dbURL, maxTempCopyBytes: 128)
+  do {
+    _ = try tinyCapReader.readPlayedEpisodes()
+    Issue.record("expected sqliteError(EFBIG) when database exceeds maxTempCopyBytes")
+  } catch DatabaseAccessError.sqliteError(let code, _) {
+    #expect(code == EFBIG)
+  }
+
+  let corruptDB = dir.appendingPathComponent("Corrupt.sqlite")
+  try Data("not-a-valid-sqlite-database".utf8).write(to: corruptDB)
+  try Data().write(to: dir.appendingPathComponent("Corrupt.sqlite-wal"))
+  do {
+    _ = try SQLitePodcastsReader(databaseURL: corruptDB).readPlayedEpisodes()
+    Issue.record("expected sqliteError when copied database fails quick_check")
+  } catch DatabaseAccessError.sqliteError {
+    // Expected.
+  }
+
+  // A symlinked -wal companion must be refused by O_NOFOLLOW during temp copy.
+  let symDB = dir.appendingPathComponent("SymWal.sqlite")
+  try FileManager.default.copyItem(at: dbURL, to: symDB)
+  let realWal = dir.appendingPathComponent("real-wal")
+  try Data("wal".utf8).write(to: realWal)
+  let symWal = dir.appendingPathComponent("SymWal.sqlite-wal")
+  try FileManager.default.createSymbolicLink(at: symWal, withDestinationURL: realWal)
+  do {
+    _ = try SQLitePodcastsReader(databaseURL: symDB).readPlayedEpisodes()
+    Issue.record("expected sqliteError when -wal is a symlink")
+  } catch DatabaseAccessError.sqliteError {
+    // Expected.
+  }
+}
+
+@Test func readerTempCopyRejectsBadTempRootDirWalAndCorruptBTree() throws {
+  let dir = try makeEdgeTempDir(prefix: "podcasts-db-temp-edges")
+  defer { try? FileManager.default.removeItem(at: dir) }
+
+  let baseDB = dir.appendingPathComponent("Base.sqlite")
+  try createSQLiteFile(at: baseDB, sql: plainNullsSchemaSQL)
+  try Data().write(to: dir.appendingPathComponent("Base.sqlite-wal"))
+
+  // Unwritable tempRoot file -> openPrivateDirectory failure maps through makeError.
+  let tempRootFile = dir.appendingPathComponent("not-a-temp-dir")
+  try Data("x".utf8).write(to: tempRootFile)
+  do {
+    _ = try SQLitePodcastsReader(databaseURL: baseDB, tempRoot: tempRootFile).readPlayedEpisodes()
+    Issue.record("expected sqliteError when tempRoot is a regular file")
+  } catch DatabaseAccessError.sqliteError {
+    // Expected.
+  }
+
+  // Directory at -wal path -> fstat S_IFREG check fails with EINVAL.
+  let dirWalDB = dir.appendingPathComponent("DirWal.sqlite")
+  try FileManager.default.copyItem(at: baseDB, to: dirWalDB)
+  try FileManager.default.createDirectory(
+    at: dir.appendingPathComponent("DirWal.sqlite-wal"),
+    withIntermediateDirectories: true
+  )
+  do {
+    _ = try SQLitePodcastsReader(databaseURL: dirWalDB).readPlayedEpisodes()
+    Issue.record("expected sqliteError when -wal is a directory")
+  } catch DatabaseAccessError.sqliteError(let code, _) {
+    #expect(code == EINVAL)
+  }
+
+  // Valid SQLite header with corrupted B-tree page -> PRAGMA quick_check(1) returns non-"ok" row.
+  let btreeCorruptDB = dir.appendingPathComponent("BTreeCorrupt.sqlite")
+  try FileManager.default.copyItem(at: baseDB, to: btreeCorruptDB)
+  var bytes = try Data(contentsOf: btreeCorruptDB)
+  let corruptStart = min(bytes.count, 4096)
+  if corruptStart < bytes.count {
+    for index in corruptStart..<bytes.count {
+      bytes[index] = 0xFF
+    }
+    try bytes.write(to: btreeCorruptDB)
+  }
+  try Data().write(to: dir.appendingPathComponent("BTreeCorrupt.sqlite-wal"))
+  do {
+    _ = try SQLitePodcastsReader(databaseURL: btreeCorruptDB).readPlayedEpisodes()
+    Issue.record("expected sqliteError when copied database fails quick_check row")
+  } catch DatabaseAccessError.sqliteError(let code, _) {
+    #expect(code == SQLITE_CORRUPT)
+  }
+}
+
+@Test func verifyQuickCheckReportsStepFailureOnInterrupt() throws {
+  var database: OpaquePointer?
+  let openRC = sqlite3_open_v2(
+    ":memory:", &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
+  defer { sqlite3_close(database) }
+  let handle = try #require(openRC == SQLITE_OK ? database : nil)
+  // Populate schema before installing the interrupt handler so prepare succeeds and step aborts.
+  let execRC = sqlite3_exec(handle, "CREATE TABLE t(x); INSERT INTO t VALUES (1);", nil, nil, nil)
+  #expect(execRC == SQLITE_OK)
+  sqlite3_progress_handler(handle, 1, { _ in 1 }, nil)
+  do {
+    try SQLitePodcastsReader.verifyQuickCheck(on: handle)
+    Issue.record("expected sqliteError when PRAGMA quick_check step is interrupted")
+  } catch DatabaseAccessError.sqliteError(let code, let detail) {
+    #expect(code == SQLITE_CORRUPT)
+    #expect(detail == "integrity check failed: interrupted")
   }
 }

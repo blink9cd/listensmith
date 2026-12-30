@@ -61,6 +61,7 @@ from tk_shortcut import (
     real_write_shortcut,
     shortcut_path,
 )
+import tk_swap
 from tk_swap import (
     cleanup_backup,
     clear_closed_record,
@@ -329,11 +330,14 @@ def _swap_and_commit(host: TrayHost, update: _Update) -> str | None:
         )
     except (LayoutError, OSError) as error:
         return f"could not swap staged tray into place: {error}"
+    prev_settings = tk_swap.snapshot_file(paths.settings_file)
     cutover_error = _commit_cutover(host, update)
     if cutover_error is None:
         cleanup_backup(backup, host.err, clock=host.clock, sleep=host.sleep)
-    elif backup is not None:
-        restore_backup(backup, paths.install_dir, host.err)
+    else:
+        tk_swap.restore_file(paths.settings_file, prev_settings, mode=SETTINGS_MODE)
+        if backup is not None:
+            restore_backup(backup, paths.install_dir, host.err)
     return cutover_error
 
 
@@ -367,16 +371,11 @@ def _replace_old_copy(host: TrayHost, update: _Update) -> str | None:
 def install_tray(
     host: TrayHost, layout: TrayLayout, settings: Mapping[str, object]
 ) -> int:
-    """Publish, switch the old task off and replace its copy, register, and start.
-
-    Returns 0 when confirmed running, 1 when started but not confirmed running within
-    ``RUNNING_DEADLINE_S``, and 2 on any pre-write refusal, publish, swap, shortcut,
-    closed-record, or scheduler failure.
-    """
+    """Publish, switch the old task off and replace its copy, register, and start."""
     paths = layout.paths(host.local_app_data)
     try:
         spec = _preflight(host, layout, paths, settings)
-    except (LayoutError, ValueError) as error:
+    except (LayoutError, OSError, ValueError) as error:
         return _error(host, error)
 
     try:
@@ -423,11 +422,12 @@ def install_tray(
 def uninstall_tray(host: TrayHost, layout: TrayLayout) -> int:
     """Stop any running copy, remove the task and shortcut; keep the data folder."""
     lnk = shortcut_path(host.app_data, layout.display_name)
-    if has_link_under(host.app_data, lnk):
-        return _error(
-            host,
-            f"shortcut path or an ancestor is a symbolic link or reparse point: {lnk}",
-        )
+    try:
+        if has_link_under(host.app_data, lnk):
+            msg = f"shortcut or an ancestor is a symbolic link or reparse point: {lnk}"
+            return _error(host, msg)
+    except OSError as error:
+        return _error(host, error)
     reading = host.scheduler.read(layout.job_name)
     failure = unreadable(host.scheduler, reading)
     if failure is not None:

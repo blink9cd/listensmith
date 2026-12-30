@@ -213,4 +213,45 @@ final class QueueAndStatusTests: XCTestCase {
     )
     XCTAssertEqual(result, .failed(reason: "non-loopback host refused"))
   }
+
+  func testQueueStoreRefusesEntryExceedingMaxEntryBytesWhileReadAllowsEnvelopeCap() throws {
+    let dir = try makeTempDir()
+    let queueStore = QueueStore(
+      queueDir: dir.appendingPathComponent("queue"),
+      refusedDir: dir.appendingPathComponent("refused")
+    )
+    let largeTitle = String(repeating: "a", count: QueueStore.maxEntryBytes + 100)
+    let episode = EpisodeRow(
+      uuid: "ep-big",
+      storeTrackId: 1_000_808_332_992,
+      guid: "guid-big",
+      episodeTitle: largeTitle,
+      showTitle: "Show 1",
+      author: "Author 1",
+      durationSeconds: 1800,
+      playheadSeconds: 60,
+      playState: 1,
+      playCount: 0,
+      manuallySet: false,
+      lastDatePlayedUnix: 1_750_000_100,
+      episodeArtworkTemplate: nil,
+      podcastImageUrl: nil
+    )
+    let bigPlay = ClosedPlay(
+      episode: episode,
+      playId: "11111111-2222-4333-8444-555555555555",
+      piece: 1,
+      listenedAt: 1_750_000_100,
+      durationPlayedMs: 60_000,
+      isLive: true
+    )
+    let outcome = try queueStore.enqueue(bigPlay, version: "0.1.0")
+    guard case .refused(let refusedURL) = outcome else {
+      return XCTFail("expected entry over maxEntryBytes to be refused")
+    }
+    XCTAssertEqual(try queueStore.queueDepth(), 0)
+    XCTAssertEqual(try queueStore.refusedCount(), 1)
+    let onDisk = try queueStore.read(refusedURL)
+    XCTAssertLessThanOrEqual(onDisk.count, QueueStore.maxRecordBytes)
+  }
 }

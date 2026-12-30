@@ -1,7 +1,7 @@
 {
   "version": 2,
   "dependencies": {
-    "net10.0-windows7.0": {
+    "net10.0-windows10.0.19041": {
       "H.NotifyIcon.Wpf": {
         "type": "Direct",
         "requested": "[2.4.1, 2.4.1]",
@@ -66,8 +66,7 @@
         "resolved": "14.4.0",
         "contentHash": "aCTnOq64m3ND/oNnvO5b8rB2/DEZLXdtFkZ6gHloDu/hMQ8jxgNQ5PPsLjrgkbwY/alzswkYeGq58hKlLbeItw==",
         "dependencies": {
-          "HarfBuzzSharp.NativeAssets.Win32": "14.4.0",
-          "HarfBuzzSharp.NativeAssets.macOS": "14.4.0"
+          "HarfBuzzSharp.NativeAssets.Win32": "14.4.0"
         }
       },
       "HarfBuzzSharp.NativeAssets.Linux": {
@@ -95,14 +94,8 @@
         "resolved": "4.151.1",
         "contentHash": "FNlVsGZ9to3o9pObVqhIZanHjUGOoPb/Zxk5svCSLMJnKwxPKV7sIJrjs9BpB/jF3j9OdsaMOb4cfwSJbjueSw==",
         "dependencies": {
-          "SkiaSharp.NativeAssets.Win32": "4.151.1",
-          "SkiaSharp.NativeAssets.macOS": "4.151.1"
+          "SkiaSharp.NativeAssets.Win32": "4.151.1"
         }
-      },
-      "SkiaSharp.NativeAssets.macOS": {
-        "type": "Transitive",
-        "resolved": "4.151.1",
-        "contentHash": "nLXwdhi0oB7pqqNLbSOLX+FIZQOMAU/yFPspzcDTJjTmPbMWyp0JWyeVj8sFJ/cweurEfT0J/lvfgdXX2EFHXA=="
       },
       "SkiaSharp.NativeAssets.Win32": {
         "type": "Transitive",
@@ -156,7 +149,7 @@
         "type": "Project"
       }
     },
-    "net10.0-windows7.0/win-x64": {
+    "net10.0-windows10.0.19041/win-x64": {
       "Microsoft.Web.WebView2": {
         "type": "Direct",
         "requested": "[1.0.4402.50, 1.0.4402.50]",
@@ -177,11 +170,6 @@
         "type": "Transitive",
         "resolved": "14.4.0",
         "contentHash": "xoxO8vsCRz2A1LJW5zgxEbWBt4DWcR1inMXtVCtytEdSVVPatkMJsHw+5F0Dop+GeZDowdbQ1Ou6n1cmjGgxaw=="
-      },
-      "SkiaSharp.NativeAssets.macOS": {
-        "type": "Transitive",
-        "resolved": "4.151.1",
-        "contentHash": "nLXwdhi0oB7pqqNLbSOLX+FIZQOMAU/yFPspzcDTJjTmPbMWyp0JWyeVj8sFJ/cweurEfT0J/lvfgdXX2EFHXA=="
       },
       "SkiaSharp.NativeAssets.Win32": {
         "type": "Transitive",

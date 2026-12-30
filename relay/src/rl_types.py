@@ -20,7 +20,7 @@ ContentType = Literal["image/jpeg", "image/png", "image/webp"]
 #: How much lyrics a track has, as a `now` event names it.
 LyricsKind = Literal["timed", "untimed", "none"]
 #: The furthest either lyrics offset moves the stamps, in ms: an `.lrc`'s `[offset:]`
-#: tag and the saved nudge are each clamped to this many either way (item 46).
+#: tag and the saved nudge are each clamped to this many either way.
 OFFSET_LIMIT_MS: Final = 60_000
 
 
@@ -222,7 +222,7 @@ def view_json(view: View) -> dict[str, object]:
     Every view, idle too, also carries `ended`. Keys whose value is None are omitted, so
     a view without track info carries no key, and one without a record no track.
     `lyrics_offset_ms` is carried only when the track's saved nudge is not 0: a client
-    reads a missing one as 0 (item 46), and every view sample stays as it was. `album`
+    reads a missing one as 0, and every view sample stays as it was. `album`
     and `song` are each carried only when true, as the page reads a missing one as false
     (item 28).
     """

@@ -182,12 +182,7 @@ public enum SetupDoctor {
 
   /// Parse an http or https URL with a non-empty host, normalizing a trailing slash.
   private static func parsedRelayURL(_ text: String) -> URL? {
-    guard let components = URLComponents(string: text),
-      let scheme = components.scheme, ["http", "https"].contains(scheme),
-      let host = components.host, !host.isEmpty
-    else { return nil }
-    let normalized = text.hasSuffix("/") ? text : text + "/"
-    return URL(string: normalized)
+    MonitorSettings.normalizeRelayURL(text)
   }
 
   /// Preflight check for a required absolute file path.

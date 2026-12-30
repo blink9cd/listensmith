@@ -114,7 +114,7 @@ def when_free(
 def restore_backup(backup: Path, install_dir: Path, err: TextIO) -> None:
     """Restore ``backup`` to ``install_dir`` after a failed cutover."""
     try:
-        if install_dir.exists() and not is_link_if_present(install_dir):
+        if os.path.lexists(install_dir) and not is_link_if_present(install_dir):
             rmtree_no_junctions(install_dir)
         backup.rename(install_dir)
     except OSError as error:
@@ -154,10 +154,10 @@ def swap_in(
 
     Returns True when a previous install was saved in ``backup_dir``.
     """
-    if backup_dir.exists():
+    if os.path.lexists(backup_dir):
         rmtree_no_junctions(backup_dir)
     has_backup = False
-    if install_dir.exists():
+    if os.path.lexists(install_dir):
         when_free(partial(install_dir.rename, backup_dir), clock, sleep)
         has_backup = True
     try:

@@ -12,10 +12,10 @@ private func judged(_ tool: Tool, _ outcome: CommandOutcome) throws -> HealthRow
   try #require(HealthJudge.answer(for: tool, outcome: outcome))
 }
 
-@Test func theSixToolsComeInTheMenusOrder() {
+@Test func theSevenToolsComeInTheMenusOrder() {
   #expect(
     Tool.allCases.map(\.displayName) == [
-      "Scrobbler", "Spotify", "Podcasts", "Relay", "Store", "Linernotes",
+      "Scrobbler", "Apple Music", "Spotify", "Podcasts", "Relay", "Store", "Linernotes",
     ])
 }
 
@@ -52,7 +52,9 @@ private func judged(_ tool: Tool, _ outcome: CommandOutcome) throws -> HealthRow
   #expect(
     Sample.settings.statusCommands.map(\.tool) == [.scrobbler, .relay, .store, .linernotes])
   #expect(
-    Sample.settings.statusCommands(spotifyInstalled: true, podcastsInstalled: true).map(\.tool)
+    Sample.settings.statusCommands(
+      appleMusicInstalled: true, spotifyInstalled: true, podcastsInstalled: true
+    ).map(\.tool)
       == Tool.allCases)
 }
 
@@ -145,7 +147,7 @@ private func judged(_ tool: Tool, _ outcome: CommandOutcome) throws -> HealthRow
   board.record(
     try judged(.linernotes, .exited(code: 1, output: output, errorTail: "")))
   #expect(board.needsAttention(Acknowledgments()))
-  #expect(board.rows.map(\.light) == [.good, .good, .good, .good, .good, .attention])
+  #expect(board.rows.map(\.light) == [.good, .good, .good, .good, .good, .good, .attention])
 }
 
 @Test func aRowThatCannotJudgeLightsTheDot() throws {
@@ -163,14 +165,16 @@ private func judged(_ tool: Tool, _ outcome: CommandOutcome) throws -> HealthRow
   board.record(try judged(.relay, .couldNotStart("gone")))
   let sections = board.sections
   #expect(
-    sections.map(\.title) == ["Scrobbler", "Spotify", "Podcasts", "Relay", "Store", "Linernotes"])
-  let store = sections[4]
+    sections.map(\.title) == [
+      "Scrobbler", "Apple Music", "Spotify", "Podcasts", "Relay", "Store", "Linernotes",
+    ])
+  let store = sections[5]
   #expect(store.verdict == "needs attention")
   #expect(store.light == .attention)
   #expect(store.rows == [StatusRow(label: "listens", value: "1200")])
   #expect(store.reasons == ["queue has 3 waiting"])
   #expect(store.problem == nil)
-  let relay = sections[3]
+  let relay = sections[4]
   #expect(relay.verdict == HealthText.cannotJudge)
   #expect(relay.rows.isEmpty)
   #expect(relay.reasons.isEmpty)
@@ -187,6 +191,6 @@ private func judged(_ tool: Tool, _ outcome: CommandOutcome) throws -> HealthRow
   let output = Sample.status("store", exit: 1, summary: reason)
   board.record(
     try judged(.store, .exited(code: 1, output: output, errorTail: "")))
-  #expect(board.sections[4].reasonLines == ["• " + reason])
-  #expect(board.sections[3].reasonLines.isEmpty)
+  #expect(board.sections[5].reasonLines == ["• " + reason])
+  #expect(board.sections[4].reasonLines.isEmpty)
 }

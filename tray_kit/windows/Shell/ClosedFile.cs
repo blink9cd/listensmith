@@ -57,9 +57,28 @@ internal static class ClosedFile
             }
 
             // Moving a finished file into place means that a starting tray never reads half a record.
-            string temporaryPath = recordPath + TemporarySuffix;
-            WriteNewFile(temporaryPath, ClosedRecord.Format(signInTime));
-            File.Move(temporaryPath, recordPath, overwrite: true);
+            string temporaryPath = $"{recordPath}.{Guid.NewGuid():N}{TemporarySuffix}";
+            bool moved = false;
+            try
+            {
+                WriteNewFile(temporaryPath, ClosedRecord.Format(signInTime));
+                File.Move(temporaryPath, recordPath, overwrite: true);
+                moved = true;
+            }
+            finally
+            {
+                if (!moved)
+                {
+                    try
+                    {
+                        File.Delete(temporaryPath);
+                    }
+                    catch (Exception ex) when (IsFileFailure(ex))
+                    {
+                        // Best-effort temp cleanup.
+                    }
+                }
+            }
         }
         catch (Exception ex) when (IsFileFailure(ex))
         {
@@ -67,13 +86,12 @@ internal static class ClosedFile
         }
     }
 
-    // Deleting removes a link itself, and creating the file new refuses one put back in between, so the
-    // write never lands in a file that a link names.
+    // Creating a uniquely named file with CreateNew refuses any pre-planted link at that name.
     private static void WriteNewFile(string path, string text)
     {
-        File.Delete(path);
         using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(Encoding.ASCII.GetBytes(text));
+        stream.Flush(flushToDisk: true);
     }
 
     // A path that does not name one file gives no record: a relative one would put it in the current

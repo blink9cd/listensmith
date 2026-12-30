@@ -1,31 +1,22 @@
-/* The live page: tiles in a grid, one per cell of the device's setup, by
-   default the Cover tile (the art, its timer, and the caption) beside the
-   Lyrics tile. Every
-   size is a clamp() of the viewport, so a smaller dedicated screen keeps the
-   same layout at a smaller scale. render.js sets the root's step-* and
-   state-* classes, and tiles.js its shape-* class and a section.tile per
-   tile. The page writes two custom properties: --lyrics-shift
-   (lyrics_pane.js: the offset that puts the current line at the anchor, a
-   third down the pane) and --progress (timer.js: the time bar's share
-   played). Idle draws the cover wall instead, sized and timed by its own
-   custom properties (below). The views inside the tiles are styled in
-   views.css, which index.html links after this file. */
+/* The live page: tiles in a grid, one per cell of the device's setup (default:
+   Cover beside Lyrics). Sizes use viewport clamps so smaller screens keep the
+   same layout at a smaller scale. render.js sets step-* and state-* classes,
+   tiles.js sets shape-* and section.tile, lyrics_pane.js sets --lyrics-shift,
+   and timer.js sets --progress. Views inside tiles are styled in views.css. */
 
 :root {
-  --ink: #f4efe6;
-  --ink-dim: #b0aba2;
-  /* The icon's light copper: the guitar's own top stop. */
-  --accent: #f7b98f;
-  --ground: #0b0b0d;
-  --tile: #1b1b20;
-  --art-glow: rgb(247 185 143 / 18%);
-  --ambient-1: rgb(247 185 143 / 10%);
-  --ambient-2: rgb(140 135 127 / 8%);
-  --ambient-3: rgb(27 27 32 / 18%);
+  --ink: #f8f5ee;
+  /* Cool slate matching Recap/Studio, lightened slightly to keep >= 4.5:1 over adaptive tiles. */
+  --ink-dim: #a3b1c6;
+  --accent: #fbbf24;
+  --ground: #0b0d14;
+  --tile: #141826;
+  --art-glow: rgb(251 191 36 / 18%);
+  --ambient-1: rgb(251 191 36 / 10%);
+  --ambient-2: rgb(148 163 184 / 8%);
+  --ambient-3: rgb(20 24 38 / 22%);
   --gap: clamp(0.75rem, 2.5vw, 2.5rem);
-  /* A timed line's size; the end mark shares it, the intro mark is 3 times it. */
   --line-font: clamp(1.1rem, 2.8vw, 2.4rem);
-  /* The timer's type, wherever it is drawn (under the cover, in a footer). */
   --time-font: clamp(0.75rem, 1.2vw, 1rem);
   --time-line: 1.25;
   --time-gap: clamp(0.2rem, 0.5vw, 0.4rem);
@@ -35,7 +26,12 @@ html,
 body {
   margin: 0;
   height: 100%;
-  background: var(--ground);
+  background-color: var(--ground);
+  background-image: radial-gradient(
+    circle at 12% 0%,
+    #1f1635 0%,
+    var(--ground) 52%
+  );
   color: var(--ink);
   font-family:
     system-ui,
@@ -47,13 +43,10 @@ body {
     color 0.8s ease;
 }
 
-/* Visible only when main.js never ran: the page was opened from a file. */
+/* Visible only when opened directly from disk (file://), where this
+   root-relative stylesheet never loads. On HTTP loads the render-blocking
+   stylesheet hides it before first paint so it never flashes. */
 .served-note {
-  margin: var(--gap);
-  font-size: clamp(1rem, 2vw, 1.5rem);
-}
-
-.served-note[hidden] {
   display: none;
 }
 
@@ -167,15 +160,8 @@ body {
   padding: 0;
 }
 
-/* The layouts (tiles.js puts one on the root, and the picker on
-   its drawing of the cells): One fills the screen; Two, Three, and Four
-   split it into even halves both ways, Four two by two on any screen. Two
-   and Three turn with the screen: on a wide one Two is side by side and
-   Three's first cell the left half beside two quarters; on an upright one
-   Two is one above the other and Three's first cell the top half over two
-   quarters. No layout changes for a small screen. The first-cell
-   rules name both the tile and the picker's cell button, so the picker's
-   drawing of Three follows them too. */
+/* Layouts (tiles.js on root, picker on its cell grid): One fills the screen;
+   Two/Three/Four split evenly; Two and Three follow screen orientation. */
 .shape-one {
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
@@ -255,17 +241,8 @@ body {
   stroke-linejoin: round;
 }
 
-/* The cover wall, idle's screen: one square tile per recently played album,
-   up to twelve, as large as fit the screen, in centered rows (the last row
-   centered too) over the dark page, newest at the top left, with a caption
-   for the last listen over its foot. wall_pane.js sets the wall's
-   --wall-drift-px, the grid's --wall-tile (the tile's side), --wall-gap, and
-   --wall-width (a full row: the tiles and the gaps between them, so each row
-   wraps after the grid's column count), and the drift's --wall-drift-period
-   and --wall-drift-delay (its phase on the page's clock, so a rebuilt wall
-   carries on where the last one was). The grid overhangs each edge by the
-   drift's reach and is held to a row's width by max-width; with both insets
-   set, auto inline margins center it. */
+/* Cover wall (idle): up to 12 recent album squares, centered rows, newest top
+   left, with last-listen caption. wall_pane.js sets --wall-* custom props. */
 .wall {
   position: relative;
   height: 100%;
@@ -403,7 +380,7 @@ body {
   height: 36%;
   border-radius: 50%;
   object-fit: cover;
-  box-shadow: 0 0 0 2px #0b0b0d;
+  box-shadow: 0 0 0 2px var(--ground);
   transform: translate(-50%, -50%);
 }
 
@@ -479,7 +456,7 @@ body {
    keeping its contrast. */
 .wall-ago,
 .wall-artist {
-  color: rgb(244 239 230 / 72%);
+  color: rgb(248 245 238 / 72%);
 }
 
 .wall-ago {

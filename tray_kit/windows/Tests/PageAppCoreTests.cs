@@ -274,9 +274,10 @@ public sealed class PageAppCoreTests
     [InlineData("sync-window", true)]
     [InlineData("open-secret-sheet", true)]
     [InlineData("secret-status", true)]
+    [InlineData("render-pdf", true)]
     [InlineData("run-scan", false)]
     [InlineData("", false)]
-    public void PageAppMessage_IsNativeAction_matches_thirteen_reserved_names(string action, bool expected)
+    public void PageAppMessage_IsNativeAction_matches_fourteen_reserved_names(string action, bool expected)
     {
         Assert.Equal(expected, PageAppMessage.IsNativeAction(action));
     }

@@ -213,6 +213,38 @@ public sealed class PlayerClassifierTests
     }
 
     [Fact]
+    public void Classify_PreservesUnderscoresInExeNamesAndStripsOnlyMsixPublisherSuffix()
+    {
+        PlayerClassifier classifier = new(
+            MakeConfig(
+                allowed:
+                [
+                    new PlayerRule("my_music_player.exe", null),
+                    new PlayerRule("My_Vendor.MusicApp", "Vendor Music"),
+                ]));
+
+        PlayerDecision exeWithUnderscore = classifier.Classify("my_music_player.exe", MediaKind.Music);
+        PlayerDecision unknownExeWithUnderscore = classifier.Classify("other_player_x64.exe", MediaKind.Music);
+        PlayerDecision exeWithBang = classifier.Classify("weird_app!v1.exe", MediaKind.Music);
+        PlayerDecision msixWithUnderscoreInName = classifier.Classify("My_Vendor.MusicApp_zpdnekdrzrea0!App", MediaKind.Music);
+
+        Assert.Equal(PlayerBucket.Allowed, exeWithUnderscore.Bucket);
+        Assert.Equal("my_music_player.exe", exeWithUnderscore.NormalizedAppId);
+        Assert.Equal("my_music_player", exeWithUnderscore.DisplayName);
+
+        Assert.Equal(PlayerBucket.Unknown, unknownExeWithUnderscore.Bucket);
+        Assert.Equal("other_player_x64.exe", unknownExeWithUnderscore.NormalizedAppId);
+        Assert.Equal("other_player_x64", unknownExeWithUnderscore.DisplayName);
+
+        Assert.Equal(PlayerBucket.Unknown, exeWithBang.Bucket);
+        Assert.Equal("weird_app!v1.exe", exeWithBang.NormalizedAppId);
+
+        Assert.Equal(PlayerBucket.Allowed, msixWithUnderscoreInName.Bucket);
+        Assert.Equal("My_Vendor.MusicApp", msixWithUnderscoreInName.NormalizedAppId);
+        Assert.Equal("Vendor Music", msixWithUnderscoreInName.DisplayName);
+    }
+
+    [Fact]
     public void Models_CanBeInstantiatedWithExpectedProperties()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;

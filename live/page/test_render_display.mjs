@@ -51,6 +51,7 @@ test("display preferences toggle pref-* classes on root, defaulting to DEFAULT_D
       karaokeFill: true,
       focusLyrics: true,
       visualStats: false,
+      mediaFilter: "both",
     },
   });
   assert.equal(root.classList.contains("pref-adaptive"), false);
@@ -84,6 +85,7 @@ test("toggling pref-karaoke and pref-focus preserves existing .tile and .lyrics-
       karaokeFill: true,
       focusLyrics: true,
       visualStats: true,
+      mediaFilter: "both",
     },
   });
   assert.equal(root.classList.contains("pref-karaoke"), true);

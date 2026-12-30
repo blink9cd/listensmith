@@ -21,9 +21,11 @@
  * @property {string | null} artworkUrl
  * @property {number} position
  * @property {number | null} duration
+ * @property {number} playbackRate
  */
 
 const YTM_ORIGIN = "https://music.youtube.com";
+const MAX_PLAYBACK_RATE = 16;
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 const SIZE_TOKEN_PATTERN = /^(\d+)x(\d+)$/i;
 const MIN_ARTWORK_URL_LENGTH = 10;
@@ -55,6 +57,9 @@ function videoIdFromUrl(candidate) {
   try {
     parsed = new URL(candidate, YTM_ORIGIN);
   } catch {
+    return null;
+  }
+  if (parsed.origin !== YTM_ORIGIN) {
     return null;
   }
   const value = parsed.searchParams.get("v");
@@ -202,6 +207,12 @@ export function normalizeSnapshot(raw) {
     raw.duration > 0
       ? raw.duration
       : null;
+  const playbackRate =
+    typeof raw.playbackRate === "number" &&
+    Number.isFinite(raw.playbackRate) &&
+    raw.playbackRate > 0
+      ? Math.min(raw.playbackRate, MAX_PLAYBACK_RATE)
+      : 1.0;
 
   return {
     isAd: false,
@@ -215,5 +226,6 @@ export function normalizeSnapshot(raw) {
     artworkUrl: pickArtworkUrl(raw.artwork),
     position,
     duration,
+    playbackRate,
   };
 }

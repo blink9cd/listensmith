@@ -37,10 +37,9 @@ import Testing
   #expect(MenuItemKind.quit.shortcut == "q")
 }
 
-/// Settings is the kit's in-place disclosure: it keeps the menu open; every other
-/// item closes it first.
-@Test func onlySettingsOpensInPlace() {
-  #expect(MenuItemKind.allCases.filter(\.opensInPlace) == [.settings])
+/// Every menu item closes the menu before acting or opening its window.
+@Test func noItemOpensInPlace() {
+  #expect(MenuItemKind.allCases.filter(\.opensInPlace).isEmpty)
 }
 
 @Test func theItemsFallIntoActionsThenStatusAndSettingsThenQuit() {

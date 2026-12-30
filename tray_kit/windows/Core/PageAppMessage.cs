@@ -35,6 +35,7 @@ public sealed record PageAppMessage(string Id, string Action, string RequestJson
             "sync-window",
             "open-secret-sheet",
             "secret-status",
+            "render-pdf",
         ],
         StringComparer.Ordinal);
 

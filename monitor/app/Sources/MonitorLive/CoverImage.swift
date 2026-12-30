@@ -14,15 +14,10 @@ final class CoverLoader: ObservableObject {
   /// The longest a cover load may take, in seconds; the relay is on this Mac.
   static let timeoutSeconds: Double = 10
 
-  /// The session every cover load shares: ephemeral, with no URL cache at all, so nothing
-  /// it fetches is written to disk.
-  static let session: URLSession = {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.urlCache = nil
-    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    configuration.timeoutIntervalForRequest = timeoutSeconds
-    return URLSession(configuration: configuration)
-  }()
+  /// The session every cover load shares: hardened ephemeral loopback configuration with no
+  /// proxies, cookies, credentials, or URL cache, so nothing fetched is written to disk.
+  static let session = URLSession(
+    configuration: BoundedRead.makeLoopbackConfiguration(requestTimeout: timeoutSeconds))
 
   /// The most of a cover read, in bytes: the relay's own cap on the art it serves,
   /// `rl_tags.MAX_ART_BYTES` (32 MiB), so no cover the relay sends is refused, while an

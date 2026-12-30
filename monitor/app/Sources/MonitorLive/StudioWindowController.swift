@@ -129,7 +129,9 @@ final class StudioWindowController {
       model.isStarting = false
       return
     }
-    let session = URLSession(configuration: .ephemeral)
+    let session = URLSession(
+      configuration: BoundedRead.makeLoopbackConfiguration(
+        requestTimeout: 1.0, resourceTimeout: 2.0))
     defer { session.invalidateAndCancel() }
 
     guard await awaitInFlightTermination(token: token) else { return }
@@ -299,13 +301,24 @@ extension StudioWindowController {
     model.reload(url: pageURL)
   }
 
+  private static let healthMaxBytes = 4096
+
+  /// Validate a Studio `/api/health` JSON body: requires `"ok": true`, non-empty `"version"`,
+  /// boolean `"store_exists"`, and non-negative integer `"play_count"`.
+  nonisolated static func isValidHealthPayload(_ data: Data) -> Bool {
+    guard let marker = try? JSONDecoder().decode(StudioHealthMarker.self, from: data) else {
+      return false
+    }
+    return marker.isOk && !marker.version.isEmpty && marker.playCount >= 0
+  }
+
   private func checkHealth(session: URLSession, url: URL) async -> Bool {
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 1.0
-    guard let (_, response) = try? await session.data(for: request),
-      let http = response as? HTTPURLResponse
-    else { return false }
-    return http.statusCode == 200
+    let request = URLRequest(
+      url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.0)
+    let outcome = await BoundedRead.body(
+      of: request, session: session, maxBytes: Self.healthMaxBytes)
+    guard case .fetched(let data) = outcome else { return false }
+    return Self.isValidHealthPayload(data)
   }
 
   private func installTerminateCleanup() {
@@ -334,5 +347,19 @@ extension StudioWindowController {
     created.center()
     created.contentView = NSHostingView(rootView: WebDockContentView(model: model))
     return created
+  }
+}
+
+private struct StudioHealthMarker: Decodable {
+  let isOk: Bool
+  let version: String
+  let storeExists: Bool
+  let playCount: Int
+
+  enum CodingKeys: String, CodingKey {
+    case isOk = "ok"
+    case version
+    case storeExists = "store_exists"
+    case playCount = "play_count"
   }
 }

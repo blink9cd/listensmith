@@ -412,7 +412,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
         self.send_json(HTTPStatus.OK, {"status": "ok"})
 
     def save_lyrics_offset(self) -> None:
-        """The write checks, then step the named track's lyrics nudge (item 46)."""
+        """The write checks, then step the named track's lyrics nudge."""
         body = self.guarded_body(rl_offsets.MAX_REQUEST_BYTES)
         if body is None:
             return
@@ -427,7 +427,7 @@ class RelayHandler(store_deadline.DeadlineHandler):
         self.answer_error(*_NUDGE_REFUSALS[outcome])
 
     def player_control(self) -> None:
-        """Run one Music.app playback command from the live page or Monitor (item 47)."""
+        """Run one Music.app playback command from the live page or Monitor."""
         rl_control.serve_control(self)
 
     # --- The reads -----------------------------------------------------------------

@@ -3,6 +3,13 @@ import Testing
 
 @testable import SpotifyCore
 
+private let validHexToken = String(repeating: "a1", count: 32)
+
+private func writePrivateFile(_ data: Data, to url: URL) throws {
+  try data.write(to: url)
+  try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+}
+
 private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("spotify-config-tests-\(UUID().uuidString)")
@@ -10,7 +17,7 @@ private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
   return (root, AdapterPaths(home: root))
 }
 
-@Test func configLoadsDefaultsValidatesPortsAndLoadsToken() throws {
+@Test func configLoadsDefaultsAndValidatesPorts() throws {
   let (root, paths) = try makeTempLayout()
   defer { try? FileManager.default.removeItem(at: root) }
 
@@ -31,14 +38,29 @@ private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
   #expect(custom.storePort == 48_001)
   #expect(custom.relayPort == 48_002)
 
-  // Out-of-bounds port fails validation.
+  // Out-of-bounds, privileged, or colliding ports fail validation.
   try Data(#"{"store_port": 0}"#.utf8).write(to: paths.configFile)
   #expect(throws: ConfigError.invalidPort(name: "store_port", value: 0)) {
     try AdapterConfig.load(from: paths.configFile)
   }
 
+  try Data(#"{"store_port": 80}"#.utf8).write(to: paths.configFile)
+  #expect(throws: ConfigError.invalidPort(name: "store_port", value: 80)) {
+    try AdapterConfig.load(from: paths.configFile)
+  }
+
   try Data(#"{"relay_port": 70000}"#.utf8).write(to: paths.configFile)
   #expect(throws: ConfigError.invalidPort(name: "relay_port", value: 70_000)) {
+    try AdapterConfig.load(from: paths.configFile)
+  }
+
+  try Data(#"{"store_port": 48001, "relay_port": 48001}"#.utf8).write(to: paths.configFile)
+  #expect(throws: ConfigError.invalidPort(name: "relay_port", value: 48_001)) {
+    try AdapterConfig.load(from: paths.configFile)
+  }
+
+  try Data(#"{"unexpected_key": 1}"#.utf8).write(to: paths.configFile)
+  #expect(throws: ConfigError.unknownKey("unexpected_key")) {
     try AdapterConfig.load(from: paths.configFile)
   }
 
@@ -51,6 +73,11 @@ private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
   #expect(throws: ConfigError.invalidConfigJSON) {
     try AdapterConfig.load(from: paths.configFile)
   }
+}
+
+@Test func configEnsuresDataDirectoriesAndLoadsToken() throws {
+  let (root, paths) = try makeTempLayout()
+  defer { try? FileManager.default.removeItem(at: root) }
 
   // ensureDataDirectories creates queue, refused, state, logs.
   try paths.ensureDataDirectories()
@@ -64,12 +91,18 @@ private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
   #expect(throws: ConfigError.missingToken) {
     try TokenLoader.load(from: paths.tokenFile)
   }
-  try Data("   \n".utf8).write(to: paths.tokenFile)
+  try FileManager.default.createDirectory(
+    at: paths.tokenFile.deletingLastPathComponent(),
+    withIntermediateDirectories: true
+  )
+  try writePrivateFile(Data("   \n".utf8), to: paths.tokenFile)
   #expect(throws: ConfigError.emptyToken) {
     try TokenLoader.load(from: paths.tokenFile)
   }
-  try Data("0123456789abcdef\n".utf8).write(to: paths.tokenFile)
-  #expect(try TokenLoader.load(from: paths.tokenFile) == "0123456789abcdef")
+  try writePrivateFile(Data("\(validHexToken)\n".utf8), to: paths.tokenFile)
+  #expect(try TokenLoader.load(from: paths.tokenFile) == validHexToken)
+  try writePrivateFile(Data(validHexToken.utf8), to: paths.tokenFile)
+  #expect(try TokenLoader.load(from: paths.tokenFile) == validHexToken)
 }
 
 @Test func statusStoreWritesSnakeCaseJsonAtomically() throws {
@@ -208,7 +241,7 @@ private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
   defer { try? FileManager.default.removeItem(at: root) }
 
   let realToken = root.appendingPathComponent("real-token")
-  try Data("valid-token\n".utf8).write(to: realToken)
+  try writePrivateFile(Data("\(validHexToken)\n".utf8), to: realToken)
   let symlinkToken = root.appendingPathComponent("link-token")
   try FileManager.default.createSymbolicLink(at: symlinkToken, withDestinationURL: realToken)
   #expect(throws: ConfigError.unreadableToken) {
@@ -221,21 +254,95 @@ private func makeTempLayout() throws -> (root: URL, paths: AdapterPaths) {
     try TokenLoader.load(from: dirAsToken)
   }
 
+  let openPermsToken = root.appendingPathComponent("open-token")
+  try Data("\(validHexToken)\n".utf8).write(to: openPermsToken)
+  try FileManager.default.setAttributes(
+    [.posixPermissions: 0o644], ofItemAtPath: openPermsToken.path)
+  #expect(throws: ConfigError.insecureToken) {
+    try TokenLoader.load(from: openPermsToken)
+  }
+
+  let badHexToken = root.appendingPathComponent("bad-hex-token")
+  for bad in [
+    "short", String(repeating: "A", count: 64), "\(validHexToken)\n\n", " \(validHexToken)",
+  ] {
+    try writePrivateFile(Data(bad.utf8), to: badHexToken)
+    #expect(throws: ConfigError.malformedToken) {
+      try TokenLoader.load(from: badHexToken)
+    }
+  }
+
   let oversizedToken = root.appendingPathComponent("big-token")
-  try Data(repeating: 0x61, count: TokenLoader.maxTokenBytes + 1).write(to: oversizedToken)
+  try writePrivateFile(
+    Data(repeating: 0x61, count: TokenLoader.maxTokenBytes + 1),
+    to: oversizedToken
+  )
   #expect(throws: ConfigError.tokenTooLarge(maxBytes: TokenLoader.maxTokenBytes)) {
     try TokenLoader.load(from: oversizedToken)
   }
 
   let badUtf8 = root.appendingPathComponent("bad-utf8-token")
-  try Data([0xFF, 0xFE, 0xFD]).write(to: badUtf8)
+  try writePrivateFile(Data([0xFF, 0xFE, 0xFD]), to: badUtf8)
   #expect(throws: ConfigError.unreadableToken) {
     try TokenLoader.load(from: badUtf8)
   }
 
   let zeroByteToken = root.appendingPathComponent("zero-byte-token")
-  try Data().write(to: zeroByteToken)
+  try writePrivateFile(Data(), to: zeroByteToken)
   #expect(throws: ConfigError.emptyToken) {
     try TokenLoader.load(from: zeroByteToken)
+  }
+}
+
+@Test func instanceLockAcquiresRefusesSecondHolderAndRefusesSymlink() throws {
+  let (root, paths) = try makeTempLayout()
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  guard case .acquired(let first) = InstanceLock.acquire(at: paths.lockFile) else {
+    Issue.record("expected initial lock acquisition to succeed")
+    return
+  }
+  withExtendedLifetime(first) {
+    guard case .held = InstanceLock.acquire(at: paths.lockFile) else {
+      Issue.record("expected second lock acquisition to report .held")
+      return
+    }
+  }
+
+  let linkLock = paths.stateDir.appendingPathComponent("link.lock")
+  try FileManager.default.createSymbolicLink(at: linkLock, withDestinationURL: paths.lockFile)
+  guard case .unopenable = InstanceLock.acquire(at: linkLock) else {
+    Issue.record("expected symlink lock acquisition to report .unopenable")
+    return
+  }
+
+  // Group-accessible lock file is refused.
+  let openLock = paths.stateDir.appendingPathComponent("group-readable.lock")
+  try Data().write(to: openLock)
+  try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: openLock.path)
+  guard case .unopenable = InstanceLock.acquire(at: openLock) else {
+    Issue.record("expected group-readable lock file to report .unopenable")
+    return
+  }
+
+  // Group-accessible parent directory and symlinked dataDir are refused.
+  let openDir = root.appendingPathComponent("open-dir", isDirectory: true)
+  try FileManager.default.createDirectory(at: openDir, withIntermediateDirectories: true)
+  try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: openDir.path)
+  guard case .unopenable = InstanceLock.acquire(at: openDir.appendingPathComponent("adapter.lock"))
+  else {
+    Issue.record("expected group-accessible parent dir to report .unopenable")
+    return
+  }
+
+  let symlinkedDataDir = root.appendingPathComponent("data-link")
+  try FileManager.default.createSymbolicLink(at: symlinkedDataDir, withDestinationURL: openDir)
+  let badPaths = AdapterPaths(
+    configFile: paths.configFile,
+    tokenFile: paths.tokenFile,
+    dataDir: symlinkedDataDir
+  )
+  #expect(throws: (any Error).self) {
+    try badPaths.ensureDataDirectories()
   }
 }

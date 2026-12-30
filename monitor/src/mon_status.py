@@ -50,6 +50,7 @@ import app_location
 import atomic_write
 import contract
 import mk_status
+import mon_apple_music
 import mon_layout
 import mon_podcasts
 import mon_spotify
@@ -144,7 +145,9 @@ def _read_settings(paths: Paths) -> bytes:
     ).data
 
 
-def check_settings(found: store_report.Found, paths: Paths) -> None:
+def check_settings(
+    found: store_report.Found, paths: Paths
+) -> mon_layout.Settings | None:
     """The settings' rows: missing, unreadable, refused, or naming a gone file."""
     try:
         settings = mon_layout.parse_settings(_read_settings(paths))
@@ -154,17 +157,17 @@ def check_settings(found: store_report.Found, paths: Paths) -> None:
             "missing",
             f"no settings at {paths.settings_file}; run monitor install",
         )
-        return
+        return None
     except OSError as error:
         found.row(
             "settings",
             "unreadable",
             f"the settings cannot be read ({type(error).__name__})",
         )
-        return
+        return None
     except mon_layout.SettingsError as error:
         found.row("settings", "refused", f"the settings are refused: {error}")
-        return
+        return None
     named: list[tuple[str, Path | None]] = [
         (key, getattr(settings, key)) for key in mon_layout.SETTINGS_FILE_KEYS
     ]
@@ -182,6 +185,69 @@ def check_settings(found: store_report.Found, paths: Paths) -> None:
     else:
         found.row("settings", "ok")
     found.row("relay", settings.relay_url)
+    return settings
+
+
+def check_apple_music(
+    found: store_report.Found,
+    host: Host,
+    layout: Layout,
+    settings: mon_layout.Settings | None,
+) -> None:
+    """Optional Apple Music adapter row; quiet when the adapter is not installed."""
+    if not mon_layout.apple_music_installed(host.home, layout):
+        return
+    if settings is None:
+        return
+    argv = mon_apple_music.status_argv(str(settings.python), str(settings.listensmith))
+    try:
+        done = host.run(argv, cwd=host.home, timeout=mon_apple_music.STATUS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        found.rows.append((mon_apple_music.TOOL_NAME, "timed out"))
+        found.reasons.append(
+            mk_status.Reason(
+                mk_status.CANNOT_JUDGE,
+                "apple-music status timed out",
+                timed_out=True,
+            )
+        )
+        return
+    except OSError as exc:
+        found.rows.append((mon_apple_music.TOOL_NAME, "unchecked"))
+        found.reasons.append(
+            mk_status.Reason(
+                mk_status.CANNOT_JUDGE,
+                f"apple-music status could not start ({type(exc).__name__})",
+            )
+        )
+        return
+    report, parse_error = mon_apple_music.parse_status_json(
+        done.stdout, done.returncode
+    )
+    if parse_error is not None or report is None:
+        found.rows.append((mon_apple_music.TOOL_NAME, "unreadable"))
+        found.reasons.append(
+            mk_status.Reason(
+                mk_status.CANNOT_JUDGE, f"apple-music status unreadable ({parse_error})"
+            )
+        )
+        return
+    if report.exit_code == 0:
+        found.row(mon_apple_music.TOOL_NAME, "ok")
+    elif report.exit_code == mon_apple_music.TIMED_OUT_EXIT_CODE:
+        found.rows.append((mon_apple_music.TOOL_NAME, "timed out"))
+        found.reasons.append(
+            mk_status.Reason(
+                mk_status.CANNOT_JUDGE,
+                "apple-music status timed out",
+                timed_out=True,
+            )
+        )
+    elif report.exit_code == 1:
+        found.row(mon_apple_music.TOOL_NAME, "needs attention", report.detail)
+    else:
+        found.rows.append((mon_apple_music.TOOL_NAME, "cannot judge"))
+        found.reasons.append(mk_status.Reason(mk_status.CANNOT_JUDGE, report.detail))
 
 
 def check_spotify(found: store_report.Found, home: Path, layout: Layout) -> None:
@@ -279,7 +345,8 @@ def gather_status(
     _carry(found, switch_rows, switch_reasons)
     check_agent(found, host, layout, switch_reasons)
     check_app(found, host, layout, paths)
-    check_settings(found, paths)
+    settings = check_settings(found, paths)
+    check_apple_music(found, host, layout, settings)
     check_spotify(found, host.home, layout)
     check_podcasts(found, host.home, layout)
     return mk_status.StatusReport(JSON_TOOL, tuple(found.rows), tuple(found.reasons))

@@ -67,13 +67,45 @@ public enum AppleScriptParser {
     return String(text[..<end])
   }
 
-  /// Returns `nil` for empty strings and AppleScript's `missing value` placeholder.
+  /// Unescapes `%1F` -> `\u{1F}` and `%25` -> `%` in a single pass, then returns `nil` for
+  /// empty strings and AppleScript's `missing value` placeholder.
   private static func cleanField(_ field: String) -> String? {
-    let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
+    let unescaped = unescapeField(field)
+    let trimmed = unescaped.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty || trimmed.lowercased() == missingValueToken {
       return nil
     }
     return trimmed
+  }
+
+  private static let unitSeparatorScalar = Unicode.Scalar(0x1F)!
+  private static let percentScalar = Unicode.Scalar("%")
+
+  private static func unescapeField(_ text: String) -> String {
+    guard text.unicodeScalars.contains(percentScalar) else { return text }
+    let scalars = Array(text.unicodeScalars)
+    var output = String.UnicodeScalarView()
+    output.reserveCapacity(scalars.count)
+    var index = 0
+    while index < scalars.count {
+      if scalars[index] == percentScalar, index + 2 < scalars.count {
+        let first = scalars[index + 1]
+        let second = scalars[index + 2]
+        if first == "1" && (second == "F" || second == "f") {
+          output.append(unitSeparatorScalar)
+          index += 3
+          continue
+        }
+        if first == "2" && second == "5" {
+          output.append(percentScalar)
+          index += 3
+          continue
+        }
+      }
+      output.append(scalars[index])
+      index += 1
+    }
+    return String(output)
   }
 
   private static func parseNonNegativeDouble(_ field: String) -> Double? {

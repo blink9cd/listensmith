@@ -1,8 +1,8 @@
 """Contract validation tests for JSON records emitted by extension/src/records.js.
 
 Validates sample `single` (with and without a YouTube video ID) and
-`playing_now` payloads built by records.js against
-projects/listensmith/contract/contract.py.
+`playing_now` payloads built by records.js against the ListenSmith contract
+validator (`../contract/contract.py`).
 """
 
 from __future__ import annotations

@@ -34,7 +34,7 @@ public enum TextCleaner {
   }
 
   private static func stripHTML(_ raw: String) -> String {
-    let bounded = raw.utf8.count > maxRawInputChars ? String(raw.prefix(maxRawInputChars)) : raw
+    let bounded = prefixUTF8(raw, maxBytes: maxRawInputChars)
     let withoutBlocks = bounded.replacingOccurrences(
       of: scriptStylePattern,
       with: "",
@@ -136,7 +136,7 @@ public enum TextCleaner {
     return trimmed.isEmpty ? nil : trimmed
   }
 
-  private static func truncateUTF8(_ text: String, maxBytes: Int) -> String? {
+  private static func prefixUTF8(_ text: String, maxBytes: Int) -> String {
     if text.utf8.count <= maxBytes {
       return text
     }
@@ -150,7 +150,12 @@ public enum TextCleaner {
       scalars.append(scalar)
       usedBytes += scalarBytes
     }
-    let truncated = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+    return String(scalars)
+  }
+
+  private static func truncateUTF8(_ text: String, maxBytes: Int) -> String? {
+    let truncated = prefixUTF8(text, maxBytes: maxBytes)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     return truncated.isEmpty ? nil : truncated
   }
 }

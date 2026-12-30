@@ -1,9 +1,9 @@
-"""The export's shape: listensmith alone, its folders at the root, the Scrobbler absent.
+"""The export's shape: listensmith alone, its folders at the root, sibling projects absent.
 
 `project_export` ships this project with its own folders (`icons/`, `live/`, `monitor/`,
-`relay/`) directly under the export root, beside `listensmith.py`, and without the
-Scrobbler's project. The tool must find that root, write and judge each listensmith
-output there, and skip the Scrobbler's, so the exported suite passes as this one does.
+`relay/`) directly under the export root, beside `listensmith.py`, and without sibling
+projects. The tool must find that root, write and judge each listensmith output there,
+and skip the sibling projects' outputs, so the exported suite passes as this one does.
 """
 
 from __future__ import annotations
@@ -23,11 +23,9 @@ import icons  # on sys.path once _ic_fixtures is imported
 
 #: The project's front module, which marks an export's root.
 _FRONT = "listensmith.py"
-#: The outputs of the other projects, the Scrobbler's two and lyricsmith's and tagsmith's
-#: three each, which an export of listensmith does not hold.
+#: The outputs of the sibling projects (lyricsmith, tagsmith, and albumsmith, three
+#: each), which an export of listensmith does not hold.
 _OTHERS = [
-    "projects/apple_music_toolbox/scrobbler/icon/app-icon.svg",
-    "projects/apple_music_toolbox/scrobbler/icon/app-icon-small.svg",
     "projects/lyricsmith/dock/icon/app-icon.svg",
     "projects/lyricsmith/dock/icon/app-icon-small.svg",
     "projects/tagsmith/dock/icon/app-icon.svg",
@@ -101,7 +99,7 @@ class ExportWriteTest(ExportCase):
         )
         self.assertFalse((self.root / "projects").exists())
 
-    def test_the_scrobbler_is_skipped_and_the_rest_is_current(self) -> None:
+    def test_sibling_projects_are_skipped_and_the_rest_is_current(self) -> None:
         ic_outputs.write_manifest(
             self.root, ic_outputs.write_all(self.root, run=self.recorder)
         )
@@ -117,4 +115,4 @@ class ExportWriteTest(ExportCase):
                     ["--mode", mode, "--root", str(self.root)], run=self.recorder
                 )
             self.assertEqual(icons.EXIT_OK, code, out.getvalue())
-        self.assertIn("icons: 12 current, 0 stale, 11 skipped", out.getvalue())
+        self.assertIn("icons: 14 current, 0 stale, 9 skipped", out.getvalue())

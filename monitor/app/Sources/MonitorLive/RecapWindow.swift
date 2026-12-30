@@ -3,6 +3,7 @@
 //
 // Excluded from coverage as a real-host seam: AppKit, SwiftUI, and WebKit only.
 import AppKit
+import Darwin
 import Foundation
 import MonitorCore
 import SwiftUI
@@ -143,8 +144,13 @@ struct RecapView: View {
       statusMessage = "Monitor settings are not loaded yet. Open Setup & Doctor first."
       return
     }
+    guard let fallbackDirectory = Self.privateRecapDirectory() else {
+      statusIsError = true
+      statusMessage = "Could not prepare private recap directory."
+      return
+    }
     switch RecapCommands.command(
-      settings: settings, draft: draft, fallbackDirectory: NSTemporaryDirectory()
+      settings: settings, draft: draft, fallbackDirectory: fallbackDirectory
     ) {
     case .failure(let error):
       statusIsError = true
@@ -176,8 +182,60 @@ struct RecapView: View {
     }
   }
 
+  /// Maximum generated recap file size read back into the in-app viewer (16 MiB).
+  private static let maxRecapBytes = 16 * 1024 * 1024
+
+  /// Prepare and verify an owner-only (`0700`) private recap directory under `Layout.dataDir`,
+  /// avoiding the shared `NSTemporaryDirectory()`.
+  private static func privateRecapDirectory() -> String? {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent(Layout.dataDir, isDirectory: true)
+      .appendingPathComponent("recap", isDirectory: true)
+    do {
+      try FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: true,
+        attributes: [.posixPermissions: NSNumber(value: Int16(0o700))])
+    } catch {
+      return nil
+    }
+    switch SettingsFileStore.openPrivateDirectory(at: dir) {
+    case .success(let dirFd):
+      close(dirFd)
+      return dir.path
+    case .failure:
+      return nil
+    }
+  }
+
+  /// Read a regular UTF-8 file without following symlinks, bounded to `maxBytes`.
+  private static func readGeneratedUTF8(atPath path: String, maxBytes: Int) -> String? {
+    let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else { return nil }
+    defer { close(descriptor) }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+      return nil
+    }
+    var data = Data()
+    var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+    while true {
+      let count = chunk.withUnsafeMutableBytes { rawBuffer -> Int in
+        guard let base = rawBuffer.baseAddress else { return -1 }
+        return read(descriptor, base, rawBuffer.count)
+      }
+      if count == 0 { break }
+      if count < 0 {
+        if errno == EINTR { continue }
+        return nil
+      }
+      if data.count + count > maxBytes { return nil }
+      data.append(contentsOf: chunk[0..<count])
+    }
+    return String(bytes: data, encoding: .utf8)
+  }
+
   private func loadGeneratedFile(path: String, format: RecapFormat) {
-    guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
+    guard let content = Self.readGeneratedUTF8(atPath: path, maxBytes: Self.maxRecapBytes) else {
       statusIsError = true
       statusMessage = "Saved to \(path), but could not read it back for in-app display."
       return

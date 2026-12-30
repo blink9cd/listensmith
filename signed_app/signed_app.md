@@ -4,8 +4,12 @@ The generic steps behind a small signed macOS app built from a Swift package and
 under launchd: build it, assemble its `.app` bundle, sign and verify it, and put it in
 place. It is a shared library with no command line, like `launchd_agent`; an app's own
 CLI supplies its names, its package, its folders, and its messages, and calls these
-steps. The relay calls it ([`relay.md`](../relay/relay.md)): its Listensmith Relay.app is
-a signed copy of the interpreter rather than a Swift build.
+steps. The relay ([`relay.md`](../relay/relay.md)), Monitor
+([`monitor.md`](../monitor/monitor.md)), Apple Music adapter
+([`apple_music_adapter.md`](../apple_music_adapter/apple_music_adapter.md)), Spotify
+adapter ([`spotify_adapter.md`](../spotify_adapter/spotify_adapter.md)), and Podcasts
+adapter ([`podcasts_adapter.md`](../podcasts_adapter/podcasts_adapter.md)) call it to
+bundle, sign, and install their macOS apps.
 
 ## Why a library
 

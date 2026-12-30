@@ -33,13 +33,13 @@ On a fresh install the token is empty and playback reporting stays idle (nothing
 The playback engine (`extension/src/engine.js`) mirrors ListenSmith's scrobbler rules:
 
 - **Minimum heard threshold**: a closed play emits a `single` listen only when `heardSeconds > 2.0`.
-- **Scrub tolerance**: position jumps that diverge from elapsed wall time by more than `1.5` seconds earn zero credit and emit a fresh `playing_now` update.
+- **Scrub tolerance and playback rate**: expected position advance scales with the active `playbackRate` (`elapsed * playbackRate`); position jumps that diverge by more than `1.5` seconds earn zero credit and emit a fresh `playing_now` update. Non-1.0 playback speeds are reported via `ls_rate` on `playing_now` records, and changing speed emits an immediate `playing_now` update.
 - **Repeat detection**: seeking back into the first `3.0` seconds after playing past `3.0` seconds closes the current play and opens a new play.
-- **Pause and sleep split**: resuming after a pause or sleep gap of at least `1800` seconds (30 minutes) closes the previous piece and starts the next `ls_piece` under the same `ls_play_id` (rolling over to a fresh UUID after piece `999`).
+- **Pause and sleep split**: resuming after a pause or sleep gap of at least `1800` seconds (30 minutes) closes the previous piece and starts the next `ls_piece` under the same `ls_play_id` (rolling over to a fresh UUID after piece `999`). Resuming from an initial pause (or a snippet with `heardSeconds <= 2.0`) keeps `ls_piece` at `1` instead of skipping piece 1.
 - **Heartbeats**: while playing continuously, `playing_now` heartbeats emit every `30` seconds.
-- **Ads**: while `#movie_player` or `.html5-video-player` carries `.ad-showing`, ad playback is ignored and any open track is paused until content resumes.
+- **Ads**: while `#movie_player` or `.html5-video-player` carries `.ad-showing`, ad playback is ignored and any actively playing track emits a `paused` `playing_now` update and pauses accumulation until content resumes.
 - **Multi-tab behavior**: non-playing or ad snapshots from background tabs are ignored; a playing snapshot in another tab closes the previous play and takes over.
-- **Disabling and closing tabs**: disabling the extension or closing the active tab closes any open play, queues a `single` listen if `heardSeconds > 2.0`, and immediately posts `stopped` to `relay`. Disabling also pauses queue draining until re-enabled.
+- **Disabling, clearing the token, and closing tabs**: disabling the extension, clearing the token, or closing the active tab closes any open play, queues a `single` listen if `heardSeconds > 2.0`, and immediately posts `stopped` to `relay`. Disabling also pauses queue draining until re-enabled.
 - **Offline queue**: `single` listens are stored in `chrome.storage.local` (up to `500` pending and `50` refused entries). `400` and `413` responses move the entry to `refused`; transient errors retry with escalating backoff (`5s`, `15s`, `60s`, `300s`) and a 1-minute `chrome.alarms` drain cycle.
 
 ## MV3 Permissions
@@ -60,7 +60,7 @@ npm run check
 npm test
 ```
 
-Run the Python contract test that validates sample JSON records emitted by `extension/src/records.js` against `contract/contract.py`:
+Run the Python contract test that validates sample JSON records emitted by `extension/src/records.js` against the ListenSmith contract validator (`../contract/contract.py`):
 
 ```bash
 python -m unittest test_ytm_adapter.py
@@ -76,4 +76,4 @@ Prerequisites: Playwright and Chromium installed in the active Python environmen
 python smoke/smoke_chromium.py
 ```
 
-Named options (`--extension`, `--timeout`) and exit codes are documented in `smoke/smoke_chromium.md` and `python smoke/smoke_chromium.py --help`. The smoke script launches full Chromium (`channel="chromium"`, `--load-extension`), starts local loopback stub `store` and `relay` servers, configures the extension through `extension/options.html` (including **Test connection**), drives a routed local YouTube Music fixture with `.ad-showing` toggling (zero external network), and validates every captured `playing_now` and `single` payload against `contract/contract.py`.
+Named options (`--extension`, `--timeout`) and exit codes are documented in `smoke/smoke_chromium.md` and `python smoke/smoke_chromium.py --help`. The smoke script launches full Chromium (`channel="chromium"`, `--load-extension`), starts local loopback stub `store` and `relay` servers, configures the extension through `extension/options.html` (including **Test connection**), drives a routed local YouTube Music fixture with `.ad-showing` toggling (zero external network), and validates every captured `playing_now` and `single` payload against the ListenSmith contract validator (`../contract/contract.py`).

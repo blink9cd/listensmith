@@ -230,10 +230,10 @@ func noLyricsShowsANoteThenAMark(ended: Bool, mark: LyricMark) {
   #expect(MenuText.nothingPlaying == "Nothing playing")
 }
 
-/// Settings opens in place now, as the other trays' does, so its title drops the ellipsis a
-/// window-opening item carries.
+/// Settings opens its own window, so its title carries an ellipsis like every other
+/// window-opening item.
 @Test func thePreferencesItemReadsAsPlaced() {
-  #expect(MenuText.preferencesItem == "Settings")
+  #expect(MenuText.preferencesItem == "Settings…")
 }
 
 // MARK: regression

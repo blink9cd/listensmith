@@ -2,14 +2,16 @@
 // Monitor Setup & Doctor Services tab.
 import Foundation
 
-/// The six Listensmith services managed from the Services tab.
+/// The Listensmith services and adapters shown in the Services tab.
 public enum ServiceRole: String, CaseIterable, Sendable, Equatable, Identifiable {
   case store
   case linernotes
   case relay
   case monitor
+  case appleMusic
   case spotify
   case podcasts
+  case youtubeMusic
 
   /// Stable identifier for SwiftUI pickers and tests.
   public var id: String { rawValue }
@@ -21,9 +23,16 @@ public enum ServiceRole: String, CaseIterable, Sendable, Equatable, Identifiable
     case .linernotes: "Liner Notes"
     case .relay: "Relay"
     case .monitor: "Monitor"
+    case .appleMusic: "Apple Music"
     case .spotify: "Spotify"
     case .podcasts: "Podcasts"
+    case .youtubeMusic: "YouTube Music"
     }
+  }
+
+  /// Whether Monitor manages this role's install/uninstall lifecycle via CLI.
+  public var isManagedService: Bool {
+    self != .youtubeMusic
   }
 }
 
@@ -121,6 +130,20 @@ public struct MonitorServiceDraft: Equatable, Sendable {
   /// Build a Monitor service draft.
   public init(scrobblerPath: String = "") {
     self.scrobblerPath = scrobblerPath
+  }
+}
+
+/// Editable fields for `listensmith apple-music install`.
+public struct AppleMusicServiceDraft: Equatable, Sendable {
+  /// Optional `--store-port` TCP port (`1...65535`).
+  public var storePortText: String
+  /// Optional `--relay-port` TCP port (`1...65535`).
+  public var relayPortText: String
+
+  /// Build an Apple Music adapter service draft.
+  public init(storePortText: String = "", relayPortText: String = "") {
+    self.storePortText = storePortText
+    self.relayPortText = relayPortText
   }
 }
 

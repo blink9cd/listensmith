@@ -18,11 +18,10 @@ public final class URLSessionEventSource: EventSource {
 
   private let session: URLSession
 
-  /// A source on its own ephemeral session: no cache, no cookies.
+  /// A source on its own hardened ephemeral loopback session: no proxies, cache, or cookies.
   public init() {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForRequest = Self.idleTimeoutSeconds
-    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    let configuration = BoundedRead.makeLoopbackConfiguration(
+      requestTimeout: Self.idleTimeoutSeconds, resourceTimeout: nil)
     session = URLSession(configuration: configuration)
   }
 

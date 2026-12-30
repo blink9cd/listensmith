@@ -3,7 +3,7 @@ import Testing
 
 @testable import PodcastsCore
 
-private final class StubSliceMatcher: ShazamSliceMatching, @unchecked Sendable {
+final class StubSliceMatcher: ShazamSliceMatching, @unchecked Sendable {
   private let lock = NSLock()
   private let handler: @Sendable (Double) -> Double?
   private(set) var requestedStarts: [Double] = []
@@ -29,7 +29,7 @@ private final class StubSliceMatcher: ShazamSliceMatching, @unchecked Sendable {
   }
 }
 
-private func makeAlignerEpisode(
+func makeAlignerEpisode(
   uuid: String = "ep-dai-1",
   storeTrackId: Int64? = 900_001,
   durationSeconds: Double? = 1860.0,
@@ -50,7 +50,7 @@ private func makeAlignerEpisode(
   )
 }
 
-@Test func timedTranscriptShiftedHandlesZeroPositiveNegativeAndClamping() {
+@Test func timedTranscriptShiftedHandlesZeroPositiveAndNegative() {
   let transcript = TimedTranscript(
     lines: [
       TranscriptLine(
@@ -92,6 +92,71 @@ private func makeAlignerEpisode(
   #expect(negative.lines[0].words[0].end == 0)
   #expect(negative.lines[0].words[1].ms == 0)
   #expect(negative.lines[0].words[1].end == 500)
+}
+
+@Test func timedTranscriptShiftedClampsOverflowAndEarlyWords() {
+  let transcript = TimedTranscript(
+    lines: [
+      TranscriptLine(ms: 1000, end: 2500, text: "First", words: []),
+      TranscriptLine(
+        ms: TTMLParser.maxTimestampMs - 500,
+        end: TTMLParser.maxTimestampMs,
+        text: "Last",
+        words: []
+      ),
+    ],
+    durationSeconds: 1800.0
+  )
+
+  // Overflowing positive/negative offsets clamp cleanly instead of trapping.
+  let overflowPos = transcript.shifted(byOffsetMs: Int.max)
+  #expect(overflowPos.lines[0].ms == TTMLParser.maxTimestampMs)
+  #expect(overflowPos.lines[1].ms == TTMLParser.maxTimestampMs)
+  let overflowNeg = transcript.shifted(byOffsetMs: Int.min)
+  #expect(overflowNeg.lines[0].ms == 0)
+  #expect(overflowNeg.lines[1].ms == 0)
+
+  // Words cannot precede their parent line's shifted start (`lastWordMs = lineMs`).
+  let earlyLine = TranscriptLine(
+    ms: 5000,
+    end: 6000,
+    text: "Line",
+    words: [TranscriptWord(ms: 4000, end: 5500, text: "Early")]
+  )
+  let wordBeforeLine = TimedTranscript(lines: [earlyLine])
+  let shiftedWord = wordBeforeLine.shifted(byOffsetMs: 1000)
+  #expect(shiftedWord.lines[0].ms == 6000)
+  #expect(shiftedWord.lines[0].words[0].ms == 6000)
+}
+
+@Test func liveShazamSliceMatcherFrameBoundsGuardNonFiniteAndOverflow() {
+  let valid = LiveShazamSliceMatcher.sliceFrameBounds(
+    sampleRate: 44_100, fileLength: 441_000, startSeconds: 1.0, durationSeconds: 5.0)
+  #expect(valid?.startFrame == 44_100)
+  #expect(valid?.availableFrames == 220_500)
+
+  #expect(
+    LiveShazamSliceMatcher.sliceFrameBounds(
+      sampleRate: .nan, fileLength: 441_000, startSeconds: 0, durationSeconds: 5) == nil)
+  #expect(
+    LiveShazamSliceMatcher.sliceFrameBounds(
+      sampleRate: 44_100, fileLength: 441_000, startSeconds: .infinity, durationSeconds: 5) == nil)
+  #expect(
+    LiveShazamSliceMatcher.sliceFrameBounds(
+      sampleRate: 44_100, fileLength: 441_000, startSeconds: 0, durationSeconds: .infinity) == nil)
+  #expect(
+    LiveShazamSliceMatcher.sliceFrameBounds(
+      sampleRate: 44_100, fileLength: 441_000, startSeconds: 0, durationSeconds: 1e12) == nil)
+
+  #expect(
+    LiveShazamSliceMatcher.convertedFrameCapacity(
+      inputFrames: 44_100, inputSampleRate: 44_100, targetSampleRate: 44_100) == 44_164)
+  #expect(
+    LiveShazamSliceMatcher.convertedFrameCapacity(
+      inputFrames: 44_100, inputSampleRate: .nan, targetSampleRate: 44_100) == nil)
+  #expect(
+    LiveShazamSliceMatcher.convertedFrameCapacity(
+      inputFrames: UInt32.max, inputSampleRate: 16_000, targetSampleRate: 48_000) == nil)
 }
 
 @Test func timedTranscriptPlainTextJoinsAndTruncatesUTF8Safely() {
@@ -302,69 +367,4 @@ private func makeAlignerEpisode(
   )
   #expect(firstAligned == .aligned(offsetMs: 60_000))
   #expect(firstMatcher.recordedStarts() == [120.0])
-}
-
-@Test func shazamTranscriptAlignerRetriesAdBreakDedupesAndHandlesAllMiss() async throws {
-  let dir = FileManager.default.temporaryDirectory
-    .appendingPathComponent("podcasts-shazam-retry-\(UUID().uuidString)", isDirectory: true)
-  defer { try? FileManager.default.removeItem(at: dir) }
-
-  let cacheDir = dir.appendingPathComponent("Library/Cache", isDirectory: true)
-  let sigDir = dir.appendingPathComponent(
-    "Library/Cache/Assets/ShazamSignatures",
-    isDirectory: true
-  )
-  try FileManager.default.createDirectory(at: sigDir, withIntermediateDirectories: true)
-  try Data([1]).write(to: cacheDir.appendingPathComponent("ep-dai-1.mp3"))
-  try Data([2]).write(to: sigDir.appendingPathComponent("tr_ep1-900001.shazamsignature"))
-
-  let transcript = TimedTranscript(
-    lines: [TranscriptLine(ms: 1000, end: 2000, text: "Line")],
-    durationSeconds: 1800.0
-  )
-
-  // Ad break at playhead (120.0 misses, +30.0 = 150.0 matches).
-  let retryMatcher = StubSliceMatcher { start in start == 150.0 ? 105.0 : nil }
-  let alignerRetry = ShazamTranscriptAligner(containerURL: dir, matcher: retryMatcher)
-  let retryAligned = await alignerRetry.align(
-    episode: makeAlignerEpisode(durationSeconds: 1860.0),
-    transcript: transcript,
-    playheadSeconds: 120.0
-  )
-  #expect(retryAligned == .aligned(offsetMs: 45_000))
-  #expect(retryMatcher.recordedStarts() == [120.0, 150.0])
-
-  // Duplicate clamped starts at playhead == 0 and all-miss -> .driftedUnaligned.
-  let allMissMatcher = StubSliceMatcher { _ in -1.0 }
-  let alignerAllMiss = ShazamTranscriptAligner(containerURL: dir, matcher: allMissMatcher)
-  let allMiss = await alignerAllMiss.align(
-    episode: makeAlignerEpisode(durationSeconds: 100.0),
-    transcript: transcript,
-    playheadSeconds: 0.0
-  )
-  #expect(allMiss == .driftedUnaligned)
-  #expect(allMissMatcher.recordedStarts() == [0.0, 30.0, 90.0])
-
-  // Clamping near episode end (epDur = 50 -> max start = 44.0 with 6s tail margin).
-  let tailMatcher = StubSliceMatcher { _ in nil }
-  let alignerTail = ShazamTranscriptAligner(containerURL: dir, matcher: tailMatcher)
-  _ = await alignerTail.align(
-    episode: makeAlignerEpisode(durationSeconds: 50.0),
-    transcript: transcript,
-    playheadSeconds: 45.0
-  )
-  #expect(tailMatcher.recordedStarts() == [44.0, 15.0, 0.0])
-
-  // Huge canonical offset exceeding TTMLParser.maxTimestampMs is ignored safely without overflow.
-  let overflowMatcher = StubSliceMatcher { _ in Double(TTMLParser.maxTimestampMs) }
-  let alignerOverflow = ShazamTranscriptAligner(containerURL: dir, matcher: overflowMatcher)
-  let overflowResult = await alignerOverflow.align(
-    episode: makeAlignerEpisode(durationSeconds: 1860.0),
-    transcript: transcript,
-    playheadSeconds: 120.0
-  )
-  #expect(overflowResult == .driftedUnaligned)
-
-  // Exercise LiveShazamSliceMatcher initializer (live seam covered via coverage ignore).
-  _ = LiveShazamSliceMatcher()
 }

@@ -90,6 +90,25 @@ internal static class PathSafety
         }
     }
 
+    /// <summary>
+    /// Best-effort deletion of a temporary file so cleanup failures never mask an original exception.
+    /// </summary>
+    /// <param name="path">Temporary file path to remove if present.</param>
+    internal static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort temp cleanup must not mask the original failure.
+        }
+    }
+
     private static bool ContainsParentTraversal(string path)
     {
         foreach (string segment in path.Split(['/', '\\']))

@@ -16,6 +16,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
 
 import rl_art
+import rl_clients
 import rl_events
 import rl_recent
 import rl_relay
@@ -54,9 +55,7 @@ def serve_read(handler: RelayHandler, path: str) -> None:
     elif kind == "events":
         _stream_events(handler)
     elif kind == "now":
-        handler.send_json(
-            HTTPStatus.OK, view_json(handler.relay_server().relay.current_view())
-        )
+        _serve_now(handler)
     elif kind == "recent":
         handler.send_json(HTTPStatus.OK, handler.relay_server().relay.recent.answer())
     elif kind == "status":
@@ -67,6 +66,17 @@ def serve_read(handler: RelayHandler, path: str) -> None:
         _serve_keyed(handler, kind, path[len(kind) + _KEY_SLASHES :])
     else:
         handler.answer_error(HTTPStatus.NOT_FOUND, "no such path")
+
+
+def _serve_now(handler: RelayHandler) -> None:
+    """Answer `/now` with the current view and `clients_seen`, recording any client header."""
+    relay = handler.relay_server().relay
+    client = rl_clients.sanitize_header(handler.headers.get(rl_clients.CLIENT_HEADER))
+    if client is not None:
+        relay.clients.record(client, relay.clock_now())
+    payload = view_json(relay.current_view())
+    payload["clients_seen"] = relay.clients.snapshot()
+    handler.send_json(HTTPStatus.OK, payload)
 
 
 def _serve_static(handler: RelayHandler, name: str) -> None:

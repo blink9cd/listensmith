@@ -12,7 +12,7 @@ public enum PlayerControl {
   }
 }
 
-/// One playback command sent from the Monitor tray to the relay (`POST /1/player-control`, item 47).
+/// One playback command sent from the Monitor tray to the relay (`POST /1/player-control`).
 public enum PlayerCommand: Equatable, Sendable {
   /// Jump to the previous track.
   case previous
@@ -34,7 +34,7 @@ public enum PlayerCommand: Equatable, Sendable {
     case .next:
       payload = #"{"action":"next"}"#
     case .seek(let seconds):
-      let clamped = max(0, seconds)
+      let clamped = seconds.isFinite ? max(0, seconds) : 0
       payload = String(format: #"{"action":"seek","position_seconds":%.3f}"#, clamped)
     }
     return Data(payload.utf8)

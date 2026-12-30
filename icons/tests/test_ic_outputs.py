@@ -21,8 +21,8 @@ from hypothesis import strategies as st
 
 #: The favicon's committed path, the one SVG the page serves.
 _FAVICON = "projects/listensmith/live/icon.svg"
-#: The Scrobbler's project, the one target outside listensmith.
-_SCROBBLER_PROJECT = "projects/apple_music_toolbox"
+#: A sibling project outside listensmith, used to test skipped targets.
+_SIBLING_PROJECT = "projects/lyricsmith"
 
 
 class TempRootCase(unittest.TestCase):
@@ -43,9 +43,9 @@ class TargetsTest(unittest.TestCase):
         for folder in (
             "projects/listensmith/monitor",
             "projects/listensmith/relay",
+            "projects/listensmith/apple_music_adapter",
             "projects/listensmith/podcasts_adapter",
             "projects/listensmith/tray",
-            "projects/apple_music_toolbox/scrobbler",
         ):
             self.assertIn(f"{folder}/icon/app-icon.svg", targets)
             self.assertIn(f"{folder}/icon/app-icon-small.svg", targets)
@@ -165,21 +165,21 @@ class WriteAndCheckTest(TempRootCase):
 
     def test_a_target_whose_project_is_absent_is_skipped_not_stale(self) -> None:
         manifest = ic_outputs.write_all(self.root, run=self.recorder)
-        scrobbler = self.root / _SCROBBLER_PROJECT / "scrobbler"
-        for name in ("app-icon.svg", "app-icon-small.svg"):
-            (scrobbler / "icon" / name).unlink()
-        (scrobbler / "icon").rmdir()
-        scrobbler.rmdir()
-        (self.root / _SCROBBLER_PROJECT).rmdir()
+        sibling = self.root / _SIBLING_PROJECT / "dock"
+        for name in ("app-icon.svg", "app-icon-small.svg", "menu-icon.svg"):
+            (sibling / "icon" / name).unlink()
+        (sibling / "icon").rmdir()
+        sibling.rmdir()
+        (self.root / _SIBLING_PROJECT).rmdir()
         self.assertEqual([], ic_outputs.stale(self.root, manifest))
-        self.assertEqual(2, len(ic_outputs.skipped(self.root)))
+        self.assertEqual(3, len(ic_outputs.skipped(self.root)))
 
     def test_write_leaves_an_absent_project_absent(self) -> None:
-        (self.root / _SCROBBLER_PROJECT / "scrobbler" / "icon").rmdir()
-        (self.root / _SCROBBLER_PROJECT / "scrobbler").rmdir()
-        (self.root / _SCROBBLER_PROJECT).rmdir()
+        (self.root / _SIBLING_PROJECT / "dock" / "icon").rmdir()
+        (self.root / _SIBLING_PROJECT / "dock").rmdir()
+        (self.root / _SIBLING_PROJECT).rmdir()
         ic_outputs.write_all(self.root, run=self.recorder)
-        self.assertFalse((self.root / _SCROBBLER_PROJECT).exists())
+        self.assertFalse((self.root / _SIBLING_PROJECT).exists())
 
     def test_a_full_tree_skips_nothing(self) -> None:
         self.assertEqual([], ic_outputs.skipped(self.root))

@@ -19,7 +19,6 @@ namespace TrayKit.Shell;
 /// </summary>
 internal sealed partial class PageAppWindow : Window
 {
-    private const string VirtualHostName = "page-app.local";
     private const string VirtualOriginPrefix = "https://page-app.local/";
     private const string EntryPageUri = "https://page-app.local/index.html";
     private const string SettingsFragment = "#settings";
@@ -238,6 +237,11 @@ internal sealed partial class PageAppWindow : Window
 
         if (!webViewReady || !navigationCompleted)
         {
+            if (pendingEvents.Count >= 64)
+            {
+                pendingEvents.RemoveAt(0);
+            }
+
             pendingEvents.Add(eventJson);
             return;
         }
@@ -312,6 +316,7 @@ internal sealed partial class PageAppWindow : Window
             string fullWebRoot = Path.GetFullPath(webRoot);
             if (!Directory.Exists(fullWebRoot)
                 || NativeFileOpener.HasReparsePointInPath(fullWebRoot)
+                || PageAppAssetResponder.HasReparsePointUnder(fullWebRoot)
                 || !File.Exists(Path.Combine(fullWebRoot, "index.html")))
             {
                 ShowNotice("Web assets directory is missing or invalid.");
@@ -337,10 +342,9 @@ internal sealed partial class PageAppWindow : Window
             }
 
             CoreWebView2 core = WebView.CoreWebView2;
-            core.SetVirtualHostNameToFolderMapping(
-                VirtualHostName,
-                fullWebRoot,
-                CoreWebView2HostResourceAccessKind.Allow);
+            core.AddWebResourceRequestedFilter(VirtualOriginPrefix + "*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (s, args) =>
+                PageAppAssetResponder.HandleWebResourceRequested(core, fullWebRoot, VirtualOriginPrefix, args);
             await core.AddScriptToExecuteOnDocumentCreatedAsync(PageAppBridgeEvents.BridgeShimScript).ConfigureAwait(true);
 
             core.WebMessageReceived += OnWebMessageReceived;
@@ -401,6 +405,12 @@ internal sealed partial class PageAppWindow : Window
         string? messageId = null;
         try
         {
+            if (PageAppBridgeEvents.IsDropFilesMessage(e.WebMessageAsJson))
+            {
+                await SendReplyAsync(PageAppBridgeEvents.BuildDropEvent(e.AdditionalObjects)).ConfigureAwait(true);
+                return;
+            }
+
             string rawJson;
             try
             {
@@ -425,7 +435,7 @@ internal sealed partial class PageAppWindow : Window
             messageId = message.Id;
             if (PageAppMessage.IsNativeAction(message.Action))
             {
-                string nativeReply = nativeHandler.Handle(message);
+                string nativeReply = await nativeHandler.HandleAsync(message).ConfigureAwait(true);
                 await SendReplyAsync(nativeReply).ConfigureAwait(true);
                 return;
             }

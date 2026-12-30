@@ -23,6 +23,10 @@ public struct SSEParser: Sendable {
   /// The longest line kept, in bytes. A longer one (no relay frame comes near it) is
   /// dropped up to its line end, so a stream without newlines cannot grow memory unbounded.
   public static let maxLineBytes = 1 << 20
+  /// Maximum cumulative UTF-8 bytes accepted across all `data:` lines of a single event frame.
+  public static let maxEventBytes = 1 << 20
+  /// Maximum number of `data:` lines accepted in a single event frame.
+  public static let maxEventLines = 4096
 
   /// The line not yet ended.
   private var lines = SSELineBuffer()
@@ -30,6 +34,10 @@ public struct SSEParser: Sendable {
   private var name = ""
   /// The current frame's data lines.
   private var dataLines: [String] = []
+  /// Cumulative UTF-8 bytes held in `dataLines` (including joining newlines).
+  private var dataBytes = 0
+  /// Whether the current event frame exceeded the cumulative byte or line cap and is dropped.
+  private var droppingEvent = false
 
   /// A parser with nothing held.
   public init() {}
@@ -54,10 +62,22 @@ public struct SSEParser: Sendable {
     // repaired into a data line nobody wrote.
     guard let text = String(bytes: trimmed, encoding: .utf8) else { return nil }
     if text.isEmpty { return dispatch() }
+    guard !droppingEvent else { return nil }
     guard !text.hasPrefix(":") else { return nil }
     let (field, value) = Self.split(text)
     if field == "event" { name = value }
-    if field == "data" { dataLines.append(value) }
+    if field == "data" {
+      let separatorBytes = dataLines.isEmpty ? 0 : 1
+      let addedBytes = value.utf8.count + separatorBytes
+      if dataLines.count >= Self.maxEventLines || dataBytes + addedBytes > Self.maxEventBytes {
+        droppingEvent = true
+        dataLines.removeAll()
+        dataBytes = 0
+        return nil
+      }
+      dataLines.append(value)
+      dataBytes += addedBytes
+    }
     return nil
   }
 
@@ -66,8 +86,10 @@ public struct SSEParser: Sendable {
     defer {
       name = ""
       dataLines = []
+      dataBytes = 0
+      droppingEvent = false
     }
-    guard !dataLines.isEmpty else { return nil }
+    guard !droppingEvent, !dataLines.isEmpty else { return nil }
     return SSEEvent(name: name.isEmpty ? "message" : name, data: dataLines.joined(separator: "\n"))
   }
 

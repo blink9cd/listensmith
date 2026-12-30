@@ -101,7 +101,10 @@ private let sampleSettings = MonitorSettings(
   let cases: [(RecapDraft, RecapCommandError)] = [
     (RecapDraft(periodMode: .year, yearText: "abc"), .invalidYear),
     (RecapDraft(periodMode: .year, yearText: "1900"), .invalidYear),
+    (RecapDraft(periodMode: .year, yearText: "+2026"), .invalidYear),
+    (RecapDraft(periodMode: .year, yearText: "٢٠٢٦"), .invalidYear),
     (RecapDraft(periodMode: .range, fromDate: "2026-13-40", toDate: ""), .invalidFromDate),
+    (RecapDraft(periodMode: .range, fromDate: "2026-+1-+1", toDate: ""), .invalidFromDate),
     (RecapDraft(periodMode: .range, fromDate: "", toDate: "bad"), .invalidToDate),
     (
       RecapDraft(periodMode: .range, fromDate: "2026-05-01", toDate: "2026-01-01"),
@@ -109,6 +112,8 @@ private let sampleSettings = MonitorSettings(
     ),
     (RecapDraft(periodMode: .allTime, topText: "0"), .invalidTop),
     (RecapDraft(periodMode: .allTime, topText: "-3"), .invalidTop),
+    (RecapDraft(periodMode: .allTime, topText: "+10"), .invalidTop),
+    (RecapDraft(periodMode: .allTime, topText: "１０"), .invalidTop),
     (RecapDraft(periodMode: .allTime, topText: "abc"), .invalidTop),
     (RecapDraft(periodMode: .allTime, topText: "   "), .invalidTop),
     (RecapDraft(periodMode: .allTime, outputPath: "bad\0path"), .nulByte),

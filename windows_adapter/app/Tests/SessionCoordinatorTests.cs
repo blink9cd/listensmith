@@ -175,6 +175,41 @@ public sealed class SessionCoordinatorTests
         Assert.Empty(noopReload.NowPlayingEvents);
     }
 
+    [Fact]
+    public void HandleSnapshot_BlankStoppedSnapshotFromRemovedSessionClosesActivePlayer()
+    {
+        SessionCoordinator coordinator = new(MakeConfig(), Guid.NewGuid);
+
+        coordinator.HandleSnapshot(MakeSnapshot("Spotify.exe", "Song A", "Artist A", observed: BaseTime));
+
+        SmtcSnapshot removedSessionStop = new(
+            AppId: "Spotify.exe",
+            MediaKind: MediaKind.Unknown,
+            State: PlaybackState.Stopped,
+            Title: string.Empty,
+            Artist: string.Empty,
+            AlbumTitle: string.Empty,
+            AlbumArtist: string.Empty,
+            TrackNumber: 0,
+            AlbumTrackCount: 0,
+            Genre: null,
+            PositionSeconds: 0.0,
+            DurationSeconds: 0.0,
+            PlaybackRate: 1.0,
+            LastUpdatedAt: BaseTime.AddSeconds(25),
+            ObservedAt: BaseTime.AddSeconds(25));
+
+        CoordinatorOutput output = coordinator.HandleSnapshot(removedSessionStop);
+
+        Assert.True(output.StatusChanged);
+        ClosedPlay closed = Assert.Single(output.ClosedPlays);
+        Assert.Equal("Song A", closed.Track.Title);
+        Assert.Equal(25, closed.DurationPlayedSeconds);
+        NowPlayingEvent stopped = Assert.Single(output.NowPlayingEvents);
+        Assert.Equal(PlaybackState.Stopped, stopped.State);
+        Assert.Contains(coordinator.ActivePlayers, p => p.AppId == "Spotify.exe" && p.State == "stopped");
+    }
+
     private static AdapterConfig MakeConfig(PlayerRule[]? allowed = null, string[]? ignored = null)
     {
         AdapterConfig defaults = AdapterConfigLoader.Defaults("home");

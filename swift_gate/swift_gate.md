@@ -2,8 +2,9 @@
 
 Gate a SwiftPM package: a strict build, its tests, and 100% **region** coverage, at the one
 macOS deployment floor the repository configures and in Swift language mode 6. In this
-repository it ships for its signing-setting reader and its redaction, which signed_app
-uses to sign Listensmith Relay.app.
+repository it gates the five Swift packages (`monitor/app`, `menubar_kit/swift`,
+`apple_music_adapter/app`, `spotify_adapter/app`, and `podcasts_adapter/app`) and provides
+the signing-setting reader and redaction that `signed_app` uses.
 
 Every `Package.swift` under `--path` is one package, gated in turn through five stages: the
 manifest dump, the coverage-marker scan, the build, the tests, and the coverage measurement.

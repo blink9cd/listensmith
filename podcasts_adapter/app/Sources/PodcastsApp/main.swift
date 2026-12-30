@@ -126,36 +126,17 @@
     }
   }
 
-  /// Retains the last successfully loaded `DeviceIdentity` across transient config read errors,
-  /// resetting when `AdapterConfig.load` returns default empty identity on `ENOENT`.
-  private final class DeviceIdentityCache: @unchecked Sendable {
+  /// Retains the last successfully loaded value across transient config read errors,
+  /// resetting when `AdapterConfig.load` returns default values on `ENOENT`.
+  private final class ReloadableValueCache<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var lastLoaded: DeviceIdentity
+    private var lastLoaded: Value
 
-    init(initial: DeviceIdentity) {
+    init(initial: Value) {
       self.lastLoaded = initial
     }
 
-    func resolve(loading: () throws -> DeviceIdentity) -> DeviceIdentity {
-      lock.lock()
-      defer { lock.unlock() }
-      if let fresh = try? loading() {
-        lastLoaded = fresh
-      }
-      return lastLoaded
-    }
-  }
-
-  /// Retains the last successfully loaded `TranscriptMode` across transient config read errors.
-  private final class TranscriptModeCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lastLoaded: TranscriptMode
-
-    init(initial: TranscriptMode) {
-      self.lastLoaded = initial
-    }
-
-    func resolve(loading: () throws -> TranscriptMode) -> TranscriptMode {
+    func resolve(loading: () throws -> Value) -> Value {
       lock.lock()
       defer { lock.unlock() }
       if let fresh = try? loading() {
@@ -218,11 +199,11 @@
     let loadConfig: @Sendable () throws -> AdapterConfig = {
       try AdapterConfig.load(from: paths.configFile)
     }
-    let deviceIdentityCache = DeviceIdentityCache(initial: initialConfig.deviceIdentity)
+    let deviceIdentityCache = ReloadableValueCache(initial: initialConfig.deviceIdentity)
     let loadDeviceIdentity: @Sendable () -> DeviceIdentity = {
       deviceIdentityCache.resolve { try loadConfig().deviceIdentity }
     }
-    let transcriptModeCache = TranscriptModeCache(initial: initialConfig.transcriptMode)
+    let transcriptModeCache = ReloadableValueCache(initial: initialConfig.transcriptMode)
     let loadTranscriptMode: @Sendable () -> TranscriptMode = {
       transcriptModeCache.resolve { try loadConfig().transcriptMode }
     }
@@ -261,6 +242,37 @@
     )
   }
 
+  /// Holds the main-actor poll callback wired after `DaemonRunner` is constructed so the
+  /// `ContainerWatcher` closure captures an immutable reference cleanly under Swift 6.
+  @MainActor
+  private final class PollTrigger {
+    var action: (@MainActor () -> Void)?
+  }
+
+  /// Loads `podcasts.json` or records the configuration error to `status.json` and exits.
+  @MainActor
+  private func loadInitialConfig(paths: AdapterPaths) -> AdapterConfig {
+    do {
+      return try AdapterConfig.load(from: paths.configFile)
+    } catch {
+      log.error(
+        "failed to load podcasts.json: \(String(describing: error), privacy: .public)"
+      )
+      let status = AdapterStatus(
+        running: false,
+        accessState: .missing,
+        dbFound: false,
+        queueDepth: 0,
+        refusedCount: 0,
+        skippedRows: 0,
+        lastError: "invalid podcasts.json: \(String(describing: error))",
+        updatedAt: Date().timeIntervalSince1970
+      )
+      try? StatusStore(statusFile: paths.statusFile).write(status)
+      exit(0)
+    }
+  }
+
   /// Entry point for the macOS Apple Podcasts adapter daemon (`Listensmith Podcasts.app`).
   @MainActor
   private func runAdapter() -> Never {
@@ -271,37 +283,40 @@
       log.error(
         "failed to create adapter data directories: \(String(describing: error), privacy: .public)"
       )
-      exit(1)
+      exit(0)
     }
 
-    let initialConfig: AdapterConfig
-    do {
-      initialConfig = try AdapterConfig.load(from: paths.configFile)
-    } catch {
-      log.error(
-        "failed to load podcasts.json: \(String(describing: error), privacy: .public)"
-      )
-      exit(1)
+    let instanceLock: InstanceLock
+    switch InstanceLock.acquire(at: paths.lockFile) {
+    case .acquired(let lock):
+      instanceLock = lock
+    case .held:
+      log.notice("Listensmith Podcasts adapter is already running; exiting")
+      exit(0)
+    case .unopenable:
+      log.error("failed to acquire adapter instance lock safely")
+      exit(0)
     }
 
+    let initialConfig = loadInitialConfig(paths: paths)
     let runtime = makeRuntime(paths: paths, initialConfig: initialConfig)
-    var triggerPoll: (@MainActor () -> Void)?
+    let pollTrigger = PollTrigger()
     let watcher = ContainerWatcher(watchedURLs: runtime.watchedURLs) {
-      triggerPoll?()
+      pollTrigger.action?()
     }
     let runner = DaemonRunner(
       coordinator: runtime.coordinator,
       statusStore: runtime.statusStore,
       watcher: watcher
     )
-    triggerPoll = { [weak runner] in
+    pollTrigger.action = { [weak runner] in
       runner?.handlePollTick()
     }
     runner.start()
     log.info(
       "Listensmith Podcasts adapter \(AdapterConfig.adapterVersion, privacy: .public) started"
     )
-    withExtendedLifetime(runner) {
+    withExtendedLifetime((instanceLock, runner)) {
       RunLoop.main.run()
     }
     exit(1)

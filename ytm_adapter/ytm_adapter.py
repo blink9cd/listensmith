@@ -2,7 +2,7 @@
 
 Provides a small Python helper that invokes Node via `bounded_run.run_bounded`
 so contract validation tests can verify the live JavaScript record builders
-against contract/contract.py.
+against the ListenSmith contract validator (`../contract/contract.py`).
 """
 
 from __future__ import annotations
@@ -32,10 +32,10 @@ const metaWithDevice = {
 const playWithVideo = {
   ls_play_id: "11111111-2222-4333-8444-555555555555",
   ls_piece: 1,
-  title: "Time",
-  artist: "Pink Floyd",
-  album: "The Dark Side of the Moon",
-  videoId: "JwYX52BP2Sk",
+  title: "Harbor Lights",
+  artist: "The Paper Lanterns",
+  album: "Noon Tides",
+  videoId: "VidSample01",
   artworkUrl: "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
   duration: 413.4,
   startedAt: 1700000000.5,
@@ -43,6 +43,7 @@ const playWithVideo = {
   lastPosition: 205.2,
   lastReadAt: 1700000205.2,
   pausedAt: null,
+  playbackRate: 1.0,
 };
 const playWithoutVideo = {
   ...playWithVideo,

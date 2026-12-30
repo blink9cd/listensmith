@@ -228,7 +228,12 @@ class InstallWindowsAdapterTest(unittest.TestCase):
                 "[" * 1500 + "]" * 1500,
                 "[1, 2]",
                 '{"running": true, "pid": true}',
+                f'{{"running": true, "pid": {wa_ops.MAX_PID + 1}, "started_at": 1700000100}}',
                 '{"running": true, "pid": 5150}',
+                '{"running": true, "pid": 5150, "started_at": true}',
+                '{"running": true, "pid": 5150, "started_at": Infinity}',
+                '{"running": true, "pid": 5150, "started_at": 1700000099}',
+                '{"running": true, "pid": 5150, "started_at": 1700000100}',
             ]
 
             def fake_sleep(dt: float) -> None:
@@ -249,11 +254,29 @@ class InstallWindowsAdapterTest(unittest.TestCase):
                 local_app_data=root / "localappdata",
                 ops=wa_ops.AdapterOps(is_pid_alive=lambda pid: pid == 5150),
                 clock=lambda: now["t"],
+                wall_clock=lambda: 1700000100.5,
                 sleep=fake_sleep,
             )
             self.assertEqual(code, wa_ops.EXIT_OK, msg=err.getvalue())
             self.assertEqual(
                 sched.installed_specs[0].arguments, ("--config", str(custom_cfg))
+            )
+
+            # Relative --config is normalized to an absolute path in JobSpec.
+            rel_sched = FakeScheduler()
+            rel_code = wa_win_agent.install_windows_adapter(
+                host,
+                config_arg="relative_win.json",
+                scheduler=rel_sched,
+                end_task_fn=lambda _n: None,
+                publish_fn=publish_stub,
+                wait_ready=lambda: True,
+                local_app_data=root / "localappdata",
+            )
+            self.assertEqual(rel_code, wa_ops.EXIT_OK)
+            self.assertEqual(
+                rel_sched.installed_specs[0].arguments,
+                ("--config", str(Path("relative_win.json").absolute())),
             )
 
     def test_install_rolls_back_backup_and_reenables_on_scheduler_failure(self) -> None:
@@ -287,6 +310,7 @@ class InstallWindowsAdapterTest(unittest.TestCase):
             self.assertIn(
                 ("set_enabled", (wa_win_agent.ADAPTER_TASK_NAME, True)), sched.events
             )
+            self.assertNotIn(("start", wa_win_agent.ADAPTER_TASK_NAME), sched.events)
 
     def test_install_refuses_symlink_or_reparse_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -392,7 +416,7 @@ class UninstallAndStatusTaskStateTest(unittest.TestCase):
             ):
                 self.assertEqual(wa_win_agent.read_windows_task_state(host), "unknown")
 
-    def test_status_json_includes_task_state_and_preserves_phase2_keys(self) -> None:
+    def test_status_json_includes_task_state_and_preserves_status_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"

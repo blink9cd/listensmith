@@ -16,6 +16,7 @@ import _store_host_fixtures as kits  # noqa: E402
 from _store_fixtures import PLAY_A, listen, record  # noqa: E402
 import launchd_agent  # noqa: E402 - on sys.path once fixtures is imported
 import store_config  # noqa: E402 - on sys.path once fixtures is imported
+import store_export  # noqa: E402 - on sys.path once fixtures is imported
 import store_host  # noqa: E402 - on sys.path once fixtures is imported
 import store_report  # noqa: E402 - on sys.path once fixtures is imported
 import store_server  # noqa: E402 - on sys.path once fixtures is imported
@@ -178,6 +179,19 @@ class WindowsStatusTests(unittest.TestCase):
         store_config.config_path(self.kit.home).write_bytes(b"port = [")
         bad_report = store_status.gather_status(self.kit.host)
         self.assertEqual(bad_report.exit_code, store_report.EXIT_CANNOT_JUDGE)
+
+    def test_private_folders_skip_posix_chmod_on_win32(self) -> None:
+        folder = self.kit.home / "win-private"
+        exclusive = self.kit.home / "win-exclusive"
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.object(Path, "chmod") as chmod,
+        ):
+            store_config.make_private_folder(folder)
+            store_export.make_private_folder_exclusive(exclusive)
+        self.assertTrue(folder.is_dir())
+        self.assertTrue(exclusive.is_dir())
+        chmod.assert_not_called()
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

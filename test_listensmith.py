@@ -144,6 +144,12 @@ class LoadTest(unittest.TestCase):
         self.assertIs(sys.modules["podcasts_adapter"].main, loaded)
         self.assertIn("Podcasts", listensmith._SUMMARIES["podcasts"])
 
+    def test_the_apple_music_role_loads_apple_music_main(self) -> None:
+        self.assertEqual(listensmith.COMMANDS["apple-music"], "apple_music_adapter")
+        loaded = listensmith._load_main("apple-music")
+        self.assertIs(sys.modules["apple_music_adapter"].main, loaded)
+        self.assertIn("Apple Music", listensmith._SUMMARIES["apple-music"])
+
 
 def _words(text: str) -> str:
     """`text` with every run of whitespace collapsed to one space."""

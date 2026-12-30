@@ -30,24 +30,9 @@ public final class URLSessionPoster: HTTPPoster {
   /// Build an ephemeral configuration with every system proxy, cache, cookie, and credential
   /// store disabled (matching `LoopbackTransport.makeConfiguration`).
   static func makeConfiguration() -> URLSessionConfiguration {
-    let configuration = URLSessionConfiguration.ephemeral
-    // A non-nil dictionary replaces the system's proxy settings; each kind is turned off.
-    configuration.connectionProxyDictionary = [
-      kCFNetworkProxiesHTTPEnable as String: false,
-      kCFNetworkProxiesHTTPSEnable as String: false,
-      kCFNetworkProxiesSOCKSEnable as String: false,
-      kCFNetworkProxiesProxyAutoConfigEnable as String: false,
-      kCFNetworkProxiesProxyAutoDiscoveryEnable as String: false,
-    ]
-    configuration.timeoutIntervalForRequest = defaultRequestTimeoutSeconds
-    configuration.timeoutIntervalForResource = resourceTimeoutSeconds
-    configuration.waitsForConnectivity = false
-    configuration.urlCache = nil
-    configuration.httpCookieStorage = nil
-    configuration.httpShouldSetCookies = false
-    configuration.urlCredentialStorage = nil
-    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    return configuration
+    BoundedRead.makeLoopbackConfiguration(
+      requestTimeout: defaultRequestTimeoutSeconds,
+      resourceTimeout: resourceTimeoutSeconds)
   }
 
   /// A poster on the hardened ephemeral session that refuses every redirect.

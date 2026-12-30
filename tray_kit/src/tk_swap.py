@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
+import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -40,9 +41,18 @@ def temp_sibling(install_dir: Path, label: str) -> Path:
 def rmtree_no_junctions(path: Path) -> None:
     """Remove *path* recursively without ever descending into symlinks or junctions."""
     info = path.lstat()
-    if atomic_write.is_link_like(
-        info.st_mode, getattr(info, "st_file_attributes", 0)
-    ) or not stat.S_ISDIR(info.st_mode):
+    attrs: int = getattr(info, "st_file_attributes", 0)
+    if atomic_write.is_link_like(info.st_mode, attrs):
+        is_dir_link = sys.platform == "win32" and (
+            stat.S_ISDIR(info.st_mode)
+            or bool(attrs & getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0))
+        )
+        if is_dir_link:
+            path.rmdir()
+        else:
+            path.unlink()
+        return
+    if not stat.S_ISDIR(info.st_mode):
         path.unlink()
         return
     with os.scandir(path) as entries:
@@ -137,3 +147,22 @@ def clear_closed_record(local_app_data: Path, paths: TrayPaths) -> None:
             f"{paths.data_dir}"
         )
     paths.closed_file.unlink(missing_ok=True)
+
+
+def snapshot_file(path: Path, *, max_bytes: int = 1 << 20) -> bytes | None:
+    """Read *path* without following links before replacing it, or None if absent."""
+    try:
+        return atomic_write.read_bytes_nofollow(path, max_bytes=max_bytes).data
+    except FileNotFoundError:
+        return None
+
+
+def restore_file(path: Path, previous: bytes | None, *, mode: int) -> None:
+    """Best-effort restore of *path* to *previous* bytes (or unlink if it was absent)."""
+    try:
+        if previous is not None:
+            atomic_write.replace_bytes(path, previous, mode=mode)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:  # pragma: no cover - best-effort rollback
+        pass

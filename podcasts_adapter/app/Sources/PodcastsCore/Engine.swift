@@ -216,19 +216,29 @@ public struct Engine: Sendable {
 
   private mutating func flushLongPause(session: ActiveSession) -> EngineOutput {
     var closedPlays: [ClosedPlay] = []
+    var nextPlayId = session.playId
     var nextPiece = session.piece
     if session.heardMs > Self.minHeardMs {
       closedPlays.append(makeLiveClosedPlay(from: session))
-      nextPiece = min(session.piece + 1, Self.maxPiece)
+      (nextPlayId, nextPiece) = nextPlayPiece(after: session.playId, piece: session.piece)
     }
     if var state = watermark, var entry = state.episodes[session.episodeUUID] {
-      entry.playId = session.playId
+      entry.playId = nextPlayId
       entry.nextPiece = nextPiece
       state.episodes[session.episodeUUID] = entry
       watermark = state
     }
     activeSession = nil
     return EngineOutput(closedPlays: closedPlays, nowPlaying: nil, watermarkChanged: true)
+  }
+
+  /// Advances `(playId, piece)` after emitting a piece, rolling over to a fresh `playId` at
+  /// piece `1` once `maxPiece` (999) has been emitted.
+  func nextPlayPiece(after playId: String, piece: Int) -> (playId: String, nextPiece: Int) {
+    if piece >= Self.maxPiece {
+      return (playIdGenerator(), 1)
+    }
+    return (playId, piece + 1)
   }
 
   private func findChangedEpisodes(

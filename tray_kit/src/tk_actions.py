@@ -194,6 +194,8 @@ def validate_actions(
             raise ValueError(
                 f"settings actions[{index}].name must be non-empty safe text"
             )
+        if name in names:
+            raise ValueError(f"duplicate settings actions[{index}].name: {name!r}")
         if "group" in entry:
             group = entry["group"]
             if not isinstance(group, str) or group not in _ACTION_GROUPS:

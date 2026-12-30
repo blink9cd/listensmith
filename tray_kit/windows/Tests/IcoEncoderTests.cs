@@ -32,17 +32,17 @@ public sealed class IcoEncoderTests
         Assert.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(ico.AsSpan(2, 2)));
         Assert.Equal((ushort)3, BinaryPrimitives.ReadUInt16LittleEndian(ico.AsSpan(4, 2)));
 
-        // Entry 0: 16x16
+        // Entry 0: 16x16 -- prose: ignore[entry-tag] ICO directory index
         int offset0 = expectedHeaderAndDir;
         AssertEntry(ico.AsSpan(6, 16), 16, 16, (uint)png16.Length, (uint)offset0);
         Assert.Equal(png16, ico.AsSpan(offset0, png16.Length).ToArray());
 
-        // Entry 1: 32x32
+        // Entry 1: 32x32 -- prose: ignore[entry-tag] ICO directory index
         int offset1 = offset0 + png16.Length;
         AssertEntry(ico.AsSpan(22, 16), 32, 32, (uint)png32.Length, (uint)offset1);
         Assert.Equal(png32, ico.AsSpan(offset1, png32.Length).ToArray());
 
-        // Entry 2: 256x256 encoded as 0x0
+        // Entry 2: 256x256 encoded as 0x0 -- prose: ignore[entry-tag] ICO directory index
         int offset2 = offset1 + png32.Length;
         AssertEntry(ico.AsSpan(38, 16), 0, 0, (uint)png256.Length, (uint)offset2);
         Assert.Equal(png256, ico.AsSpan(offset2, png256.Length).ToArray());

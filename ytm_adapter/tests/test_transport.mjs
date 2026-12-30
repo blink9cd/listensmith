@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { SUBMISSION_CLIENT } from "../extension/src/records.js";
 import {
   DEFAULT_RELAY_TIMEOUT_MS,
   DEFAULT_STORE_TIMEOUT_MS,
+  MAX_RESPONSE_BODY_BYTES,
   createNowPlayingSender,
   postListen,
   probeRelay,
@@ -51,6 +53,7 @@ test("postListen sends Authorization Token and JSON Content-Type and handles 200
     "Content-Type": "application/json",
   });
   assert.equal(capturedInit.body, JSON.stringify(payload));
+  assert.equal(capturedInit.redirect, "error");
   assert.ok(capturedInit.signal instanceof AbortSignal);
   assert.deepEqual(result, {
     ok: true,
@@ -224,6 +227,7 @@ test("validateToken calls GET /1/validate-token with Authorization header", asyn
 
   assert.equal(capturedUrl, `${STORE_URL}/1/validate-token`);
   assert.equal(capturedInit.method, "GET");
+  assert.equal(capturedInit.redirect, "error");
   assert.deepEqual(capturedInit.headers, {
     Authorization: `Token ${TOKEN}`,
   });
@@ -284,6 +288,10 @@ test("probeRelay calls GET /now and reports ok, HTTP error, and network error", 
 
   assert.equal(capturedUrl, `${RELAY_URL}/now`);
   assert.equal(capturedInit.method, "GET");
+  assert.equal(capturedInit.redirect, "error");
+  assert.deepEqual(capturedInit.headers, {
+    "X-Listensmith-Client": SUBMISSION_CLIENT,
+  });
   assert.deepEqual(okRes, { ok: true, status: 200, message: "ok" });
 
   const errStatus = await probeRelay(RELAY_URL, {
@@ -330,4 +338,53 @@ test("default options fall back to globalThis.fetch and default timeouts", async
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("stream-reads response bodies with MAX_RESPONSE_BODY_BYTES cap and cancels oversized streams", async () => {
+  const encoder = new TextEncoder();
+
+  // Multi-chunk stream within cap.
+  const okStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode('{"error":'));
+      controller.enqueue(encoder.encode('"chunked error"}'));
+      controller.close();
+    },
+  });
+  const chunked = await postListen(
+    STORE_URL,
+    TOKEN,
+    {},
+    { fetchImpl: async () => new Response(okStream, { status: 400 }) },
+  );
+  assert.equal(chunked.message, "chunked error");
+
+  // Oversized stream cancels early and truncates at MAX_RESPONSE_BODY_BYTES.
+  let canceled = false;
+  const bigStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(encoder.encode("X".repeat(3000)));
+    },
+    cancel() {
+      canceled = true;
+      return Promise.reject(new Error("cancel ignored"));
+    },
+  });
+  const oversized = await postListen(
+    STORE_URL,
+    TOKEN,
+    {},
+    { fetchImpl: async () => new Response(bigStream, { status: 500 }) },
+  );
+  assert.equal(canceled, true);
+  assert.equal(oversized.message.length, MAX_RESPONSE_BODY_BYTES);
+
+  // Response with no body and no text() falls back cleanly to HTTP status.
+  const bare = await postListen(
+    STORE_URL,
+    TOKEN,
+    {},
+    { fetchImpl: async () => /** @type {any} */ ({ status: 502, body: null }) },
+  );
+  assert.equal(bare.message, "HTTP 502");
 });

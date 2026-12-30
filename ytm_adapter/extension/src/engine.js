@@ -20,6 +20,7 @@
  * @property {number} lastPosition  last observed playback position in seconds
  * @property {number} lastReadAt  Unix seconds of the last position observation
  * @property {number | null} pausedAt  Unix seconds when paused, or null while playing
+ * @property {number} playbackRate  positive playback speed multiplier (default 1.0)
  *
  * @typedef {object} EngineState
  * @property {number | null} activeTabId
@@ -50,26 +51,18 @@
 
 /** Minimum heard seconds required (strictly greater than) to emit a single. */
 export const MINIMUM_HEARD_S = 2.0;
-
 /** Maximum drift between elapsed wall time and position delta before a read is a scrub. */
 export const SCRUB_TOLERANCE_S = 1.5;
-
 /** Start-of-track window (seconds) that seeking back into from past it counts as a repeat. */
 export const REPEAT_WINDOW_S = 3.0;
-
 /** Pause or sleep gap (seconds) that splits a play into a new piece. */
 export const PAUSE_SPLIT_S = 1800.0;
-
 /** Interval (seconds) between playing_now heartbeats while playing. */
 export const HEARTBEAT_INTERVAL_S = 30.0;
-
 /** Maximum piece number before rolling over to a fresh play UUID and piece 1. */
 export const MAX_PIECE = 999;
 
-/**
- * Return a fresh idle EngineState with no open play.
- * @returns {EngineState}
- */
+/** Return a fresh idle EngineState with no open play. @returns {EngineState} */
 export function initialState() {
   return {
     activeTabId: null,
@@ -79,8 +72,7 @@ export function initialState() {
   };
 }
 
-/**
- * Return whether a TrackSnapshot matches the identity of an OpenPlay.
+/** Return whether a TrackSnapshot matches the identity of an OpenPlay.
  * @param {OpenPlay} play
  * @param {TrackSnapshot} snapshot
  * @returns {boolean}
@@ -117,8 +109,9 @@ function carriedPosition(play, now) {
   if (play.pausedAt !== null) {
     return play.lastPosition;
   }
+  const rate = play.playbackRate ?? 1.0;
   const elapsed = Math.min(Math.max(0, now - play.lastReadAt), PAUSE_SPLIT_S);
-  const carried = play.lastPosition + elapsed;
+  const carried = play.lastPosition + elapsed * rate;
   return play.duration !== null ? Math.min(carried, play.duration) : carried;
 }
 
@@ -233,6 +226,7 @@ function beginPlay(snapshot, newUuid) {
     lastPosition: snapshot.position,
     lastReadAt: snapshot.now,
     pausedAt: isPlaying ? null : snapshot.now,
+    playbackRate: snapshot.playbackRate ?? 1.0,
   };
   return {
     state: {
@@ -263,6 +257,7 @@ function stepPausedTrack(play, pausedAt, snapshot, lastHeartbeatAt, newUuid) {
     ...play,
     lastPosition: snapshot.position,
     lastReadAt: snapshot.now,
+    playbackRate: snapshot.playbackRate ?? play.playbackRate ?? 1.0,
   };
   if (snapshot.state !== "playing") {
     // Announce an inferred pause (from sleep gap) once if we were last playing.
@@ -291,8 +286,13 @@ function stepPausedTrack(play, pausedAt, snapshot, lastHeartbeatAt, newUuid) {
   /** @type {EngineAction[]} */
   const actions = [];
   if (snapshot.now - pausedAt >= PAUSE_SPLIT_S) {
-    actions.push(...closeActions(updated));
-    updated = splitPiece(updated, snapshot.now, newUuid);
+    const closed = closeActions(updated);
+    if (closed.length > 0) {
+      actions.push(...closed);
+      updated = splitPiece(updated, snapshot.now, newUuid);
+    } else {
+      updated = { ...updated, startedAt: snapshot.now, heardSeconds: 0 };
+    }
   }
   updated = { ...updated, pausedAt: null };
   actions.push(
@@ -317,10 +317,13 @@ function stepPausedTrack(play, pausedAt, snapshot, lastHeartbeatAt, newUuid) {
  * @returns {StepResult}
  */
 function stepPlayingTrack(play, snapshot, lastHeartbeatAt) {
+  const prevRate = play.playbackRate ?? 1.0;
+  const nextRate = snapshot.playbackRate ?? 1.0;
   const elapsed = snapshot.now - play.lastReadAt;
   const moved = snapshot.position - play.lastPosition;
-  const jumped = Math.abs(moved - elapsed) > SCRUB_TOLERANCE_S;
-  const credit = jumped ? 0 : Math.max(0, Math.min(moved, elapsed));
+  const expectedMoved = elapsed * prevRate;
+  const jumped = Math.abs(moved - expectedMoved) > SCRUB_TOLERANCE_S;
+  const credit = jumped ? 0 : Math.max(0, Math.min(moved / prevRate, elapsed));
 
   const isPlaying = snapshot.state === "playing";
   /** @type {OpenPlay} */
@@ -330,6 +333,7 @@ function stepPlayingTrack(play, snapshot, lastHeartbeatAt) {
     lastPosition: snapshot.position,
     lastReadAt: snapshot.now,
     pausedAt: isPlaying ? null : snapshot.now,
+    playbackRate: nextRate,
   };
 
   if (!isPlaying) {
@@ -354,7 +358,8 @@ function stepPlayingTrack(play, snapshot, lastHeartbeatAt) {
   const heartbeatDue =
     lastHeartbeatAt === null ||
     snapshot.now - lastHeartbeatAt >= HEARTBEAT_INTERVAL_S;
-  const emitNow = jumped || heartbeatDue;
+  const rateChanged = nextRate !== prevRate;
+  const emitNow = jumped || rateChanged || heartbeatDue;
   return {
     state: {
       activeTabId: snapshot.tabId,
@@ -404,6 +409,7 @@ export function stepSnapshot(state, snapshot, { newUuid }) {
         actions: [],
       };
     }
+    const enteringAd = play.pausedAt === null || state.lastHeartbeatAt !== null;
     /** @type {OpenPlay} */
     const pausedPlay = {
       ...play,
@@ -417,7 +423,16 @@ export function stepSnapshot(state, snapshot, { newUuid }) {
         lastEventAt: snapshot.now,
         lastHeartbeatAt: null,
       },
-      actions: [],
+      actions: enteringAd
+        ? [
+            playingNowAction(
+              pausedPlay,
+              "paused",
+              pausedPlay.lastPosition,
+              snapshot.now,
+            ),
+          ]
+        : [],
     };
   }
 
@@ -457,9 +472,7 @@ export function stepSnapshot(state, snapshot, { newUuid }) {
   return stepPlayingTrack(enriched, snapshot, state.lastHeartbeatAt);
 }
 
-/**
- * Handle a YouTube Music tab closing at `now`. Closes any open play only when
- * `tabId` is the active tab.
+/** Handle a YouTube Music tab closing at `now` (only when `tabId` is active).
  * @param {EngineState} state
  * @param {number} tabId
  * @param {number} now
@@ -473,9 +486,7 @@ export function stepTabClosed(state, tabId, now) {
   return closeAll(play, now);
 }
 
-/**
- * Handle the adapter being disabled at `now`, emitting stopped and closing any
- * open play.
+/** Handle the adapter being disabled at `now`, emitting stopped and closing any open play.
  * @param {EngineState} state
  * @param {number} now
  * @returns {StepResult}

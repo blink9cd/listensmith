@@ -232,6 +232,29 @@ private struct TimedLyricsBox: View {
   }
 }
 
+/// Matches the Live page's `gap-wave` CSS animation (`controls.css`: 1.8 s cycle,
+/// 0.28 s stagger per note, peaking at 25% and settling back by 60%).
+enum LyricWave {
+  static let periodSeconds: Double = 1.8
+  static let staggerSeconds: Double = 0.28
+  static let frameIntervalSeconds: Double = 1.0 / 30.0
+
+  /// Smooth accent intensity in `0...1` for `noteIndex` at `date`.
+  static func intensity(at date: Date, noteIndex: Int) -> Double {
+    let shifted = date.timeIntervalSinceReferenceDate - Double(noteIndex) * staggerSeconds
+    let wrapped = (shifted.truncatingRemainder(dividingBy: periodSeconds) + periodSeconds)
+      .truncatingRemainder(dividingBy: periodSeconds)
+    let phase = wrapped / periodSeconds
+    if phase < 0.25 {
+      return 0.5 - 0.5 * cos(.pi * (phase / 0.25))
+    }
+    if phase < 0.60 {
+      return 0.5 + 0.5 * cos(.pi * ((phase - 0.25) / 0.35))
+    }
+    return 0.0
+  }
+}
+
 /// A mark, small and light as in the menu bar: the gap's note `LyricMark.gapNotes`
 /// times a space apart, the start's note alone, and the end's final barline, a drawn shape
 /// as tall as the box's notes. Read aloud as the mark's name.
@@ -246,14 +269,16 @@ struct LyricMarkView: View {
   var body: some View {
     let count = mark == .gap ? LyricMark.gapNotes : 1
     if animate && (mark == .start || mark == .gap) {
-      TimelineView(.periodic(from: .now, by: 0.35)) { context in
-        let step = Int(context.date.timeIntervalSinceReferenceDate / 0.35) % (count + 1)
+      TimelineView(.periodic(from: .now, by: LyricWave.frameIntervalSeconds)) { context in
         HStack(spacing: Self.noteSpacing) {
           ForEach(0..<count, id: \.self) { idx in
-            let lit = idx == step
-            piece
-              .foregroundStyle(lit ? Color.orange : Color.secondary)
-              .fontWeight(.medium)
+            let level = LyricWave.intensity(at: context.date, noteIndex: idx)
+            ZStack {
+              piece.foregroundStyle(Color.secondary)
+              piece.foregroundStyle(Color.orange).opacity(level)
+            }
+            .offset(y: -1.5 * level)
+            .fontWeight(.medium)
           }
         }
       }

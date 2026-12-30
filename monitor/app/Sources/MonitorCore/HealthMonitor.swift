@@ -33,6 +33,8 @@ public final class HealthMonitor {
 
   /// The settings used to rebuild status commands when optional services appear or disappear.
   private let settings: MonitorSettings
+  /// Probes whether the optional Apple Music adapter is currently installed.
+  private let appleMusicInstalled: @MainActor () -> Bool
   /// Probes whether the optional Spotify adapter is currently installed.
   private let spotifyInstalled: @MainActor () -> Bool
   /// Probes whether the optional Podcasts adapter is currently installed.
@@ -62,14 +64,18 @@ public final class HealthMonitor {
   public init(
     settings: MonitorSettings, runner: any CommandRunner, clock: any MenubarClock,
     date: @escaping @MainActor () -> Date = { Date() }, calendar: Calendar = .current,
+    appleMusicInstalled: @escaping @MainActor () -> Bool = { false },
     spotifyInstalled: @escaping @MainActor () -> Bool = { false },
     podcastsInstalled: @escaping @MainActor () -> Bool = { false }
   ) {
     self.settings = settings
+    self.appleMusicInstalled = appleMusicInstalled
     self.spotifyInstalled = spotifyInstalled
     self.podcastsInstalled = podcastsInstalled
     let initial = settings.statusCommands(
-      spotifyInstalled: spotifyInstalled(), podcastsInstalled: podcastsInstalled())
+      appleMusicInstalled: appleMusicInstalled(),
+      spotifyInstalled: spotifyInstalled(),
+      podcastsInstalled: podcastsInstalled())
     commands = initial
     board = HealthBoard(tools: initial.map(\.tool))
     self.runner = runner
@@ -102,10 +108,12 @@ public final class HealthMonitor {
     for (tool, command) in commands { ask(tool, command) }
   }
 
-  /// Add or remove optional tools (like Spotify or Podcasts) when their install state changes.
+  /// Add or remove optional tools (Apple Music, Spotify, Podcasts) when install state changes.
   private func syncOptionalTools() {
     let active = settings.statusCommands(
-      spotifyInstalled: spotifyInstalled(), podcastsInstalled: podcastsInstalled())
+      appleMusicInstalled: appleMusicInstalled(),
+      spotifyInstalled: spotifyInstalled(),
+      podcastsInstalled: podcastsInstalled())
     let activeTools = active.map(\.tool)
     guard activeTools != commands.map(\.tool) else { return }
     let removed = Set(commands.map(\.tool)).subtracting(activeTools)

@@ -146,6 +146,11 @@ internal sealed class SessionEngine
 
         if (string.IsNullOrWhiteSpace(snapshot.Title) || string.IsNullOrWhiteSpace(snapshot.Artist))
         {
+            if (snapshot.State == PlaybackState.Stopped)
+            {
+                return Shutdown(snapshot.ObservedAt);
+            }
+
             return EmptyResult;
         }
 
@@ -176,16 +181,18 @@ internal sealed class SessionEngine
         }
 
         double elapsed = Math.Max(0.0, (now - lastObservedAt).TotalSeconds);
+        double rate = EffectiveRate(currentTrack.PlaybackRate);
+        double trackAdvance = elapsed * rate;
         if (currentTrack.DurationSeconds > 0.0)
         {
-            double nextPosition = Math.Min(currentTrack.DurationSeconds, lastPositionSeconds + elapsed);
+            double nextPosition = Math.Min(currentTrack.DurationSeconds, lastPositionSeconds + trackAdvance);
             heardSeconds += Math.Max(0.0, nextPosition - lastPositionSeconds);
             lastPositionSeconds = nextPosition;
         }
         else
         {
-            heardSeconds += elapsed;
-            lastPositionSeconds += elapsed;
+            heardSeconds += trackAdvance;
+            lastPositionSeconds += trackAdvance;
         }
 
         lastObservedAt = now;
@@ -234,8 +241,9 @@ internal sealed class SessionEngine
     {
         if (snapshot.DurationSeconds > 0.0)
         {
+            double wallDelta = Math.Max(0.0, (snapshot.ObservedAt - snapshot.LastUpdatedAt).TotalSeconds);
             double raw = snapshot.State == PlaybackState.Playing
-                ? snapshot.PositionSeconds + Math.Max(0.0, (snapshot.ObservedAt - snapshot.LastUpdatedAt).TotalSeconds)
+                ? snapshot.PositionSeconds + (wallDelta * EffectiveRate(snapshot.PlaybackRate))
                 : snapshot.PositionSeconds;
             return Math.Clamp(raw, 0.0, snapshot.DurationSeconds);
         }
@@ -252,7 +260,7 @@ internal sealed class SessionEngine
 
     private static double EffectiveRate(double rate)
     {
-        return rate > 0.0 ? rate : 1.0;
+        return double.IsFinite(rate) && rate > 0.0 ? rate : 1.0;
     }
 
     private SessionEngineResult HandleSameTrack(SmtcSnapshot snapshot, double effectivePosition)
@@ -290,7 +298,17 @@ internal sealed class SessionEngine
             if (pauseDuration >= PauseSplitSeconds)
             {
                 splitClosed = BuildClosedPlayIfEligible();
-                AdvancePieceOrRollOver(snapshot.ObservedAt);
+                if (splitClosed is not null)
+                {
+                    AdvancePieceOrRollOver(snapshot.ObservedAt);
+                }
+                else
+                {
+                    // No eligible audio was heard before the pause (for example, an initial pause);
+                    // reset the start timestamp without skipping piece 1.
+                    heardSeconds = 0.0;
+                    startedAtUnix = snapshot.ObservedAt.ToUnixTimeSeconds();
+                }
             }
 
             pausedSince = null;
@@ -342,10 +360,11 @@ internal sealed class SessionEngine
 
     private void AccumulateSameTrackPlaying(SmtcSnapshot snapshot, double effectivePosition, double wallElapsed)
     {
+        double rate = Math.Max(EffectiveRate(currentTrack!.PlaybackRate), EffectiveRate(snapshot.PlaybackRate));
         if (snapshot.DurationSeconds > 0.0)
         {
             double posDelta = effectivePosition - lastPositionSeconds;
-            double maxExpected = (wallElapsed * EffectiveRate(snapshot.PlaybackRate)) + ScrubToleranceSeconds;
+            double maxExpected = (wallElapsed * rate) + ScrubToleranceSeconds;
             if (posDelta > 0.0 && posDelta <= maxExpected)
             {
                 heardSeconds += posDelta;
@@ -353,7 +372,7 @@ internal sealed class SessionEngine
         }
         else
         {
-            heardSeconds += wallElapsed;
+            heardSeconds += wallElapsed * rate;
         }
     }
 
@@ -365,14 +384,15 @@ internal sealed class SessionEngine
         }
 
         double wallElapsed = Math.Max(0.0, (now - lastObservedAt).TotalSeconds);
+        double trackAdvance = wallElapsed * EffectiveRate(currentTrack.PlaybackRate);
         if (currentTrack.DurationSeconds > 0.0)
         {
             double remaining = Math.Max(0.0, currentTrack.DurationSeconds - lastPositionSeconds);
-            heardSeconds += Math.Min(wallElapsed, remaining);
+            heardSeconds += Math.Min(trackAdvance, remaining);
         }
         else
         {
-            heardSeconds += wallElapsed;
+            heardSeconds += trackAdvance;
         }
     }
 

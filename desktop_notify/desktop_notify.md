@@ -53,8 +53,9 @@ with `-` as one of its own options.
 base64-encoded from UTF-16LE. Windows PowerShell 5.1 is used because it still projects the
 WinRT toast API, which PowerShell 7 does not, and it ships on every supported Windows. The
 script is a constant: the title, body and app ID travel only as the `DESKTOP_NOTIFY_TITLE`,
-`DESKTOP_NOTIFY_BODY` and `DESKTOP_NOTIFY_APP_ID` environment variables, added to a copy of
-the caller's environment. The script builds a `ToastText02` template and puts each text in
+`DESKTOP_NOTIFY_BODY` and `DESKTOP_NOTIFY_APP_ID` environment variables, added to an
+allowlisted copy of the caller's environment (`_WIN32_ENV_ALLOWLIST`). The script builds a
+`ToastText02` template and puts each text in
 with `CreateTextNode`, so the XML DOM escapes any markup (a `<b>` shows literally), then
 shows it through `ToastNotificationManager.CreateToastNotifier`. Any error inside the
 script exits 1.

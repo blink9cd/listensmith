@@ -41,6 +41,7 @@ final class LinernotesReviewWindowController {
 struct LinernotesReviewView: View {
   @ObservedObject var state: AppState
   @State private var snapshot: LinernotesReviewSnapshot?
+  @State private var filterText = ""
   @State private var inFlightCount = 0
   @State private var statusMessage: String?
   @State private var statusIsError = false
@@ -94,25 +95,59 @@ struct LinernotesReviewView: View {
     } else if busy && snapshot == nil {
       ProgressView("Loading review queue…")
     } else if let snapshot, !snapshot.isEmpty {
-      List {
-        if !snapshot.artists.isEmpty {
-          Section("Artists (\(snapshot.artists.count))") {
-            ForEach(snapshot.artists) { artist in artistRow(artist) }
+      let filtered = snapshot.filtered(by: filterText)
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "info.circle").foregroundStyle(.secondary)
+          Text(LinernotesReviewDisplay.queueExplanation)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+          TextField("Filter queue…", text: $filterText)
+            .textFieldStyle(.roundedBorder)
+          if !filterText.isEmpty {
+            Button {
+              filterText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Clear filter")
           }
         }
-        if !snapshot.covers.isEmpty {
-          Section("Missed Covers (\(snapshot.covers.count))") {
-            ForEach(snapshot.covers) { cover in coverRow(cover) }
-          }
-        }
-        if !snapshot.albums.isEmpty {
-          Section("Albums (\(snapshot.albums.count))") {
-            ForEach(snapshot.albums) { album in albumRow(album) }
-          }
-        }
-        if !snapshot.songs.isEmpty {
-          Section("Songs (\(snapshot.songs.count))") {
-            ForEach(snapshot.songs) { song in songRow(song) }
+
+        if filtered.isEmpty {
+          Text("No matching items in the review queue.")
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        } else {
+          List {
+            if !filtered.artists.isEmpty {
+              Section("Artists (\(filtered.artists.count))") {
+                ForEach(filtered.artists) { artist in artistRow(artist) }
+              }
+            }
+            if !filtered.covers.isEmpty {
+              Section("Missed Covers (\(filtered.covers.count))") {
+                ForEach(filtered.covers) { cover in coverRow(cover) }
+              }
+            }
+            if !filtered.albums.isEmpty {
+              Section("Albums (\(filtered.albums.count))") {
+                ForEach(filtered.albums) { album in albumRow(album) }
+              }
+            }
+            if !filtered.songs.isEmpty {
+              Section("Songs (\(filtered.songs.count))") {
+                ForEach(filtered.songs) { song in songRow(song) }
+              }
+            }
           }
         }
       }
@@ -125,9 +160,13 @@ struct LinernotesReviewView: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text(artist.name).fontWeight(.semibold)
-        Text("(\(artist.reason))").font(.caption).foregroundStyle(.secondary)
+        Text(
+          "(\(LinernotesReviewDisplay.formatReason(artist.reason, candidateCount: artist.candidates.count)))"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
         Spacer()
-        Button("No Match") { applyOverride(.artistNoMatch(artist: artist.name)) }
+        Button("Skip") { applyOverride(.artistNoMatch(artist: artist.name)) }
           .disabled(busy)
       }
       ForEach(artist.candidates) { candidate in
@@ -142,7 +181,8 @@ struct LinernotesReviewView: View {
             }
           }
           Spacer()
-          Button("Use MBID") {
+          musicBrainzButton(kind: .artist, mbid: candidate.mbid)
+          Button("Select Match") {
             applyOverride(.artistMBID(artist: artist.name, mbid: candidate.mbid))
           }
           .disabled(busy)
@@ -172,9 +212,13 @@ struct LinernotesReviewView: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text("\(album.artist) / \(album.album)").fontWeight(.semibold)
-        Text("(\(album.reason))").font(.caption).foregroundStyle(.secondary)
+        Text(
+          "(\(LinernotesReviewDisplay.formatReason(album.reason, candidateCount: album.candidates.count)))"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
         Spacer()
-        Button("No Match") {
+        Button("Skip") {
           applyOverride(.albumNoMatch(artist: album.artist, album: album.album))
         }
         .disabled(busy)
@@ -183,7 +227,8 @@ struct LinernotesReviewView: View {
         HStack {
           Text(candidate.label)
           Spacer()
-          Button("Use MBID") {
+          musicBrainzButton(kind: .releaseGroup, mbid: candidate.mbid)
+          Button("Select Match") {
             applyOverride(
               .albumMBID(artist: album.artist, album: album.album, mbid: candidate.mbid))
           }
@@ -198,9 +243,13 @@ struct LinernotesReviewView: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text("\(song.artist) / \(song.title)").fontWeight(.semibold)
-        Text("(\(song.reason))").font(.caption).foregroundStyle(.secondary)
+        Text(
+          "(\(LinernotesReviewDisplay.formatReason(song.reason, candidateCount: song.candidates.count)))"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
         Spacer()
-        Button("No Match") {
+        Button("Skip") {
           applyOverride(.songNoMatch(artist: song.artist, title: song.title, album: song.album))
         }
         .disabled(busy)
@@ -209,7 +258,8 @@ struct LinernotesReviewView: View {
         HStack {
           Text(candidate.label)
           Spacer()
-          Button("Use MBID") {
+          musicBrainzButton(kind: .recording, mbid: candidate.mbid)
+          Button("Select Match") {
             applyOverride(
               .songMBID(
                 artist: song.artist, title: song.title, album: song.album, mbid: candidate.mbid))
@@ -219,6 +269,21 @@ struct LinernotesReviewView: View {
       }
     }
     .padding(.vertical, 4)
+  }
+}
+
+extension LinernotesReviewView {
+  @ViewBuilder
+  private func musicBrainzButton(kind: MusicBrainzEntityKind, mbid: String) -> some View {
+    if let url = LinernotesReviewDisplay.musicBrainzURL(kind: kind, mbid: mbid) {
+      Button {
+        NSWorkspace.shared.open(url)
+      } label: {
+        Label("View", systemImage: "arrow.up.right.square")
+      }
+      .buttonStyle(.borderless)
+      .help("Open on MusicBrainz")
+    }
   }
 
   private func loadReview(clearBanner: Bool) {

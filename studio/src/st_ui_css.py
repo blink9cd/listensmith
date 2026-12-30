@@ -96,7 +96,22 @@ STUDIO_CSS: Final = """
     font: inherit;
     font-size: 0.85rem;
   }
-  input[type="file"] { padding: 6px 10px; }
+  input[type="file"] { padding: 0 10px 0 6px; line-height: 38px; }
+  input[type="file"]::file-selector-button {
+    height: 26px;
+    margin: 6px 10px 6px 0;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    vertical-align: middle;
+  }
+  input[type="file"]::file-selector-button:hover { background: rgba(255, 255, 255, 0.18); }
   input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
   .status { margin-top: 12px; font-size: 0.86rem; color: var(--dim); }
   .status.ok { color: var(--ok); }

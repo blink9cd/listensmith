@@ -301,7 +301,7 @@ final class PausedSeekTests: XCTestCase {
       refusedDir: dir.appendingPathComponent("refused", isDirectory: true)
     )
     let watermarkStore = WatermarkStore(
-      watermarkFile: dir.appendingPathComponent("watermark.json")
+      watermarkFile: dir.appendingPathComponent("state/watermark.json")
     )
     let relayURL = URL(string: "http://127.0.0.1:47832/1/submit-listens")!
     let storeURL = URL(string: "http://127.0.0.1:47831/1/submit-listens")!
@@ -324,7 +324,7 @@ final class PausedSeekTests: XCTestCase {
       queueStore: queueStore,
       queueDrainer: drainer,
       nowPlayingSink: sink,
-      statusStore: StatusStore(statusFile: dir.appendingPathComponent("status.json")),
+      statusStore: StatusStore(statusFile: dir.appendingPathComponent("state/status.json")),
       widgetReader: widgetReader
     )
     return PausedSeekHarness(

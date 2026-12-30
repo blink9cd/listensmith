@@ -32,52 +32,154 @@ import {
  * @typedef {<T>(task: () => Promise<T>) => Promise<T>} LockRunner
  */
 
+let relayStatusSeq = 0;
+let latestAppliedRelayStatusSeq = 0;
+let backoffEpoch = 0;
+
+/** @type {Promise<void>} */
+let defaultRelayStatusTail = Promise.resolve();
+
 /**
- * Wrap fetch for relay playing_now calls so passive relay status updates
- * whenever a delivery succeeds or fails.
- * @type {typeof fetch}
+ * Fallback async mutex used when callers omit `withLock`.
+ * @template T
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
  */
-async function trackedRelayFetch(input, init) {
-  try {
-    const response = await fetch(input, init);
-    const ok = response.status === 200;
-    void saveSession({
-      [SESSION_KEY_RELAY_STATUS]: {
-        ok,
-        status: response.status,
-        message: ok ? "ok" : `HTTP ${response.status}`,
-        updatedAt: nowSeconds(),
-      },
-    }).catch(() => {});
-    return response;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    void saveSession({
-      [SESSION_KEY_RELAY_STATUS]: {
-        ok: false,
-        status: 0,
-        message,
-        updatedAt: nowSeconds(),
-      },
-    }).catch(() => {});
-    throw error;
-  }
+function runWithDefaultRelayStatusLock(task) {
+  const next = defaultRelayStatusTail.then(task, task);
+  defaultRelayStatusTail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
 }
 
-export const nowPlayingSender = createNowPlayingSender({
-  fetchImpl: trackedRelayFetch,
-});
+/**
+ * Reserve the next monotonic request ID for relay status writes so stale
+ * out-of-order responses cannot overwrite newer status.
+ * @returns {number}
+ */
+export function nextRelayStatusSeq() {
+  relayStatusSeq += 1;
+  return relayStatusSeq;
+}
+
+/**
+ * Persist a relay status update only if no newer request ID has already been
+ * recorded, serializing the check and session write under `withLock`.
+ * @param {number} seq
+ * @param {{ ok: boolean, status: number, message: string, updatedAt: number }} status
+ * @param {LockRunner} [withLock]
+ * @returns {Promise<boolean>}
+ */
+export async function recordRelayStatusIfLatest(
+  seq,
+  status,
+  withLock = runWithDefaultRelayStatusLock,
+) {
+  return withLock(async () => {
+    if (seq <= latestAppliedRelayStatusSeq) {
+      return false;
+    }
+    latestAppliedRelayStatusSeq = seq;
+    await saveSession({ [SESSION_KEY_RELAY_STATUS]: status });
+    return true;
+  });
+}
+
+/**
+ * Increment the backoff generation counter whenever config changes reset
+ * retry backoff so an in-flight drain cannot clobber the reset.
+ * @returns {number}
+ */
+export function bumpBackoffEpoch() {
+  backoffEpoch += 1;
+  return backoffEpoch;
+}
+
+/**
+ * Return the current backoff generation counter.
+ * @returns {number}
+ */
+export function getBackoffEpoch() {
+  return backoffEpoch;
+}
+
+/**
+ * Create a fetch wrapper for relay playing_now calls so passive relay status
+ * updates whenever a delivery succeeds or fails without allowing stale
+ * responses to overwrite newer ones.
+ * @param {typeof fetch} [baseFetch]
+ * @param {LockRunner} [withLock]
+ * @returns {typeof fetch}
+ */
+export function createTrackedRelayFetch(baseFetch, withLock) {
+  return async function trackedRelayFetch(input, init) {
+    const seq = nextRelayStatusSeq();
+    const fetchFn = baseFetch ?? fetch;
+    try {
+      const response = await fetchFn(input, init);
+      const ok = response.status === 200;
+      void recordRelayStatusIfLatest(
+        seq,
+        {
+          ok,
+          status: response.status,
+          message: ok ? "ok" : `HTTP ${response.status}`,
+          updatedAt: nowSeconds(),
+        },
+        withLock,
+      ).catch(() => {});
+      return response;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      void recordRelayStatusIfLatest(
+        seq,
+        {
+          ok: false,
+          status: 0,
+          message,
+          updatedAt: nowSeconds(),
+        },
+        withLock,
+      ).catch(() => {});
+      throw error;
+    }
+  };
+}
+
+/**
+ * Create a `playing_now` sender whose passive relay status updates serialize
+ * through `withLock`.
+ * @param {LockRunner} [withLock]
+ * @returns {ReturnType<typeof createNowPlayingSender>}
+ */
+export function createLockedNowPlayingSender(withLock) {
+  return createNowPlayingSender({
+    fetchImpl: createTrackedRelayFetch(undefined, withLock),
+  });
+}
+
+export const nowPlayingSender = createLockedNowPlayingSender();
 
 /**
  * Merge a completed drain result into the latest persisted queue, removing the
  * processed prefix while preserving any records appended concurrently during
- * network I/O.
+ * network I/O and any concurrent backoff reset (detected via backoff epoch).
  * @param {QueueState} current
  * @param {object[]} snapshotPending
  * @param {DrainResult} drained
+ * @param {number} [snapshotEpoch]
+ * @param {number} [currentEpoch]
  * @returns {QueueState}
  */
-function mergeDrainedQueue(current, snapshotPending, drained) {
+export function mergeDrainedQueue(
+  current,
+  snapshotPending,
+  drained,
+  snapshotEpoch = 0,
+  currentEpoch = 0,
+) {
   const processedCount = snapshotPending.length - drained.queue.pending.length;
   const processedKeys = snapshotPending
     .slice(0, processedCount)
@@ -88,11 +190,14 @@ function mergeDrainedQueue(current, snapshotPending, drained) {
       remaining.shift();
     }
   }
+  const backoffReset = snapshotEpoch !== currentEpoch;
   return {
     pending: remaining,
     refused: drained.queue.refused,
-    backoffIndex: drained.queue.backoffIndex,
-    nextRetryAt: drained.queue.nextRetryAt,
+    backoffIndex: backoffReset
+      ? current.backoffIndex
+      : drained.queue.backoffIndex,
+    nextRetryAt: backoffReset ? current.nextRetryAt : drained.queue.nextRetryAt,
   };
 }
 
@@ -125,7 +230,7 @@ export function createDrainQueue(withLock) {
           ) {
             return null;
           }
-          return { config, queue };
+          return { config, queue, epoch: backoffEpoch };
         });
         if (snapshot === null) {
           return;
@@ -142,6 +247,8 @@ export function createDrainQueue(withLock) {
             current,
             snapshot.queue.pending,
             result,
+            snapshot.epoch,
+            backoffEpoch,
           );
           await saveQueue(merged);
           if (result.lastStatus !== null) {
@@ -260,19 +367,28 @@ export async function handleTestConnection(message, withLock) {
           message: "Token is empty.",
         })
       : validateToken(storeBaseUrl(target), rawToken);
+  const relaySeq = nextRelayStatusSeq();
   const [storeResult, relayResult] = await Promise.all([
     storeProbe,
     probeRelay(relayBaseUrl(target)),
   ]);
-  const patch = buildProbeStatusPatch(
-    storeResult,
-    relayResult,
-    rawToken === saved.token && storePort === saved.storePort,
-    relayPort === saved.relayPort,
-    nowSeconds(),
-  );
-  if (patch !== null) {
-    await withLock(() => saveSession(patch));
-  }
+  await withLock(async () => {
+    const latest = await loadConfig();
+    const relayMatchesSaved =
+      relayPort === latest.relayPort && relaySeq > latestAppliedRelayStatusSeq;
+    if (relayMatchesSaved) {
+      latestAppliedRelayStatusSeq = relaySeq;
+    }
+    const patch = buildProbeStatusPatch(
+      storeResult,
+      relayResult,
+      rawToken === latest.token && storePort === latest.storePort,
+      relayMatchesSaved,
+      nowSeconds(),
+    );
+    if (patch !== null) {
+      await saveSession(patch);
+    }
+  });
   return { ok: true, store: storeResult, relay: relayResult };
 }

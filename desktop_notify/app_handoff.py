@@ -35,10 +35,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-# Resolve sibling libraries from this file's location (AGENTS.md section 7).
+# Resolve sibling libraries relative to this file's location.
 _HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(_HERE))
-sys.path.insert(0, str(_HERE.parent / "atomic_write"))
+sys.path.append(str(_HERE))
+sys.path.append(str(_HERE.parent / "atomic_write"))
 
 import atomic_write  # noqa: E402 - import follows the sys.path bootstrap above
 

@@ -396,6 +396,31 @@ class UninstallPageAppTest(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("busy", err_e.getvalue())
 
+    def test_cutover_failure_restores_previous_page_app_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web_root = _make_web_root(root)
+            layout = fx.sample_layout()
+            host, _, _, _, err = fx.make_host(root)
+            paths = layout.paths(host.local_app_data)
+            paths.data_dir.mkdir(parents=True, exist_ok=True)
+            page_app_file = paths.data_dir / tk_page_app.PAGE_APP_FILE
+            page_app_file.write_text('{"old": true}\n', encoding="utf-8", newline="\n")
+            from dataclasses import replace as dc_replace
+
+            def _boom(**_kwargs: object) -> None:
+                raise OSError("shortcut boom")
+
+            bad_host = dc_replace(host, write_shortcut=_boom)
+            code = tk_page_app.install_page_app(
+                bad_host, layout, _SAMPLE_CFG, web_root=web_root
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("shortcut boom", err.getvalue())
+            self.assertEqual(
+                page_app_file.read_text(encoding="utf-8"), '{"old": true}\n'
+            )
+
 
 class CheckPageAppTest(unittest.TestCase):
     """check_page_app reports app, page-app.json, and shortcut health."""

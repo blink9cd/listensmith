@@ -21,9 +21,10 @@ internal static class RecordBuilder
     public const string SubmissionClientVersion = "0.1.0";
 
     /// <summary>
-    /// Maximum allowed UTF-8 byte length for a serialized record.
+    /// Maximum allowed UTF-8 byte length for the serialized listen object (<c>payload[0]</c>),
+    /// matching <c>max_listen_size</c> in <c>contract/defaults.json</c>.
     /// </summary>
-    public const int MaxRecordBytes = 14336;
+    public const int MaxListenBytes = 10240;
 
     private const int MaxDurationSeconds = 2073600;
     private const int MaxTrackCount = 9999;
@@ -35,18 +36,21 @@ internal static class RecordBuilder
     /// <param name="play">Completed play to serialize.</param>
     /// <param name="config">Adapter configuration supplying optional device metadata.</param>
     /// <returns>UTF-8 JSON bytes.</returns>
-    /// <exception cref="InvalidDataException">Thrown when the serialized payload exceeds <see cref="MaxRecordBytes"/>.</exception>
+    /// <exception cref="InvalidDataException">Thrown when the serialized <c>payload[0]</c> object exceeds <see cref="MaxListenBytes"/>.</exception>
     public static byte[] BuildSingleListenJson(ClosedPlay play, AdapterConfig config)
     {
         ArgumentNullException.ThrowIfNull(play);
         ArgumentNullException.ThrowIfNull(config);
 
         using MemoryStream buffer = new();
+        long listenByteLength;
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
             writer.WriteString("listen_type", "single");
             writer.WriteStartArray("payload");
+            writer.Flush();
+            long listenStart = buffer.Length;
             writer.WriteStartObject();
             writer.WriteNumber("listened_at", play.ListenedAtUnix);
 
@@ -87,11 +91,13 @@ internal static class RecordBuilder
             });
 
             writer.WriteEndObject();
+            writer.Flush();
+            listenByteLength = buffer.Length - listenStart;
             writer.WriteEndArray();
             writer.WriteEndObject();
         }
 
-        return EnsureWithinByteLimit(buffer.ToArray());
+        return EnsureListenWithinByteLimit(buffer.ToArray(), listenByteLength);
     }
 
     /// <summary>
@@ -100,7 +106,7 @@ internal static class RecordBuilder
     /// <param name="evt">Now-playing event to serialize.</param>
     /// <param name="config">Adapter configuration supplying optional device metadata.</param>
     /// <returns>UTF-8 JSON bytes.</returns>
-    /// <exception cref="InvalidDataException">Thrown when the serialized payload exceeds <see cref="MaxRecordBytes"/>.</exception>
+    /// <exception cref="InvalidDataException">Thrown when the serialized <c>payload[0]</c> object exceeds <see cref="MaxListenBytes"/>.</exception>
     public static byte[] BuildNowPlayingJson(NowPlayingEvent evt, AdapterConfig config)
     {
         ArgumentNullException.ThrowIfNull(evt);
@@ -111,11 +117,14 @@ internal static class RecordBuilder
         double rate = evt.PlaybackRate > 0.0 ? Math.Min(evt.PlaybackRate, MaxPlaybackRate) : 1.0;
 
         using MemoryStream buffer = new();
+        long listenByteLength;
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
             writer.WriteString("listen_type", "playing_now");
             writer.WriteStartArray("payload");
+            writer.Flush();
+            long listenStart = buffer.Length;
             writer.WriteStartObject();
 
             WriteTrackMetadata(writer, evt.Track, () =>
@@ -134,11 +143,13 @@ internal static class RecordBuilder
             });
 
             writer.WriteEndObject();
+            writer.Flush();
+            listenByteLength = buffer.Length - listenStart;
             writer.WriteEndArray();
             writer.WriteEndObject();
         }
 
-        return EnsureWithinByteLimit(buffer.ToArray());
+        return EnsureListenWithinByteLimit(buffer.ToArray(), listenByteLength);
     }
 
     private static void WriteTrackMetadata(Utf8JsonWriter writer, SmtcSnapshot track, Action writeAdditionalInfo)
@@ -204,12 +215,12 @@ internal static class RecordBuilder
         });
     }
 
-    private static byte[] EnsureWithinByteLimit(byte[] payload)
+    private static byte[] EnsureListenWithinByteLimit(byte[] payload, long listenByteLength)
     {
-        if (payload.Length > MaxRecordBytes)
+        if (listenByteLength > MaxListenBytes)
         {
             throw new InvalidDataException(
-                $"Serialized record size {payload.Length} bytes exceeds limit of {MaxRecordBytes} bytes.");
+                $"Serialized listen object size {listenByteLength} bytes exceeds limit of {MaxListenBytes} bytes.");
         }
 
         return payload;

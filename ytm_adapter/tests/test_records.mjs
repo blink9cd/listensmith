@@ -2,19 +2,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildPlayingNow, buildSingle } from "../extension/src/records.js";
+import {
+  MAX_DURATION_SECONDS,
+  MAX_LISTEN_BYTES,
+  buildPlayingNow,
+  buildSingle,
+} from "../extension/src/records.js";
 
 const PLAY_ID = "11111111-2222-4333-8444-555555555555";
 const META = { version: "0.1.0", mediaPlayer: "Chrome" };
+const UTF8 = new TextEncoder();
 
 function samplePlay(overrides = {}) {
   return {
     ls_play_id: PLAY_ID,
     ls_piece: 1,
-    title: "Time",
-    artist: "Pink Floyd",
-    album: "The Dark Side of the Moon",
-    videoId: "JwYX52BP2Sk",
+    title: "Harbor Lights",
+    artist: "The Paper Lanterns",
+    album: "Noon Tides",
+    videoId: "VidSample01",
     artworkUrl: "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
     duration: 413.8,
     startedAt: 1700000000.9,
@@ -22,6 +28,7 @@ function samplePlay(overrides = {}) {
     lastPosition: 205.7,
     lastReadAt: 1700000205.7,
     pausedAt: null,
+    playbackRate: 1.0,
     ...overrides,
   };
 }
@@ -35,9 +42,9 @@ test("buildSingle emits catalog fields, floored ints, and optional metadata when
       {
         listened_at: 1700000000,
         track_metadata: {
-          artist_name: "Pink Floyd",
-          track_name: "Time",
-          release_name: "The Dark Side of the Moon",
+          artist_name: "The Paper Lanterns",
+          track_name: "Harbor Lights",
+          release_name: "Noon Tides",
           additional_info: {
             submission_client: "listensmith-ytm-chrome",
             submission_client_version: "0.1.0",
@@ -49,10 +56,10 @@ test("buildSingle emits catalog fields, floored ints, and optional metadata when
             ls_piece: 2,
             duration_played: 205,
             duration: 413,
-            origin_url: "https://music.youtube.com/watch?v=JwYX52BP2Sk",
+            origin_url: "https://music.youtube.com/watch?v=VidSample01",
             ls_source: "catalog",
             ls_catalog_provider: "youtube_music",
-            ls_catalog_id: "JwYX52BP2Sk",
+            ls_catalog_id: "VidSample01",
             ls_artwork_url:
               "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
           },
@@ -118,9 +125,9 @@ test("buildPlayingNow emits live state fields with catalog metadata when videoId
     payload: [
       {
         track_metadata: {
-          artist_name: "Pink Floyd",
-          track_name: "Time",
-          release_name: "The Dark Side of the Moon",
+          artist_name: "The Paper Lanterns",
+          track_name: "Harbor Lights",
+          release_name: "Noon Tides",
           additional_info: {
             submission_client: "listensmith-ytm-chrome",
             submission_client_version: "0.1.0",
@@ -133,10 +140,10 @@ test("buildPlayingNow emits live state fields with catalog metadata when videoId
             ls_position_seconds: 42.5,
             ls_measured_at: 1700000042.5,
             duration: 413,
-            origin_url: "https://music.youtube.com/watch?v=JwYX52BP2Sk",
+            origin_url: "https://music.youtube.com/watch?v=VidSample01",
             ls_source: "catalog",
             ls_catalog_provider: "youtube_music",
-            ls_catalog_id: "JwYX52BP2Sk",
+            ls_catalog_id: "VidSample01",
             ls_artwork_url:
               "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
           },
@@ -218,4 +225,116 @@ test("buildSingle omits ls_device and ls_device_type when empty, oversized, or i
     assert.equal("ls_device" in info, false);
     assert.equal("ls_device_type" in info, false);
   }
+});
+
+test("buildPlayingNow emits ls_rate only for non-1.0 playback rates and clamps at 16", () => {
+  const fast = buildPlayingNow(
+    {
+      kind: "playing_now",
+      play: samplePlay({ playbackRate: 1.5 }),
+      state: "playing",
+      position: 10,
+      measuredAt: 1700000010,
+    },
+    META,
+  );
+  assert.equal(fast.payload[0].track_metadata.additional_info.ls_rate, 1.5);
+
+  const clamped = buildPlayingNow(
+    {
+      kind: "playing_now",
+      play: samplePlay({ playbackRate: 24 }),
+      state: "playing",
+      position: 10,
+      measuredAt: 1700000010,
+    },
+    META,
+  );
+  assert.equal(clamped.payload[0].track_metadata.additional_info.ls_rate, 16);
+
+  const single = buildSingle(samplePlay({ playbackRate: 1.5 }), META);
+  assert.equal(
+    "ls_rate" in single.payload[0].track_metadata.additional_info,
+    false,
+  );
+});
+
+test("buildSingle and buildPlayingNow clamp duration, duration_played, and position to 2073600", () => {
+  const huge = MAX_DURATION_SECONDS + 5000;
+  const single = buildSingle(
+    samplePlay({ duration: huge, heardSeconds: huge }),
+    META,
+  );
+  const singleInfo = single.payload[0].track_metadata.additional_info;
+  assert.equal(singleInfo.duration, MAX_DURATION_SECONDS);
+  assert.equal(singleInfo.duration_played, MAX_DURATION_SECONDS);
+
+  const now = buildPlayingNow(
+    {
+      kind: "playing_now",
+      play: samplePlay({ duration: huge }),
+      state: "playing",
+      position: huge,
+      measuredAt: 1700000010,
+    },
+    META,
+  );
+  const nowInfo = now.payload[0].track_metadata.additional_info;
+  assert.equal(nowInfo.duration, MAX_DURATION_SECONDS);
+  assert.equal(nowInfo.ls_position_seconds, MAX_DURATION_SECONDS);
+});
+
+test("buildSingle and buildPlayingNow enforce the 10240-byte per-listen cap", () => {
+  // 1) Dropping ls_artwork_url alone brings the listen under MAX_LISTEN_BYTES.
+  const artTrim = buildSingle(
+    samplePlay({
+      artworkUrl: `https://example.invalid/${"x".repeat(1900)}`,
+      album: "A".repeat(8200),
+    }),
+    META,
+  );
+  assert.ok(
+    UTF8.encode(JSON.stringify(artTrim.payload[0])).byteLength <=
+      MAX_LISTEN_BYTES,
+  );
+  assert.equal(
+    "ls_artwork_url" in artTrim.payload[0].track_metadata.additional_info,
+    false,
+  );
+  assert.equal("release_name" in artTrim.payload[0].track_metadata, true);
+
+  // 2) Dropping release_name brings the listen under MAX_LISTEN_BYTES.
+  const albumTrim = buildSingle(
+    samplePlay({
+      artworkUrl: null,
+      album: "B".repeat(11000),
+    }),
+    META,
+  );
+  assert.ok(
+    UTF8.encode(JSON.stringify(albumTrim.payload[0])).byteLength <=
+      MAX_LISTEN_BYTES,
+  );
+  assert.equal("release_name" in albumTrim.payload[0].track_metadata, false);
+
+  // 3) Huge artist_name and track_name (with multi-byte emoji) truncate cleanly under cap.
+  const hugeNames = buildPlayingNow(
+    {
+      kind: "playing_now",
+      play: samplePlay({
+        artworkUrl: null,
+        album: null,
+        artist: "🎵".repeat(4000),
+        title: 'Title "quote" '.repeat(1200),
+      }),
+      state: "playing",
+      position: 10,
+      measuredAt: 1700000010,
+    },
+    META,
+  );
+  const bytes = UTF8.encode(JSON.stringify(hugeNames.payload[0])).byteLength;
+  assert.ok(bytes <= MAX_LISTEN_BYTES, `expected <= 10240, got ${bytes}`);
+  assert.ok(hugeNames.payload[0].track_metadata.artist_name.length > 0);
+  assert.ok(hugeNames.payload[0].track_metadata.track_name.length > 0);
 });

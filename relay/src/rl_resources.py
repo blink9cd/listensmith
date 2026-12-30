@@ -98,6 +98,8 @@ STATIC_FILES: Final = (
     "page/tile_views.js",
     "page/picker_names.js",
     "page/picker_drawings.js",
+    "page/picker_prefs.js",
+    "page/media_filter.js",
     "page/setup_store.js",
     "page/copy_link.js",
     "page/scrub.js",

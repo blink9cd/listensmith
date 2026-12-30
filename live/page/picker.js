@@ -24,6 +24,7 @@ import {
 } from "./layouts.js";
 import { layoutDrawings } from "./picker_drawings.js";
 import { LAYOUT_NAMES, VIEW_NAMES } from "./picker_names.js";
+import { displaySection, mediaSection } from "./picker_prefs.js";
 import {
   forgetSwaps,
   readCells,
@@ -34,9 +35,10 @@ import {
 
 /** @typedef {import("./layouts.js").Shape} Shape */
 /** @typedef {import("./setup_store.js").DisplayPrefs} DisplayPrefs */
+/** @typedef {import("./setup_store.js").MediaFilter} MediaFilter */
 /** @typedef {import("./setup_store.js").SetupStore} SetupStore */
 /** @typedef {import("./copy_link.js").CopySeams} CopySeams */
-/** @typedef {keyof DisplayPrefs} DisplayKey */
+/** @typedef {import("./picker_prefs.js").DisplayToggleKey} DisplayToggleKey */
 
 /** How long a tap shows the picker's button. */
 export const PICKER_BUTTON_MS = 4000;
@@ -45,20 +47,6 @@ export const PICKER_BUTTON_MS = 4000;
 const TITLE = "Layout";
 /** The name of a cell's list of views, for a screen reader. */
 const VIEWS_LABEL = "Views";
-/** The title of the display preferences section. */
-const DISPLAY_TITLE = "Display";
-/**
- * Per-device visual display options, in panel order.
- * @type {ReadonlyArray<readonly [DisplayKey, string]>}
- */
-const DISPLAY_OPTIONS = Object.freeze([
-  ["adaptiveColor", "Adaptive colors"],
-  ["ambientBackdrop", "Ambient backdrop"],
-  ["vinylSleeve", "Vinyl sleeve"],
-  ["karaokeFill", "Karaoke fill"],
-  ["focusLyrics", "Focus lyrics"],
-  ["visualStats", "Visual stats"],
-]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** The icon's four squares: a 2 by 2 grid in a 24-unit box. */
@@ -81,12 +69,13 @@ const GRID_SQUARE = "8";
 
 /**
  * What the panel calls back with: a layout chosen, a cell tapped, a view
- * picked for a cell, or a display option toggled.
+ * picked for a cell, a display option toggled, or a media filter chosen.
  * @typedef {object} PanelActions
  * @property {(shape: Shape) => void} layout
  * @property {(index: number) => void} cell
  * @property {(index: number, view: string) => void} view
- * @property {(key: DisplayKey, index: number) => void} toggle
+ * @property {(key: DisplayToggleKey, index: number) => void} toggle
+ * @property {(filter: MediaFilter, index: number) => void} media
  */
 
 /**
@@ -241,32 +230,8 @@ function viewList(doc, cells, index, act) {
 }
 
 /**
- * Per-device display toggles in `DISPLAY_OPTIONS` order.
- * @param {Document} doc
- * @param {DisplayPrefs} display
- * @param {PanelActions} act
- * @returns {HTMLElement}
- */
-function displaySection(doc, display, act) {
-  const section = doc.createElement("div");
-  section.className = "picker-display";
-  const heading = doc.createElement("h3");
-  heading.className = "picker-section-title";
-  heading.textContent = DISPLAY_TITLE;
-  section.append(heading);
-  DISPLAY_OPTIONS.forEach(([key, label], index) => {
-    const toggle = button(doc, "picker-toggle", label, () =>
-      act.toggle(key, index),
-    );
-    toggle.setAttribute("aria-pressed", String(display[key]));
-    section.append(toggle);
-  });
-  return section;
-}
-
-/**
  * The panel: its title, the layouts, the current layout's cells, an open
- * cell's list of views, Display options, and Copy link.
+ * cell's list of views, Media filter, Display options, and Copy link.
  * @param {Document} doc
  * @param {string[]} cells  the setup shown
  * @param {number | null} opened  the cell whose list is open, if any
@@ -290,7 +255,11 @@ function pickerPanel(doc, cells, opened, display, act, copy) {
   if (opened !== null) {
     panel.append(viewList(doc, cells, opened, act));
   }
-  panel.append(displaySection(doc, display, act), copyLinkControl(doc, copy));
+  panel.append(
+    mediaSection(doc, display.mediaFilter, act.media),
+    displaySection(doc, display, act.toggle),
+    copyLinkControl(doc, copy),
+  );
   return panel;
 }
 
@@ -324,6 +293,15 @@ function cellFocus(index) {
  */
 function toggleFocus(index) {
   return { selector: ".picker-toggle", index };
+}
+
+/**
+ * The media filter segment button at `index`.
+ * @param {number} index
+ * @returns {Focus}
+ */
+function mediaFocus(index) {
+  return { selector: ".picker-segment", index };
 }
 
 /**
@@ -443,6 +421,12 @@ export function startPicker(doc, seams) {
       // Kept for this page even when the storage refuses it.
       writeDisplayPrefs(seams.storage, display);
       draw(toggleFocus(index));
+      seams.redraw();
+    },
+    media: (filter, index) => {
+      display = { ...display, mediaFilter: filter };
+      writeDisplayPrefs(seams.storage, display);
+      draw(mediaFocus(index));
       seams.redraw();
     },
   };

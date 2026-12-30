@@ -113,3 +113,47 @@ private func joinFields(_ fields: [String]) -> String {
   let badState = joinFields(["idle", "0", "spotify:track:a", "T", "A", "", "", "", "", "", "", ""])
   #expect(AppleScriptParser.parse(badState) == .failure(.unknownPlayerState))
 }
+
+@Test func unescapesUnitSeparatorAndPercentWithoutDoubleDecoding() throws {
+  let raw = joinFields([
+    "playing",
+    "12.0",
+    "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+    "Part A%1FPart B%1fPart C",
+    "100%25 Pure",
+    "Literal %251F Tag",
+    "",
+    "180000",
+    "1",
+    "1",
+    "",
+    "",
+  ])
+  let snapshot = try AppleScriptParser.parse(raw).get()
+  #expect(snapshot.title == "Part A\u{1F}Part B\u{1F}Part C")
+  #expect(snapshot.artist == "100% Pure")
+  #expect(snapshot.album == "Literal %1F Tag")
+  #expect(SpotifyAppleScript.currentTrackSource.contains("with timeout of 5 seconds"))
+  #expect(SpotifyAppleScript.currentTrackSource.contains("on escapeField("))
+}
+
+@Test func unescapesScalarsWithCombiningMarksWithoutFusingPercent() throws {
+  let raw = joinFields([
+    "playing",
+    "12.0",
+    "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+    "100%25\u{0301} Pure",
+    "A%\u{0301}B",
+    "Part%1F\u{0301}End",
+    "",
+    "180000",
+    "1",
+    "1",
+    "",
+    "",
+  ])
+  let snapshot = try AppleScriptParser.parse(raw).get()
+  #expect(snapshot.title == "100%\u{0301} Pure")
+  #expect(snapshot.artist == "A%\u{0301}B")
+  #expect(snapshot.album == "Part\u{1F}\u{0301}End")
+}

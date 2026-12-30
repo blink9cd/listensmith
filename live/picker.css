@@ -72,6 +72,7 @@
 .picker-cell,
 .picker-view,
 .picker-toggle,
+.picker-segment,
 .picker-copy-button {
   box-sizing: border-box;
   min-height: 2.75rem;
@@ -117,7 +118,8 @@
 .picker-layout[aria-current="true"],
 .picker-view[aria-current="true"],
 .picker-cell[aria-expanded="true"],
-.picker-toggle[aria-pressed="true"] {
+.picker-toggle[aria-pressed="true"],
+.picker-segment[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -168,10 +170,24 @@
   text-align: start;
 }
 
+.picker-media,
 .picker-display {
   display: grid;
   gap: 0.4em;
   margin: 0 0 1em;
+}
+
+.picker-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4em;
+}
+
+.picker-segment {
+  width: 100%;
+  padding: 0.45em 0.35em;
+  font-size: 0.9em;
+  text-align: center;
 }
 
 .picker-section-title {

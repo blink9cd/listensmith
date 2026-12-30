@@ -194,7 +194,8 @@ internal sealed partial class FlyoutWindow : Window
                 break;
             case LinkAction.ReloadWithAccess:
                 e.Cancel = true;
-                if (PageLinkDecision.IsUnderAnyRoot(targetUri, allowedPageRoots))
+                if (PageLinkDecision.IsUnderAnyRoot(targetUri, allowedPageRoots)
+                    && NativeFileOpener.IsRegularLocalFile(targetUri.LocalPath))
                 {
                     readAccessRoot = Path.GetDirectoryName(targetUri.LocalPath) ?? string.Empty;
                     currentUri = targetUri;
@@ -204,7 +205,7 @@ internal sealed partial class FlyoutWindow : Window
                 break;
             case LinkAction.OpenExternal:
                 e.Cancel = true;
-                if (e.IsUserInitiated)
+                if (e.IsUserInitiated && UrlGuard.IsAllowedExternalUrl(targetUri.AbsoluteUri))
                 {
                     OpenExternal(targetUri);
                 }
@@ -250,14 +251,23 @@ internal sealed partial class FlyoutWindow : Window
         switch (action)
         {
             case LinkAction.OpenExternal:
-                OpenExternal(targetUri);
+                if (UrlGuard.IsAllowedExternalUrl(targetUri.AbsoluteUri))
+                {
+                    OpenExternal(targetUri);
+                }
+
                 break;
             case LinkAction.InPlace:
-                currentUri = targetUri;
-                WebView.CoreWebView2.Navigate(targetUri.AbsoluteUri);
+                if (NativeFileOpener.IsRegularLocalFile(targetUri.LocalPath))
+                {
+                    currentUri = targetUri;
+                    WebView.CoreWebView2.Navigate(targetUri.AbsoluteUri);
+                }
+
                 break;
             case LinkAction.ReloadWithAccess:
-                if (PageLinkDecision.IsUnderAnyRoot(targetUri, allowedPageRoots))
+                if (PageLinkDecision.IsUnderAnyRoot(targetUri, allowedPageRoots)
+                    && NativeFileOpener.IsRegularLocalFile(targetUri.LocalPath))
                 {
                     readAccessRoot = Path.GetDirectoryName(targetUri.LocalPath) ?? string.Empty;
                     currentUri = targetUri;

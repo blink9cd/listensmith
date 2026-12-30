@@ -381,11 +381,16 @@ class WindowsHostAndCliTests(unittest.TestCase):
             self.assertEqual(dict(disabled_report.rows)["task"], "disabled")
             self.assertEqual(rl_status.session_lines(kit.host), [])
 
+    def _mock_probe(self, answer: rl_status.Answer) -> Any:
+        return mock.patch.multiple(
+            rl_status,
+            probe_patiently=mock.Mock(return_value=answer),
+            fetch_now=mock.Mock(return_value=(rl_status.Answer.SILENT, None)),
+        )
+
     def test_windows_status_without_config_uses_default_loopback_port(self) -> None:
         kit = _windows_kit(self)
-        with mock.patch.object(
-            rl_status, "probe_patiently", return_value=rl_status.Answer.RELAY
-        ):
+        with self._mock_probe(rl_status.Answer.RELAY):
             report = rl_status.gather(kit.host)
         self.assertEqual(report.exit_code, store_report.EXIT_HEALTHY)
         rows = dict(report.rows)
@@ -402,10 +407,7 @@ class WindowsHostAndCliTests(unittest.TestCase):
             (rl_status.Answer.LATE, store_report.EXIT_TIMED_OUT),
             (rl_status.Answer.OTHER, store_report.EXIT_ATTENTION),
         ):
-            with (
-                self.subTest(answer=answer),
-                mock.patch.object(rl_status, "probe_patiently", return_value=answer),
-            ):
+            with self.subTest(answer=answer), self._mock_probe(answer):
                 self.assertEqual(rl_status.gather(kit.host).exit_code, expected)
 
         missing_root = kit.home / "MissingMusic"
@@ -418,13 +420,11 @@ class WindowsHostAndCliTests(unittest.TestCase):
         )
         rl_config.write_config(kit.home, config, kit.git.run)
         self.assertEqual(rl_status.page_hosts(config), (rl_status.LOOPBACK,))
-        with mock.patch.object(
-            rl_status, "probe_patiently", return_value=rl_status.Answer.RELAY
-        ):
+        with self._mock_probe(rl_status.Answer.RELAY):
             root_report = rl_status.gather(kit.host)
         self.assertEqual(root_report.exit_code, store_report.EXIT_ATTENTION)
         expected_root = store_report.redact_home(str(missing_root), kit.home)
-        self.assertIn((expected_root, "missing"), root_report.rows)
+        self.assertIn(("music root", f"{expected_root} (missing)"), root_report.rows)
 
         rl_config.config_path(kit.home).write_bytes(b"port = [\n")
         bad_report = rl_status.gather(kit.host)

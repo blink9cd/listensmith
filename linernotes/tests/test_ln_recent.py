@@ -411,6 +411,29 @@ class CorrectedRecentAlbumsTest(RecentCase):
         self.correct(entry, {"release_name": None})
         self.assertEqual(self.recent(), ())
 
+    def test_podcast_media_type_is_preserved(self) -> None:
+        podcast = listen("Show Host", "Daily Briefing", T0, title="Episode 42")
+        meta = podcast["track_metadata"]
+        assert isinstance(meta, dict)
+        info = meta["additional_info"]
+        assert isinstance(info, dict)
+        info["ls_media_type"] = "podcast"
+        self.ingest(podcast)
+        self.assertEqual(
+            self.recent(),
+            (
+                RecentAlbum(
+                    "Show Host",
+                    "Daily Briefing",
+                    None,
+                    None,
+                    T0,
+                    "Episode 42",
+                    media_type="podcast",
+                ),
+            ),
+        )
+
 
 class DamagedCorrectionTest(RecentCase):
     """A damaged correction row costs its play the correction, never the read."""

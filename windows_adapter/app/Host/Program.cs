@@ -38,7 +38,22 @@ internal static class Program
         }
 
         string homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string configPath = ResolveConfigPath(configOption, homeDir);
+        if (string.IsNullOrWhiteSpace(homeDir))
+        {
+            await Console.Error.WriteLineAsync("ERROR: unable to determine user profile directory.").ConfigureAwait(false);
+            return ExitFailed;
+        }
+
+        string configPath;
+        try
+        {
+            configPath = AdapterConfigLoader.ResolveConfigPath(configOption, homeDir);
+        }
+        catch (InvalidDataException ex)
+        {
+            await Console.Error.WriteLineAsync($"ERROR: {ex.Message}").ConfigureAwait(false);
+            return ExitFailed;
+        }
 
         AdapterConfig initialConfig;
         try
@@ -130,22 +145,5 @@ internal static class Program
         }
 
         return true;
-    }
-
-    private static string ResolveConfigPath(string? configOption, string homeDir)
-    {
-        if (string.IsNullOrWhiteSpace(configOption)
-            || string.Equals(configOption, DefaultConfigDisplay, StringComparison.Ordinal))
-        {
-            return Path.Combine(homeDir, ".config", "listensmith", "windows.json");
-        }
-
-        if (configOption.StartsWith("~/", StringComparison.Ordinal)
-            || configOption.StartsWith("~\\", StringComparison.Ordinal))
-        {
-            return Path.Combine(homeDir, configOption[2..]);
-        }
-
-        return configOption;
     }
 }

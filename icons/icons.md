@@ -26,7 +26,7 @@ tagsmith's is darker than its midpoint, as the owner's pick drew it.
 
 | Ground | Gradient | Channel | Worn by |
 | --- | --- | --- | --- |
-| `GROUND`, dark red | `#3d1015` to `#1a0507` | `#2a0a0e` | The Monitor, the Launcher, the Relay, the Scrobbler, the Podcasts adapter, the Windows Tray, the favicon, and the home icon |
+| `GROUND`, dark red | `#3d1015` to `#1a0507` | `#2a0a0e` | The Monitor, the Launcher, the Relay, the Apple Music adapter, the Podcasts adapter, the Windows Tray, the favicon, and the home icon |
 | `LYRICSMITH_GROUND`, deep navy | `#163a6b` to `#081a36` | `#0f2a50` | lyricsmith's app icon |
 | `TAGSMITH_GROUND`, deep teal | `#12545c` to `#062a30` | `#0a3036` | tagsmith's app icon |
 | `ALBUMSMITH_GROUND`, royal plum | `#4a1d6b` to `#1d082e` | `#301148` | albumsmith's app icon |
@@ -45,6 +45,7 @@ picks an app's ground; the menu icons are one ink and have none.
 | `monitor/icon/app-icon.svg`, `app-icon-small.svg` | The Monitor's icon, full and small detail | Text |
 | `monitor/icon/launcher-icon.svg`, `launcher-icon-small.svg` | The Launcher's icon, full and small detail | Text |
 | `relay/icon/app-icon.svg`, `app-icon-small.svg` | The Relay's icon, full and small detail | Text |
+| `apple_music_adapter/icon/app-icon.svg`, `app-icon-small.svg` | The Apple Music adapter's icon (brushed-rose corner badge with beamed eighth notes), full and small detail | Text |
 | `podcasts_adapter/icon/app-icon.svg`, `app-icon-small.svg` | The Podcasts adapter's icon (brushed-amethyst corner badge with copper broadcast tower), full and small detail | Text |
 | `tray/icon/app-icon.svg`, `app-icon-small.svg` | The Windows Tray's icon, full and small detail | Text |
 
@@ -53,9 +54,8 @@ version. Inkscape renders into a private temporary folder; the PNG is read back,
 chunk but the image's own and its color chunks is dropped (Inkscape writes a `Software`
 text chunk and a pixel size), and only then is the committed file replaced, atomically.
 Each app's installer reads its own two SVGs and never imports this tool. A target whose
-project is absent from the tree (such as the optional Scrobbler app, or lyricsmith's,
-tagsmith's, and albumsmith's icons, from sibling repositories) is skipped and named, never
-counted stale.
+project is absent from the tree (such as lyricsmith's, tagsmith's, and albumsmith's icons,
+from sibling repositories) is skipped and named, never counted stale.
 
 The root is the nearest folder upward holding `listensmith.py`, so the tool judges its
 own files from any working directory.
@@ -89,6 +89,7 @@ run is bounded by `bounded_run`. `--mode check` needs nothing beyond Python 3.12
 | File | What it is |
 | --- | --- |
 | `src/ic_art.py` | The art: palette, geometry, and each SVG document, as pure functions. |
+| `src/ic_signs.py` | Corner-badge signs for each badged listensmith app; `ic_art` imports and re-exports `sign` and `BADGED_APPS`. |
 | `src/ic_mic.py` | lyricsmith's copper ribbon microphone, the subject its app icon crosses behind the hammer, at both detail levels; `ic_art` imports it, and it imports nothing of this tool's. |
 | `src/ic_tag.py` | tagsmith's copper price tag, the subject its app icon crosses behind the hammer, at both detail levels; `ic_art` imports it, and it imports nothing of this tool's. |
 | `src/ic_vinyl.py` | albumsmith's sideways copper vinyl record, the subject its app icon crosses behind the hammer, at both detail levels; `ic_art` imports it, and it imports nothing of this tool's. |

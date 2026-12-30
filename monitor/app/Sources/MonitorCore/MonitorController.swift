@@ -57,6 +57,8 @@ public final class MonitorController {
   private let uid: UInt32
   /// Ends the app once Start at login switches off.
   private let quit: (@MainActor () -> Void)?
+  /// Probes whether the optional Apple Music adapter is installed on this Mac.
+  let appleMusicInstalled: @MainActor () -> Bool
   /// Probes whether the optional Spotify adapter is installed on this Mac.
   let spotifyInstalled: @MainActor () -> Bool
   /// Probes whether the optional Podcasts adapter is installed on this Mac.
@@ -103,6 +105,7 @@ public final class MonitorController {
     acknowledgmentStore: any AcknowledgmentStore, hostName: String,
     uid: UInt32 = 0, quit: (@MainActor () -> Void)? = nil,
     hotkeys: (any GlobalHotkeyRegistrar)? = nil,
+    appleMusicInstalled: @escaping @MainActor () -> Bool = { false },
     spotifyInstalled: @escaping @MainActor () -> Bool = { false },
     podcastsInstalled: @escaping @MainActor () -> Bool = { false },
     podcastTranscriptModeStore: (any PodcastTranscriptModeStoring)? = nil
@@ -118,6 +121,7 @@ public final class MonitorController {
     self.hostName = hostName
     self.uid = uid
     self.quit = quit
+    self.appleMusicInstalled = appleMusicInstalled
     self.spotifyInstalled = spotifyInstalled
     self.podcastsInstalled = podcastsInstalled
     self.podcastTranscriptModeStore = podcastTranscriptModeStore
@@ -131,7 +135,9 @@ public final class MonitorController {
         Running(
           settings: loaded,
           health: HealthMonitor(
-            settings: loaded, runner: runner, clock: clock, spotifyInstalled: spotifyInstalled,
+            settings: loaded, runner: runner, clock: clock,
+            appleMusicInstalled: appleMusicInstalled,
+            spotifyInstalled: spotifyInstalled,
             podcastsInstalled: podcastsInstalled),
           feed: NowPlayingFeed(settings: loaded, source: source, clock: clock),
           lyrics: LyricsFeed(settings: loaded, fetcher: fetcher),
@@ -315,7 +321,9 @@ public final class MonitorController {
     scheduleLineTimer()
     onChange?()
   }
+}
 
+extension MonitorController {
   /// Cancel the line timer, then start one for the next stamp when the track plays at a
   /// forward rate, its lyrics are timed, and either switch would show the line.
   private func scheduleLineTimer() {

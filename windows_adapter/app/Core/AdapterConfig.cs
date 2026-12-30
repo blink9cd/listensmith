@@ -35,6 +35,7 @@ internal sealed record AdapterConfig(
 /// </summary>
 internal static class AdapterConfigLoader
 {
+    private const string DefaultConfigDisplay = "~/.config/listensmith/windows.json";
     private const int MaxDeviceLength = 64;
     private const int MaxConfigFileBytes = 256 * 1024;
     private static readonly Uri DefaultStoreUrl = new("http://127.0.0.1:47831");
@@ -110,6 +111,46 @@ internal static class AdapterConfigLoader
     }
 
     /// <summary>
+    /// Resolves a CLI <c>--config</c> option against <paramref name="homeDir"/>, expanding bare <c>~</c>
+    /// and <c>~/</c> or <c>~\</c> prefixes.
+    /// </summary>
+    /// <param name="configOption">Optional CLI config path argument.</param>
+    /// <param name="homeDir">Resolved user home directory.</param>
+    /// <returns>The resolved configuration file path.</returns>
+    /// <exception cref="InvalidDataException">Thrown when <paramref name="homeDir"/> is empty or whitespace.</exception>
+    public static string ResolveConfigPath(string? configOption, string? homeDir)
+    {
+        if (string.IsNullOrWhiteSpace(homeDir))
+        {
+            throw new InvalidDataException("Unable to determine user profile directory.");
+        }
+
+        if (string.IsNullOrWhiteSpace(configOption))
+        {
+            return Path.Combine(homeDir, ".config", "listensmith", "windows.json");
+        }
+
+        string trimmed = configOption.Trim();
+        if (string.Equals(trimmed, DefaultConfigDisplay, StringComparison.Ordinal))
+        {
+            return Path.Combine(homeDir, ".config", "listensmith", "windows.json");
+        }
+
+        if (string.Equals(trimmed, "~", StringComparison.Ordinal))
+        {
+            return homeDir;
+        }
+
+        if (trimmed.StartsWith("~/", StringComparison.Ordinal)
+            || trimmed.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            return Path.Combine(homeDir, trimmed[2..]);
+        }
+
+        return trimmed;
+    }
+
+    /// <summary>
     /// Atomically writes <paramref name="config"/> as JSON to <paramref name="configPath"/>.
     /// </summary>
     /// <param name="configPath">Destination file path.</param>
@@ -139,7 +180,7 @@ internal static class AdapterConfigLoader
         }
         catch
         {
-            File.Delete(tempPath);
+            PathSafety.TryDeleteFile(tempPath);
             throw;
         }
     }
@@ -208,6 +249,15 @@ internal static class AdapterConfigLoader
                 && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidDataException($"Configuration key '{key}' must be an absolute HTTP or HTTPS URL.");
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment)
+            || raw.Contains('?', StringComparison.Ordinal)
+            || raw.Contains('#', StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"Configuration key '{key}' must not include userinfo, query, or fragment components.");
         }
 
         return uri;

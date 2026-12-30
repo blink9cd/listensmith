@@ -68,8 +68,6 @@ public struct StatusStore: Sendable {
   /// Maximum number of bytes read from `status.json` (64 KiB).
   public static let maxStatusBytes = 64 * 1024
   private static let tempPrefix = ".status-tmp-"
-  private static let privateFileMode: mode_t = 0o600
-  private static let privateFolderMode: Int = 0o700
 
   /// Destination path for `status.json`.
   public let statusFile: URL
@@ -83,12 +81,17 @@ public struct StatusStore: Sendable {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
     let data = try encoder.encode(status)
-    try Self.writeAtomically(data, to: statusFile)
+    try AtomicWrite.write(
+      data,
+      to: statusFile,
+      tempPrefix: Self.tempPrefix,
+      makeError: StatusStoreError.posixError
+    )
   }
 
   /// Reads and decodes `AdapterStatus` from `statusFile` without following symlinks.
   public func read() throws -> AdapterStatus {
-    let data = try QueueStore.readBounded(
+    let data = try AtomicWrite.readBounded(
       from: statusFile,
       maxBytes: Self.maxStatusBytes,
       makeError: StatusStoreError.posixError,
@@ -96,62 +99,4 @@ public struct StatusStore: Sendable {
     )
     return try JSONDecoder().decode(AdapterStatus.self, from: data)
   }
-
-  private static func writeAtomically(_ data: Data, to destination: URL) throws {
-    let directory = destination.deletingLastPathComponent()
-    try FileManager.default.createDirectory(
-      at: directory,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: privateFolderMode]
-    )
-
-    let tempURL = directory.appendingPathComponent(tempPrefix + UUID().uuidString)
-    let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
-    let fileDescriptor = open(tempURL.path, flags, privateFileMode)
-    guard fileDescriptor >= 0 else {
-      throw StatusStoreError.posixError(call: "open", code: errno)
-    }
-
-    var renamed = false
-    defer {
-      if !renamed {
-        _ = unlink(tempURL.path)
-      }
-    }
-
-    do {
-      defer { _ = close(fileDescriptor) }
-      try writeAll(data, to: fileDescriptor)
-      if fsync(fileDescriptor) != 0 {  // coverage: ignore: disk fsync error
-        throw StatusStoreError.posixError(call: "fsync", code: errno)
-      }
-    }
-
-    if rename(tempURL.path, destination.path) != 0 {
-      throw StatusStoreError.posixError(call: "rename", code: errno)
-    }
-    renamed = true
-  }
-
-  private static func writeAll(_ data: Data, to fileDescriptor: Int32) throws {
-    try data.withUnsafeBytes { raw in
-      var offset = 0
-      while offset < raw.count {
-        guard let base = raw.baseAddress else {  // coverage: ignore: non-empty Data
-          break
-        }
-        let written = posixWrite(fileDescriptor, base.advanced(by: offset), raw.count - offset)
-        if written < 0 {  // coverage: ignore: disk write error or EINTR
-          if errno == EINTR { continue }  // coverage: ignore: EINTR retry
-          throw StatusStoreError.posixError(call: "write", code: errno)
-        }
-        offset += written
-      }
-    }
-  }
-}
-
-/// Calls POSIX `write(2)` outside `StatusStore` so `StatusStore.write(_:)` does not shadow it.
-private func posixWrite(_ fileDescriptor: Int32, _ buffer: UnsafeRawPointer, _ count: Int) -> Int {
-  write(fileDescriptor, buffer, count)
 }

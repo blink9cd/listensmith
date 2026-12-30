@@ -14,6 +14,7 @@
     "playing",
     "ended",
     "loadedmetadata",
+    "ratechange",
   ];
   const AD_PLAYER_SELECTOR =
     "#movie_player.ad-showing, .html5-video-player.ad-showing";
@@ -126,6 +127,10 @@
       Number.isFinite(video.duration) && video.duration > 0
         ? video.duration
         : null;
+    const playbackRate =
+      Number.isFinite(video.playbackRate) && video.playbackRate > 0
+        ? video.playbackRate
+        : 1.0;
     return {
       type: "snapshot",
       isAd: false,
@@ -139,6 +144,7 @@
       artwork: media.artwork,
       position,
       duration,
+      playbackRate,
     };
   }
 

@@ -185,6 +185,12 @@ class OpenUrlAndLeftClickSettingsTest(unittest.TestCase):
 class ActionOptionalFieldsTest(unittest.TestCase):
     """Validation of optional group, fragment, check_file, and check_key fields."""
 
+    def test_duplicate_action_name_rejected(self) -> None:
+        settings = fx.sample_settings()
+        settings["actions"] = [_base_open(), {**_base_open(), "path": r"C:\other.txt"}]
+        with self.assertRaisesRegex(tk_layout.LayoutError, "duplicate"):
+            tk_layout.validate_settings(settings)
+
     def test_valid_group_values_accepted_on_all_action_kinds(self) -> None:
         for group in ("primary", "settings"):
             settings = fx.sample_settings()

@@ -32,6 +32,7 @@ import http.client
 import json
 import plistlib
 from dataclasses import dataclass
+from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Final
@@ -39,6 +40,7 @@ from xml.parsers.expat import ExpatError
 
 import rl_agents
 import rl_app
+import rl_clients
 import rl_config
 import rl_files
 import rl_libs  # noqa: F401 - puts the store and the shared libraries on sys.path
@@ -72,6 +74,8 @@ LEGACY_PLAIN: Final = (
 JSON_TOOL: Final = "relay"
 #: The label each page address takes as a row of that object.
 PAGE_ROW: Final = "page"
+#: The label each music root takes as a status row.
+MUSIC_ROOT_ROW: Final = "music root"
 #: The `bind` row's value when the config names no address.
 EVERY_INTERFACE_ROW: Final = "every interface"
 #: Per-try timeout schedule for the Windows loopback health probe.
@@ -92,8 +96,8 @@ class Answer(enum.Enum):
     OTHER = "an answer that is not the relay's"
 
 
-def probe(port: int, timeout: float) -> Answer:
-    """Probe `GET /now` on `127.0.0.1:<port>` with bounded `timeout`."""
+def fetch_now(port: int, timeout: float) -> tuple[Answer, dict[str, object] | None]:
+    """Probe `GET /now` on `127.0.0.1:<port>` with bounded `timeout`, returning JSON if valid."""
     connection = http.client.HTTPConnection(LOOPBACK, port, timeout=timeout)
     try:
         connection.request(
@@ -102,19 +106,38 @@ def probe(port: int, timeout: float) -> Answer:
         response = connection.getresponse()
         body = response.read(MAX_PROBE_BYTES)
     except TimeoutError:
-        return Answer.LATE
+        return Answer.LATE, None
     except (OSError, http.client.HTTPException):
-        return Answer.SILENT
+        return Answer.SILENT, None
     finally:
         connection.close()
     if response.status != HTTPStatus.OK:
-        return Answer.OTHER
+        return Answer.OTHER, None
     try:
         document = json.loads(body)
     except (ValueError, RecursionError):
-        return Answer.OTHER
+        return Answer.OTHER, None
     is_relay = isinstance(document, dict) and document.get("state") in _RELAY_STATES
-    return Answer.RELAY if is_relay else Answer.OTHER
+    return (Answer.RELAY, document) if is_relay else (Answer.OTHER, None)
+
+
+def probe(port: int, timeout: float) -> Answer:
+    """Probe `GET /now` on `127.0.0.1:<port>` with bounded `timeout`."""
+    return fetch_now(port, timeout)[0]
+
+
+def clients_row(
+    port: int, budget: store_report.Budget, now: datetime
+) -> store_report.Row | None:
+    """The `clients` row from a live loopback `/now` probe, or None if unreachable/absent."""
+    wait = budget.timeout(PROBE_TIMEOUT_S)
+    if wait <= 0:
+        return None
+    answer, document = fetch_now(port, wait)
+    if answer is not Answer.RELAY or document is None:
+        return None
+    formatted = rl_clients.format_clients_seen(document.get("clients_seen"), now)
+    return None if formatted is None else ("clients", formatted)
 
 
 def probe_patiently(port: int, budget: store_report.Budget) -> Answer:
@@ -251,14 +274,14 @@ def check_roots(  # pragma: only-on posix
     config: rl_config.RelayConfig, home: Path
 ) -> tuple[list[store_report.Row], store_report.Reason | None]:
     """A row per music root, the home written as `$HOME`; one not a folder needs attention."""
-    rows = [
-        (
-            store_report.redact_home(str(root), home),
-            "present" if root.is_dir() else "missing",
-        )
-        for root in config.roots
-    ]
-    missing = sum(1 for _root, state in rows if state == "missing")
+    rows: list[store_report.Row] = []
+    missing = 0
+    for root in config.roots:
+        state = "present" if root.is_dir() else "missing"
+        if state == "missing":
+            missing += 1
+        redacted = store_report.redact_home(str(root), home)
+        rows.append((MUSIC_ROOT_ROW, f"{redacted} ({state})"))
     if not missing:
         return rows, None
     verb = "is" if missing == 1 else "are"
@@ -354,12 +377,16 @@ def _gather_windows(
         config, budget, task_state=task_state
     )
     root_rows, root_reason = check_roots(config, host.home)
+    now = datetime.fromtimestamp(host.clock()).astimezone()
+    live_clients = clients_row(config.port, budget, now)
+    extra = (live_clients,) if live_clients is not None else ()
     rows = (
         ("task", task_state),
         server_row,
         ("port", str(config.port)),
         bind_row(config),
         *root_rows,
+        *extra,
     )
     found = (late_reason, server_reason, root_reason)
     reasons = tuple(reason for reason in found if reason is not None)
@@ -395,7 +422,18 @@ def gather(
     root_rows, root_reason = check_roots(config, host.home)
     token_row, token_reason = check_token(host)
     port_row = ("port", str(config.port))
-    rows = (agent_row, app_row, port_row, bind_row(config), *root_rows, token_row)
+    now = datetime.fromtimestamp(host.clock()).astimezone()
+    live_clients = clients_row(config.port, budget, now)
+    extra = (live_clients,) if live_clients is not None else ()
+    rows = (
+        agent_row,
+        app_row,
+        port_row,
+        bind_row(config),
+        *root_rows,
+        token_row,
+        *extra,
+    )
     found = (
         late_reason,
         agent_reason,

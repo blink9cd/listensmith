@@ -354,6 +354,103 @@ public sealed class SessionEngineTests
         Assert.Equal(10, replayEnd.ClosedPlay.DurationPlayedSeconds);
     }
 
+    [Fact]
+    public void HandleSnapshot_StoppedWithBlankMetadataClosesActivePlayAndResetsToStopped()
+    {
+        SessionEngine engine = CreateEngine();
+
+        // Stopped with blank metadata when already stopped is a no-op.
+        SessionEngineResult idleBlankStop = engine.HandleSnapshot(
+            MakeSnapshot(title: string.Empty, artist: string.Empty, state: PlaybackState.Stopped, observed: BaseTime));
+        Assert.Null(idleBlankStop.ClosedPlay);
+        Assert.Null(idleBlankStop.NowPlaying);
+
+        SessionEngineResult start = engine.HandleSnapshot(
+            MakeSnapshot(state: PlaybackState.Playing, pos: 0.0, duration: 200.0, observed: BaseTime));
+        string originalPlayId = start.NowPlaying!.PlayId;
+
+        SessionEngineResult blankStop = engine.HandleSnapshot(
+            MakeSnapshot(
+                title: string.Empty,
+                artist: string.Empty,
+                state: PlaybackState.Stopped,
+                pos: 0.0,
+                duration: 0.0,
+                observed: BaseTime.AddSeconds(12)));
+
+        Assert.NotNull(blankStop.ClosedPlay);
+        Assert.Equal(originalPlayId, blankStop.ClosedPlay!.PlayId);
+        Assert.Equal(12, blankStop.ClosedPlay.DurationPlayedSeconds);
+        Assert.NotNull(blankStop.NowPlaying);
+        Assert.Equal(PlaybackState.Stopped, blankStop.NowPlaying!.State);
+        Assert.Equal(originalPlayId, blankStop.NowPlaying.PlayId);
+        Assert.Equal(PlaybackState.Stopped, engine.CurrentState);
+    }
+
+    [Fact]
+    public void HandleSnapshot_AndTick_ExtrapolateAndAccumulateConsistentlyAtNonUnitPlaybackRate()
+    {
+        SessionEngine engine = CreateEngine();
+
+        // At 2.0x rate, 5s wall delta since LastUpdatedAt advances effective position by 10s.
+        SessionEngineResult start = engine.HandleSnapshot(
+            MakeSnapshot(
+                state: PlaybackState.Playing,
+                pos: 10.0,
+                duration: 300.0,
+                rate: 2.0,
+                lastUpdated: BaseTime,
+                observed: BaseTime.AddSeconds(5)));
+
+        Assert.NotNull(start.NowPlaying);
+        Assert.Equal(20.0, start.NowPlaying!.PositionSeconds);
+        Assert.Equal(2.0, start.NowPlaying.PlaybackRate);
+
+        // Heartbeat at +30s wall time advances track position by 60s (20 -> 80).
+        NowPlayingEvent? beat = engine.Tick(BaseTime.AddSeconds(35));
+        Assert.NotNull(beat);
+        Assert.Equal(80.0, beat!.PositionSeconds);
+
+        // Rate change from 2.0x -> 1.0x after 10s wall time with +20s track advance is accepted, not treated as scrub.
+        engine.HandleSnapshot(
+            MakeSnapshot(
+                state: PlaybackState.Playing,
+                pos: 100.0,
+                duration: 300.0,
+                rate: 1.0,
+                observed: BaseTime.AddSeconds(45)));
+
+        // Shutdown 10s later at 1.0x adds 10s -> total heard = 60 + 20 + 10 = 90s.
+        SessionEngineResult shut = engine.Shutdown(BaseTime.AddSeconds(55));
+        Assert.NotNull(shut.ClosedPlay);
+        Assert.Equal(90, shut.ClosedPlay!.DurationPlayedSeconds);
+
+        // 0.5x rate with exit accumulation scales wall elapsed by 0.5x.
+        engine.HandleSnapshot(
+            MakeSnapshot(
+                title: "Slow Track",
+                state: PlaybackState.Playing,
+                pos: 0.0,
+                duration: 200.0,
+                rate: 0.5,
+                observed: BaseTime.AddSeconds(60)));
+        SessionEngineResult slowShut = engine.Shutdown(BaseTime.AddSeconds(80));
+        Assert.NotNull(slowShut.ClosedPlay);
+        Assert.Equal(10, slowShut.ClosedPlay!.DurationPlayedSeconds);
+
+        // Non-finite playback rate falls back to 1.0x.
+        SessionEngineResult nanRate = engine.HandleSnapshot(
+            MakeSnapshot(
+                title: "NaN Rate Track",
+                state: PlaybackState.Playing,
+                pos: 0.0,
+                duration: 200.0,
+                rate: double.NaN,
+                observed: BaseTime.AddSeconds(90)));
+        Assert.NotNull(nanRate.NowPlaying);
+        Assert.Equal(1.0, nanRate.NowPlaying!.PlaybackRate);
+    }
+
     private static SessionEngine CreateEngine()
     {
         int seq = 0;

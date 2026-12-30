@@ -15,7 +15,6 @@ resolves the followed record's track when it is not the one already shown, then 
 - `on_artist_held`, called by the fetch worker after a fetch, re-reads that artist's
   held tracks, lyrics or not, and pushes when the followed track is one of them, so the
   artist panel, or a tile's artist record, appears while the song plays.
-
 - `nudge_lyrics`, called by the server for `POST /1/lyrics-offset`, steps a held file
   track's saved lyrics nudge (`rl_offsets`), holds the track with it, and pushes when it
   is the followed track, so every page refetches its lyrics at the new timing.
@@ -62,6 +61,7 @@ from pathlib import Path
 
 import rl_libs  # noqa: F401 - puts linernotes' src/ on sys.path before ln_types
 import rl_bg_fetch
+import rl_clients
 import rl_events
 import rl_feed
 import rl_fetch
@@ -139,13 +139,7 @@ class Relay:
         lookup_prefs: rl_lookup_prefs.LookupPrefsStore | None = None,
         lyricsmith_cmd: tuple[str, ...] | None = None,
     ) -> None:
-        """A relay showing nothing yet; `clock` is the relay's own wall clock.
-
-        `end_tolerance_s` is the contract's `end_tolerance_seconds` (`rl_feed.is_ended`).
-
-        With no `recent` table, one reads the store linernotes' paths in `tracks` name,
-        confining files to the same roots and naming problems the same way.
-        """
+        """A relay showing nothing yet; `clock` is the relay's wall clock, `end_tolerance_s` is `rl_feed.is_ended`'s."""
         self._feed = feed
         if recent is None:
             recent = RecentTable(
@@ -180,6 +174,7 @@ class Relay:
         self._end_due: float | None = None
         self._control_guard: tuple[PlayerKey, str | None, float, float] | None = None
         self._supplements = rl_supplement.SupplementSlot()
+        self.clients = rl_clients.ClientRegistry()
 
     @property
     def tracks(self) -> Tracks:
@@ -214,6 +209,7 @@ class Relay:
             self._tracks.resolve(record)
         with self._lock:
             now = self._clock()
+            self.clients.record(record.player.client, now)
             if rl_control.is_stale_after_control(self._control_guard, record, now):
                 return
             self._feed.accept(record, now)

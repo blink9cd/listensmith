@@ -39,7 +39,7 @@ import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 DEFAULT_EXTENSION_DIR: Final = _HERE.parent / "extension"
 DEFAULT_TIMEOUT_S, MAX_REQUEST_BODY_BYTES = 30.0, 1_048_576
 MIN_PLAYBACK_S, POLL_INTERVAL_S, SERVER_JOIN_TIMEOUT_S = 2.6, 0.1, 5.0
-STUB_TOKEN, VIDEO_ID = "0" * 64, "dQw4w9WgXcQ"
+STUB_TOKEN, VIDEO_ID = "0" * 64, "VidSmoke001"
 WATCH_URL: Final = f"https://music.youtube.com/watch?v={VIDEO_ID}"
 TRACK_TITLE, TRACK_ARTIST, TRACK_ALBUM = (
     "Smoke Test Track",

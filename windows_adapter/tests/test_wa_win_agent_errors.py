@@ -102,15 +102,33 @@ class InstallErrorBranchesTest(unittest.TestCase):
                 ),
                 wa_ops.EXIT_REFUSED,
             )
+            host_rel, _o_rel, err_rel = make_host(root / "home", root / "adapter")
             self.assertEqual(
                 wa_win_agent.install_windows_adapter(
-                    host,
+                    host_rel,
                     scheduler=sched,
                     end_task_fn=lambda _n: None,
+                    publish_fn=publish_stub,
                     local_app_data=Path("relative_dir"),
                 ),
                 wa_ops.EXIT_REFUSED,
             )
+            self.assertIn("absolute", err_rel.getvalue())
+
+            with mock.patch(
+                "agent_scheduler.JobSpec",
+                side_effect=ValueError("invalid job configuration"),
+            ):
+                self.assertEqual(
+                    wa_win_agent.install_windows_adapter(
+                        host,
+                        scheduler=sched,
+                        end_task_fn=lambda _n: None,
+                        publish_fn=publish_stub,
+                        local_app_data=local_app_data,
+                    ),
+                    wa_ops.EXIT_REFUSED,
+                )
 
             with mock.patch(
                 "wa_win_agent._default_scheduler_and_stopper",
@@ -205,6 +223,32 @@ class InstallErrorBranchesTest(unittest.TestCase):
                 wa_ops.EXIT_REFUSED,
             )
             self.assertFalse((fresh_local / "listensmith" / "windows_adapter").exists())
+
+            # Rollback restarts a previously running task.
+            sched_running = FakeScheduler(
+                initial=agent_scheduler.JobReading(
+                    agent_scheduler.JobState.INSTALLED, True, ""
+                ),
+                fail_install=agent_scheduler.SchedulerError("schtasks create failed"),
+            )
+            self.assertEqual(
+                wa_win_agent.install_windows_adapter(
+                    host,
+                    scheduler=sched_running,
+                    end_task_fn=lambda _n: None,
+                    publish_fn=publish_stub,
+                    wait_ready=lambda: True,
+                    local_app_data=local_app_data,
+                ),
+                wa_ops.EXIT_REFUSED,
+            )
+            self.assertIn(
+                ("set_enabled", (wa_win_agent.ADAPTER_TASK_NAME, True)),
+                sched_running.events,
+            )
+            self.assertIn(
+                ("start", wa_win_agent.ADAPTER_TASK_NAME), sched_running.events
+            )
 
             sched_u = FakeScheduler(
                 initial=agent_scheduler.JobReading(

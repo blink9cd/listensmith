@@ -26,7 +26,7 @@ public enum ServiceCommands {
 
     let portText = trimmed(draft.portText)
     if !portText.isEmpty {
-      guard let port = Int(portText), (1...65535).contains(port) else {
+      guard isASCIIDigits(portText), let port = Int(portText), (1...65535).contains(port) else {
         return .failure(.invalidPort)
       }
       args.append("--port=\(port)")
@@ -132,30 +132,30 @@ public enum ServiceCommands {
       timeoutSeconds: defaultTimeoutSeconds)
   }
 
+  /// Validate `draft` and build `listensmith apple-music install`.
+  public static func appleMusicInstall(
+    settings: MonitorSettings, draft: AppleMusicServiceDraft
+  ) -> Result<Command, ServiceCommandError> {
+    adapterInstall(
+      role: "apple-music", settings: settings,
+      storePortText: draft.storePortText, relayPortText: draft.relayPortText)
+  }
+
+  /// Build `listensmith apple-music uninstall`.
+  public static func appleMusicUninstall(settings: MonitorSettings) -> Command {
+    Command(
+      executable: settings.python,
+      arguments: [settings.listensmith, "apple-music", "uninstall"],
+      timeoutSeconds: defaultTimeoutSeconds)
+  }
+
   /// Validate `draft` and build `listensmith spotify install`.
   public static func spotifyInstall(
     settings: MonitorSettings, draft: SpotifyServiceDraft
   ) -> Result<Command, ServiceCommandError> {
-    if containsNul([draft.storePortText, draft.relayPortText]) { return .failure(.nulByte) }
-    var args = [settings.listensmith, "spotify", "install"]
-    let storePort = trimmed(draft.storePortText)
-    if !storePort.isEmpty {
-      guard let port = Int(storePort), (1...65535).contains(port) else {
-        return .failure(.invalidPort)
-      }
-      args.append("--store-port=\(port)")
-    }
-    let relayPort = trimmed(draft.relayPortText)
-    if !relayPort.isEmpty {
-      guard let port = Int(relayPort), (1...65535).contains(port) else {
-        return .failure(.invalidPort)
-      }
-      args.append("--relay-port=\(port)")
-    }
-    return .success(
-      Command(
-        executable: settings.python, arguments: args,
-        timeoutSeconds: monitorInstallTimeoutSeconds))
+    adapterInstall(
+      role: "spotify", settings: settings,
+      storePortText: draft.storePortText, relayPortText: draft.relayPortText)
   }
 
   /// Build `listensmith spotify uninstall`.
@@ -170,18 +170,27 @@ public enum ServiceCommands {
   public static func podcastsInstall(
     settings: MonitorSettings, draft: PodcastsServiceDraft
   ) -> Result<Command, ServiceCommandError> {
-    if containsNul([draft.storePortText, draft.relayPortText]) { return .failure(.nulByte) }
-    var args = [settings.listensmith, "podcasts", "install"]
-    let storePort = trimmed(draft.storePortText)
+    adapterInstall(
+      role: "podcasts", settings: settings,
+      storePortText: draft.storePortText, relayPortText: draft.relayPortText)
+  }
+
+  /// Shared validator and command builder for opt-in adapter installs with store/relay ports.
+  private static func adapterInstall(
+    role: String, settings: MonitorSettings, storePortText: String, relayPortText: String
+  ) -> Result<Command, ServiceCommandError> {
+    if containsNul([storePortText, relayPortText]) { return .failure(.nulByte) }
+    var args = [settings.listensmith, role, "install"]
+    let storePort = trimmed(storePortText)
     if !storePort.isEmpty {
-      guard let port = Int(storePort), (1...65535).contains(port) else {
+      guard isASCIIDigits(storePort), let port = Int(storePort), (1...65535).contains(port) else {
         return .failure(.invalidPort)
       }
       args.append("--store-port=\(port)")
     }
-    let relayPort = trimmed(draft.relayPortText)
+    let relayPort = trimmed(relayPortText)
     if !relayPort.isEmpty {
-      guard let port = Int(relayPort), (1...65535).contains(port) else {
+      guard isASCIIDigits(relayPort), let port = Int(relayPort), (1...65535).contains(port) else {
         return .failure(.invalidPort)
       }
       args.append("--relay-port=\(port)")
@@ -198,6 +207,14 @@ public enum ServiceCommands {
       executable: settings.python,
       arguments: [settings.listensmith, "podcasts", "uninstall"],
       timeoutSeconds: defaultTimeoutSeconds)
+  }
+
+  /// Derive the YouTube Music Chrome extension folder from `settings.listensmith`.
+  public static func youtubeMusicExtensionURL(settings: MonitorSettings) -> URL {
+    URL(fileURLWithPath: settings.listensmith)
+      .deletingLastPathComponent()
+      .appendingPathComponent("ytm_adapter")
+      .appendingPathComponent("extension")
   }
 
   /// Format a finished `CommandOutcome` into a user-facing summary and output text.
@@ -242,10 +259,16 @@ public enum ServiceCommands {
     trimmed(String(decoding: data, as: UTF8.self))
   }
 
+  /// Whether `text` is non-empty and consists strictly of ASCII digits (`0`–`9`).
+  private static func isASCIIDigits<S: StringProtocol>(_ text: S) -> Bool {
+    !text.isEmpty && text.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 }
+  }
+
   /// Whether `raw` is a valid `HH:MM` 24-hour clock time (`00:00`–`23:59`).
   private static func isValidExportTime(_ raw: String) -> Bool {
     let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
     guard parts.count == 2, parts[0].count == 2, parts[1].count == 2,
+      isASCIIDigits(parts[0]), isASCIIDigits(parts[1]),
       let hour = Int(parts[0]), let minute = Int(parts[1]),
       (0...23).contains(hour), (0...59).contains(minute)
     else { return false }

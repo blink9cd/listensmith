@@ -1,7 +1,7 @@
 import Foundation
 import protocol MenubarKitCore.Cancellable
 
-// The lyrics nudge (item 46): the Lyrics timing row's steps and text, the store's token
+// The lyrics nudge: the Lyrics timing row's steps and text, the store's token
 // file rules, and the nudger that posts one step to the relay's `/1/lyrics-offset`. The
 // relay owns the step's size and the saved table; the Monitor sends a word and shows the
 // answer, and never shifts a stamp itself.

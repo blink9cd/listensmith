@@ -33,7 +33,7 @@ def evaluate_status(
 ) -> list[tuple[str, str]]:
     """Return ``(human_text, steady_cause)`` pairs for every active Spotify adapter problem."""
     problems: list[tuple[str, str]] = []
-    if payload.get("running") is False:
+    if payload.get("running") is not True:
         problems.append(("Spotify adapter is not running", "not running"))
     if payload.get("automation_state") == "denied":
         problems.append(

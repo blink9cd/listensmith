@@ -59,7 +59,7 @@ ENTITLEMENTS: Final = Path(__file__).resolve().parents[1] / "entitlements.plist"
 #: The agent's whole PATH: launchd's own is minimal, and the relay needs nothing more.
 AGENT_PATH: Final = "/usr/bin:/bin"
 #: Where Listensmith Relay.app installs, under the home: an Applications folder, where
-#: macOS keeps an app record, and so a Login Items row, for it (toolkit item 314). The
+#: macOS keeps an app record, and so a Login Items row, for it. The
 #: relay's own folder in the store's data folder keeps its logs and work folders.
 APP_DIR: Final = Path("Applications")
 #: The relay's folder inside the store's data folder; it holds staging and `logs/`.
@@ -113,7 +113,7 @@ def app_path(home: Path) -> Path:
 
 
 def legacy_path(home: Path) -> Path:
-    """Where the app lived before toolkit item 314: the relay's own folder."""
+    """Where the app lived previously: the relay's own folder."""
     return relay_dir(home) / APP.app_name
 
 

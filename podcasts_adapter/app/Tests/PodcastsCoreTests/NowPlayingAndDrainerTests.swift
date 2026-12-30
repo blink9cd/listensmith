@@ -301,11 +301,11 @@ final class NowPlayingAndDrainerTests: XCTestCase {
   }
 
   @MainActor
-  func testQueueDrainerUnwritableAndUnreadableQueuePaths() async throws {
+  func testQueueDrainerStopsWhenRefusedDirIsUnwritable() async throws {
     let dir = try makeTempDir()
     let queueDir = dir.appendingPathComponent("queue")
     let blockedRefused = dir.appendingPathComponent("blocked-refused")
-    try FileManager.default.createDirectory(at: queueDir, withIntermediateDirectories: true)
+    try AtomicWrite.ensureDirectory(queueDir)
     try Data("blocker".utf8).write(to: blockedRefused)
 
     let blockedStore = QueueStore(queueDir: queueDir, refusedDir: blockedRefused)
@@ -324,9 +324,19 @@ final class NowPlayingAndDrainerTests: XCTestCase {
     XCTAssertEqual(bigUnwritable, .stopped(error: "queue unwritable"))
     try FileManager.default.removeItem(at: bigFile)
 
-    let enqueued = try blockedStore.enqueue(makePlay(piece: 3), version: "0.1.0")
+    _ = try blockedStore.enqueue(makePlay(piece: 3), version: "0.1.0")
     let settleFail = await blockedDrainer.drain()
     XCTAssertEqual(settleFail, .stopped(error: "queue unwritable"))
+  }
+}
+
+extension NowPlayingAndDrainerTests {
+  @MainActor
+  func testQueueDrainerStopsWhenQueueFileOrDirIsUnreadable() async throws {
+    let dir = try makeTempDir()
+    let queueDir = dir.appendingPathComponent("queue")
+    let store = QueueStore(queueDir: queueDir, refusedDir: dir.appendingPathComponent("refused"))
+    let enqueued = try store.enqueue(makePlay(piece: 3), version: "0.1.0")
 
     try FileManager.default.setAttributes(
       [.posixPermissions: 0o000],
@@ -339,7 +349,7 @@ final class NowPlayingAndDrainerTests: XCTestCase {
       )
     }
     let unreadDrainer = QueueDrainer(
-      store: QueueStore(queueDir: queueDir, refusedDir: dir.appendingPathComponent("refused")),
+      store: store,
       client: SequenceClient([]),
       submitURL: { [storeURL] in storeURL },
       token: { "t" }

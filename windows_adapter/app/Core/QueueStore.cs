@@ -117,9 +117,8 @@ internal sealed class QueueStore
     public void DeleteQueued(string filePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        string fullQueueDir = Path.GetFullPath(queueDir);
         string fullPath = Path.GetFullPath(filePath);
-        if (!fullPath.StartsWith(fullQueueDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (!IsContainedInDirectory(fullPath, queueDir))
         {
             throw new ArgumentException("File path must reside within the queue directory.", nameof(filePath));
         }
@@ -140,14 +139,35 @@ internal sealed class QueueStore
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         ArgumentNullException.ThrowIfNull(reason);
 
-        string fileName = Path.GetFileName(filePath);
-        string whyPath = Path.Combine(refusedDir, $"{fileName}{WhySuffix}");
-        string refusedPath = Path.Combine(refusedDir, fileName);
+        string fullSourcePath = Path.GetFullPath(filePath);
+        if (!IsContainedInDirectory(fullSourcePath, queueDir))
+        {
+            throw new ArgumentException("File path must reside within the queue directory.", nameof(filePath));
+        }
+
+        string fileName = Path.GetFileName(fullSourcePath);
+        string whyPath = Path.GetFullPath(Path.Combine(refusedDir, $"{fileName}{WhySuffix}"));
+        string refusedPath = Path.GetFullPath(Path.Combine(refusedDir, fileName));
+        if (string.IsNullOrEmpty(fileName)
+            || !IsContainedInDirectory(refusedPath, refusedDir)
+            || !IsContainedInDirectory(whyPath, refusedDir))
+        {
+            throw new ArgumentException("Refused target path must reside within the refused directory.", nameof(filePath));
+        }
 
         // Write the diagnostic sidecar atomically first so a crash never leaves an unexplained refused payload.
         byte[] whyPayload = SerializeWhyJson(statusCode, reason, refusedAt);
         WriteFileAtomic(refusedDir, whyPath, whyPayload);
-        File.Move(filePath, refusedPath, overwrite: true);
+        File.Move(fullSourcePath, refusedPath, overwrite: true);
+    }
+
+    private static bool IsContainedInDirectory(string fullPath, string directory)
+    {
+        StringComparison comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        string fullDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return fullPath.StartsWith(fullDirectory + Path.DirectorySeparatorChar, comparison);
     }
 
     private static void WriteFileAtomic(string directory, string targetPath, byte[] payload)
@@ -156,12 +176,17 @@ internal sealed class QueueStore
         string tempPath = Path.Combine(directory, $".{Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllBytes(tempPath, payload);
+            using (FileStream stream = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
             File.Move(tempPath, targetPath, overwrite: true);
         }
         catch
         {
-            File.Delete(tempPath);
+            PathSafety.TryDeleteFile(tempPath);
             throw;
         }
     }

@@ -2,6 +2,30 @@
 
 Notable changes to this project, newest first.
 
+## 1.0.1 - 2026-12-29
+
+### Fixed
+
+- **Windows SMTC adapter (`windows_adapter`):** Handled `PlaybackState.Stopped` before
+  blank-title guards so stopped sessions close eligible plays and emit `stopped`; enforced
+  the 10,240-byte per-listen cap; quarantined permanently refused queue entries; bounded
+  SMTC property fetches with a 5 s timeout; aligned `playbackRate` extrapolation and
+  `StartTime` subtraction; hardened Win32 PID checks, config path normalization,
+  `refused_count` validation, and rollback restarts.
+- **YouTube Music extension (`ytm_adapter`):** Propagated `playbackRate` (`ls_rate`) through
+  snapshot, engine, and records; clamped duration/position and enforced the 10,240-byte
+  listen cap; enforced `redirect: "error"` and capped streaming reads in `transport.js`;
+  guarded backoff resets with a generation epoch and `relayStatus` with monotonic request
+  IDs; flushed `stopped` and eligible `single` records on token clear; emitted `paused`
+  `playing_now` on ads.
+- **macOS adapters & Monitor (`apple_music_adapter`, `spotify_adapter`, `podcasts_adapter`,
+  `monitor`):** Enforced token file ownership/permission/format checks, `O_NOFOLLOW` reads,
+  exclusive `0600` `flock` instance locks, streaming capped HTTP reads, off-`@MainActor`
+  AppleScript execution with timeouts, SSE event caps, finiteness and overflow guards,
+  piece-999 rollover, and shared hardened loopback `URLSession` configuration.
+- **Documentation & packaging:** Reconciled `apple_music_adapter` and `icons/` across
+  `README.md`, `pyproject.toml`, `.swiftlint.yml`, and `samples/README.md`.
+
 ## 1.0.0 - 2026-12-27
 
 ### Added

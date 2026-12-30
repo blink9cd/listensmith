@@ -251,11 +251,12 @@ final class WidgetNowPlayingEngineTests: XCTestCase {
     )
     let coordinator = PodcastsCoordinator(
       reader: dbReader,
-      watermarkStore: WatermarkStore(watermarkFile: dir.appendingPathComponent("watermark.json")),
+      watermarkStore: WatermarkStore(
+        watermarkFile: dir.appendingPathComponent("state/watermark.json")),
       queueStore: queueStore,
       queueDrainer: drainer,
       nowPlayingSink: sink,
-      statusStore: StatusStore(statusFile: dir.appendingPathComponent("status.json")),
+      statusStore: StatusStore(statusFile: dir.appendingPathComponent("state/status.json")),
       widgetReader: widgetReader
     )
     return CoordinatorHarness(

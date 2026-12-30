@@ -40,7 +40,7 @@ import store_launcher
 WATCH_LABEL: Final = "local.listensmith.linernotes.watch"
 DAILY_LABEL: Final = "local.listensmith.linernotes.daily"
 #: The app this agent belongs to: System Settings' Login Items lists the agent under its
-#: row (toolkit item 314). Restated from that app's layout.json, which a test pins.
+#: row. Restated from that app's layout.json, which a test pins.
 APP_BUNDLE_ID: Final = "local.listensmith.monitor"
 #: When the daily bulk runs, 24-hour local time.
 DAILY_TIME: Final = "05:30"

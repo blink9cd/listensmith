@@ -19,10 +19,12 @@ namespace WindowsAdapter.Host;
 internal sealed class SmtcBridge : IDisposable
 {
     private const int ChannelCapacity = 256;
+    private static readonly TimeSpan MediaPropertiesTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Channel<SmtcSnapshot> channel;
     private readonly GlobalSystemMediaTransportControlsSessionManager manager;
     private readonly Dictionary<string, TrackedSession> trackedSessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource disposeCts = new();
     private readonly object gate = new();
     private bool disposed;
 
@@ -73,6 +75,7 @@ internal sealed class SmtcBridge : IDisposable
             }
 
             disposed = true;
+            disposeCts.Cancel();
             toDetach = [.. trackedSessions.Values];
             trackedSessions.Clear();
         }
@@ -92,6 +95,7 @@ internal sealed class SmtcBridge : IDisposable
         }
 
         channel.Writer.TryComplete();
+        disposeCts.Dispose();
     }
 
     private static bool IsWinRtDisconnect(Exception ex)
@@ -323,19 +327,33 @@ internal sealed class SmtcBridge : IDisposable
         }
         catch (Exception ex) when (IsWinRtDisconnect(ex))
         {
-            // Session closed or disconnected while reading properties; SessionsChanged handles cleanup.
+            // Session closed, timed out, or disconnected while reading properties; SessionsChanged handles cleanup.
         }
+#pragma warning disable CA1031 // Fire-and-forget WinRT event handler must log and contain unexpected failures.
+        catch (Exception ex)
+        {
+            await Console.Error
+                .WriteLineAsync($"WARN: SMTC snapshot capture failed: {ex.GetType().Name}: {ex.Message}")
+                .ConfigureAwait(false);
+        }
+#pragma warning restore CA1031
     }
 
     private async Task<SmtcSnapshot?> CaptureSnapshotAsync(GlobalSystemMediaTransportControlsSession session)
     {
+        CancellationToken disposeToken;
         lock (gate)
         {
             if (disposed)
             {
                 return null;
             }
+
+            disposeToken = disposeCts.Token;
         }
+
+        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(disposeToken);
+        timeoutCts.CancelAfter(MediaPropertiesTimeout);
 
         string appId = session.SourceAppUserModelId ?? string.Empty;
         if (string.IsNullOrWhiteSpace(appId))
@@ -344,14 +362,16 @@ internal sealed class SmtcBridge : IDisposable
         }
 
         GlobalSystemMediaTransportControlsSessionMediaProperties? media =
-            await session.TryGetMediaPropertiesAsync().AsTask().ConfigureAwait(false);
+            await session.TryGetMediaPropertiesAsync().AsTask(timeoutCts.Token).ConfigureAwait(false);
         GlobalSystemMediaTransportControlsSessionPlaybackInfo? playback = session.GetPlaybackInfo();
         GlobalSystemMediaTransportControlsSessionTimelineProperties? timeline = session.GetTimelineProperties();
 
         DateTimeOffset observedAt = DateTimeOffset.UtcNow;
         MediaKind kind = MapMediaKind(playback?.PlaybackType ?? media?.PlaybackType);
         PlaybackState state = MapPlaybackState(playback?.PlaybackStatus);
-        double positionSeconds = timeline is not null ? Math.Max(0.0, timeline.Position.TotalSeconds) : 0.0;
+        double positionSeconds = timeline is not null
+            ? Math.Max(0.0, (timeline.Position - timeline.StartTime).TotalSeconds)
+            : 0.0;
         double durationSeconds = timeline is not null
             ? Math.Max(0.0, (timeline.EndTime - timeline.StartTime).TotalSeconds)
             : 0.0;

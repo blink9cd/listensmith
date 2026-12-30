@@ -12,8 +12,10 @@
 // "Idle" here means the answer is wanted: main.js syncs it true while idle
 // and while a Recent wall tile is shown (answer_keepers.js `wantedAnswers`),
 // so a wall tile keeps the answer, its swap clock, and its refetches too.
+import { filterRecent } from "./media_filter.js";
 import { WALL_DRIFT_PX, gridFor, recentKeys, wallTickMs } from "./wall.js";
 
+/** @typedef {import("./setup_store.js").MediaFilter} MediaFilter */
 /** @typedef {import("./wall.js").RecentAnswer} RecentAnswer */
 /** @typedef {import("./render.js").WallData} WallData */
 /** @typedef {import("./render.js").RecentHeld} RecentHeld */
@@ -49,13 +51,19 @@ function noTimer() {}
  *   sync: (nowIdle: boolean) => void,
  *   reconnected: () => void,
  *   refresh: () => void,
- *   answer: (nowMs: number) => RecentHeld,
- *   data: (nowMs: number) => WallData,
+ *   answer: (nowMs: number, filter?: MediaFilter) => RecentHeld,
+ *   data: (nowMs: number, filter?: MediaFilter) => WallData,
  * }}
  */
 export function idleWall(redraw, seams) {
   /** @type {RecentAnswer | undefined} */
   let recent;
+  /** @type {RecentAnswer | undefined} */
+  let cachedSource;
+  /** @type {MediaFilter} */
+  let cachedFilter = "both";
+  /** @type {RecentAnswer | undefined} */
+  let cachedFiltered;
   let arrivedMs = 0;
   let cancel = noTimer;
   let idle = false;
@@ -125,13 +133,32 @@ export function idleWall(redraw, seams) {
   };
 
   /**
+   * Filter `recent` by `filter`, memoized by `(recent, filter)` so animation
+   * frames reuse the same object reference and never trigger DOM rebuilds.
+   * @param {MediaFilter} filter
+   * @returns {RecentAnswer | undefined}
+   */
+  const filtered = (filter) => {
+    if (!recent || filter === "both") {
+      return recent;
+    }
+    if (recent !== cachedSource || filter !== cachedFilter) {
+      cachedSource = recent;
+      cachedFilter = filter;
+      cachedFiltered = filterRecent(recent, filter);
+    }
+    return cachedFiltered;
+  };
+
+  /**
    * The answer held and its age, without the grid: what a Recent wall tile
    * reads every frame, so it never measures the screen.
    * @param {number} nowMs
+   * @param {MediaFilter} [filter]
    * @returns {RecentHeld}
    */
-  const answer = (nowMs) => ({
-    recent,
+  const answer = (nowMs, filter = "both") => ({
+    recent: filtered(filter),
     nowMs,
     sinceMs: nowMs - arrivedMs,
     lost: coverLost,
@@ -166,14 +193,15 @@ export function idleWall(redraw, seams) {
       }
     },
     answer,
-    data(nowMs) {
+    data(nowMs, filter = "both") {
       const { width, height } = seams.screen();
       // The tiles keep the drift's reach from each edge, so the drift never
       // carries one off the screen.
       const room = 2 * WALL_DRIFT_PX;
-      const albums = recent ? recentKeys(recent).length : 0;
+      const shownRecent = filtered(filter);
+      const albums = shownRecent ? recentKeys(shownRecent).length : 0;
       const grid = gridFor(albums, width - room, height - room);
-      return { ...answer(nowMs), grid };
+      return { ...answer(nowMs, filter), grid };
     },
   };
 }

@@ -9,7 +9,8 @@ __pycache__/
 coverage.xml
 htmlcov/
 .venv/
-# `npm ci --ignore-scripts` in live/ installs the page's pinned test tools here.
+# `npm ci --ignore-scripts` in live/ and ytm_adapter/ installs pinned test tools here
+# (no trailing slash so a symlinked node_modules is also ignored).
 node_modules
 # `pip install ".[test]"` builds in place, leaving these beside the sources.
 build/
@@ -17,6 +18,7 @@ build/
 # SwiftPM build output and its per-package state, beside the Monitor's app package.
 .build/
 .swiftpm/
-# .NET build output beside the Windows adapter's C# projects.
-bin
-obj
+# .NET build and test output beside the Windows adapter's C# projects.
+bin/
+obj/
+TestResults/

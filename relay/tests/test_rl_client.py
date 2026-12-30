@@ -170,7 +170,9 @@ class RelayClientLoopbackLiveTest(fx.ServerCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(resp.headers.get("content-type"), "application/json")
         self.assertEqual(resp.headers.get("cache-control"), "no-store")
-        self.assertEqual(resp.json(), {"state": "idle", "ended": False})
+        self.assertEqual(
+            resp.json(), {"state": "idle", "ended": False, "clients_seen": {}}
+        )
 
         refused = self.read(rl_routes.NOW_PATH, peer=fx.OUTSIDE_PEER)
         self.assertEqual(refused.status, 403)
@@ -191,7 +193,9 @@ class RelayClientLoopbackLiveTest(fx.ServerCase):
     def test_client_get_now_and_all_control_endpoints_over_loopback(self) -> None:
         idle = rl_client.get_now(self.home)
         self.assertTrue(idle.ok)
-        self.assertEqual(idle.data, {"state": "idle", "ended": False})
+        self.assertEqual(
+            idle.data, {"state": "idle", "ended": False, "clients_seen": {}}
+        )
 
         audio = self.track()
         self.assertEqual(self.submit(self.body(audio)).status, 200)

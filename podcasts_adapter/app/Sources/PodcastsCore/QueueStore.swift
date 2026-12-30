@@ -40,7 +40,9 @@ public enum EnqueuedResult: Equatable, Sendable {
 /// sort order matches chronological listen order. Refused items are moved to `refusedDir`
 /// alongside `<filename>.why.json`.
 public struct QueueStore: Sendable {
-  /// Maximum encoded record size in bytes (10 KiB store limit + 4 KiB envelope margin).
+  /// Maximum serialized `payload[0]` entry size in bytes (10 KiB store contract limit).
+  public static let maxEntryBytes = 10_240
+  /// Maximum on-disk queued record envelope size in bytes (10 KiB entry + 4 KiB envelope margin).
   public static let maxRecordBytes = 14_336
 
   private static let recordSuffix = ".json"
@@ -69,8 +71,9 @@ public struct QueueStore: Sendable {
 
   /// Serializes `play` via `RecordBuilder.single` and writes it atomically.
   ///
-  /// Records exceeding `maxRecordBytes` are written directly into `refusedDir` alongside a
-  /// `.why.json` sidecar so they never block delivery.
+  /// Records whose payload entry exceeds `maxEntryBytes` or whose envelope exceeds
+  /// `maxRecordBytes` are written directly into `refusedDir` alongside a `.why.json` sidecar so
+  /// they never block delivery.
   @discardableResult
   public func enqueue(
     _ play: ClosedPlay,
@@ -86,12 +89,13 @@ public struct QueueStore: Sendable {
       deviceType: deviceType
     )
     let data = try RecordBuilder.jsonData(record)
+    let entryBytes = try Self.payloadEntryByteCount(record)
 
-    guard data.count <= Self.maxRecordBytes else {
+    guard entryBytes <= Self.maxEntryBytes, data.count <= Self.maxRecordBytes else {
       let target = refusedDir.appendingPathComponent(filename)
       let sidecarData = Self.makeSidecarData(
         status: 413,
-        body: Data(#"{"findings":["record larger than maxRecordBytes"]}"#.utf8)
+        body: Data(#"{"findings":["record larger than maxEntryBytes"]}"#.utf8)
       )
       try AtomicWrite.write(
         sidecarData,
@@ -155,6 +159,7 @@ public struct QueueStore: Sendable {
     if rename(file.path, target.path) != 0 {
       throw QueueStoreError.posixError(call: "rename", code: errno)
     }
+    try AtomicWrite.syncDirectory(refusedDir, makeError: QueueStoreError.posixError)
   }
 
   /// Number of pending records in `queueDir`.
@@ -165,6 +170,15 @@ public struct QueueStore: Sendable {
   /// Number of refused records in `refusedDir` (excluding `.why.json` sidecars).
   public func refusedCount() throws -> Int {
     try Self.recordFiles(in: refusedDir).count
+  }
+
+  private static func payloadEntryByteCount(_ record: [String: Any]) throws -> Int {
+    guard let payload = record["payload"] as? [[String: Any]],
+      let entry = payload.first
+    else {  // coverage: ignore: single always sets payload[0]
+      return Int.max
+    }
+    return try RecordBuilder.jsonData(entry).count
   }
 
   private static func fileName(for play: ClosedPlay) throws -> String {
@@ -190,10 +204,8 @@ public struct QueueStore: Sendable {
   }
 
   private static func recordFiles(in directory: URL) throws -> [URL] {
-    var isDir: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDir),
-      isDir.boolValue
-    else {
+    var info = stat()
+    guard lstat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
       return []
     }
     let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)

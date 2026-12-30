@@ -320,6 +320,9 @@ export function isYoutubeMusicTabSender(sender) {
   if (sender.id !== runtime.id || typeof sender.tab?.id !== "number") {
     return false;
   }
+  if (typeof sender.origin !== "string" && typeof sender.url !== "string") {
+    return false;
+  }
   if (typeof sender.origin === "string" && !isYtmOriginOrUrl(sender.origin)) {
     return false;
   }

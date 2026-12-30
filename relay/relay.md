@@ -206,10 +206,9 @@ folder; with neither it refuses, and so it does for a root that is not a folder.
 `.local` name is `--local-name`, lower-cased, else the Mac's `LocalHostName` from
 `scutil --get LocalHostName`, lower-cased, with `.local`. The scrobbler script is
 `--scrobbler` when given (expanded and checked to be a file), and omitted from the config
-when left out (`install` never searches above the checkout for one). A config already there
-keeps
-its port, idle window, and bind. `--bind` is recorded as the config's `bind`, the one
-address the agent's `serve` listens on: `install --bind 127.0.0.1` keeps the installed
+when left out (`install` never searches above the checkout for one). A config already
+there keeps its port, idle window, and bind. `--bind` is recorded as the config's `bind`,
+the one address the agent's `serve` listens on: `install --bind 127.0.0.1` keeps the installed
 relay to this Mac, and `--bind ""` opens it to every interface again. Left out, a
 reinstall keeps the bind already recorded, so the reinstall `status` asks for never opens
 a relay bound to this Mac to the network; a first install binds every interface.
@@ -254,8 +253,8 @@ each music root (a non-folder needs
 attention), and the token (unreadable needs attention). It prints the verdict, each reason, the page's
 addresses, `http://<local_name>:<port>/` for the tablet and `http://127.0.0.1:<port>/`
 on the Mac (with a `bind`, only that loopback address), then a table of rows, among them `bind`, the config's
-address or `every interface`, each music root's path with the home written as
-`$HOME`. `--session-check` prints one line per reason, the home written as `$HOME`, and
+address or `every interface`, and each music root as a `music root` row with the home written as
+`$HOME` and its state (`present` or `missing`). `--session-check` prints one line per reason, the home written as `$HOME`, and
 nothing when healthy or when the plist is absent; a check that
 fails is one line naming its type, never a traceback, and every git and launchctl call
 is clamped to what remains of `SESSION_BUDGET_S`, so a hook run at the start of each
@@ -393,7 +392,7 @@ client and never into a log, because they can quote client text.
 | --- | --- |
 | `/`, `/live/<file>` | One of `STATIC_FILES` (page files and the two icon images), read once at start (a missing one stops the start), `Cache-Control: no-cache`; JS as `text/javascript`, images as `image/svg+xml` and `image/png`. Nothing else under `live/` is reachable. |
 | `/events` | A `build` event at once, `{"id"}` naming the page's files as read (`rl_resources.build_id`: a short SHA-256 of their names and bytes, so unchanged files keep their id across a restart), then the current view, then each newer frame, then `: keepalive` after `KEEPALIVE_S` of quiet, until the page goes. Past `MAX_CLIENTS` open streams, 503. |
-| `/now` | A one-shot JSON snapshot of the current view (`view_json(relay.current_view())`), `application/json` and `Cache-Control: no-store`, under the same `read_is_allowed()` guard as `/events`. |
+| `/now` | A one-shot JSON snapshot of the current view (`view_json(relay.current_view())`) plus `clients_seen` (map of client name to last-seen epoch seconds, updated on `playing_now` POSTs and optional `X-Listensmith-Client` headers on `GET /now`), `application/json` and `Cache-Control: no-store`, under the same `read_is_allowed()` guard as `/events`. |
 | `/recent` | The idle screen's cover wall: `{"albums": [{"key"}], "last": {"title", "artist", "ago_seconds"}}`, the store's newest albums newest first, at most `RECENT_MAX`, each under an opaque key the recent table (`rl_recent`) mints and keeps while it holds the album, and the newest listen's title, artist, and seconds since it was heard. `last` is absent when the store holds no listen; an absent, locked, or unreadable store answers `{"albums": []}`. Read at most once per `RECENT_TTL_S` and shared by every request in that window (*How many at once*), `no-store`. |
 | `/cover/<key>` | A listed album's art, read on each request in the art order (*Art* in [relay-reads.md](relay-reads.md)) from its newest listen's file, with the art's sniffed type and cache header; 404 when the key is unknown or the album has none, and 503 when every cover read slot stays taken (*How many at once*). |
 | `/lyrics/<key>` | `{"kind": "timed", "lines": [{"ms", "text", "words": [{"ms", "text"}]}]}`, `{"kind": "untimed", "text"}`, or `{"kind": "none"}`, timed stamps shifted by the `.lrc` tag and the saved nudge (*The lyrics nudge*). Encoded once per resolved track and nudge (`Tracks.lyrics_body`) and reused, so many peers cannot each force a fresh encode of a large answer; the kept answer counts against the table's byte budget. |
@@ -763,6 +762,7 @@ modules share `sys.path` with them.
 | `rl_config` | `relay.toml`, read, checked, and written. |
 | `rl_credits` | `hide_credits`: credit lines dropped from served lyrics (item 48). |
 | `rl_record` | A submission body into a `NowRecord`, or the contract's findings. |
+| `rl_clients` | In-memory `ClientRegistry` for `clients_seen`, `X-Listensmith-Client` header sanitization, and `relay status` client formatting. |
 | `rl_supplement` | `POST /1/now-playing-supplement`: validates podcast episode notes, show descriptions, and timed transcripts, and merges them into the active track. |
 | `rl_lrc` | The `.lrc` reader, and its `[offset:]` tag. |
 | `rl_offsets` | The lyrics nudge: the saved table, the request, and how stamps shift. |

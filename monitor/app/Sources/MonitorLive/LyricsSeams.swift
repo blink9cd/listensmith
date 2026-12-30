@@ -15,11 +15,9 @@ import protocol MenubarKitCore.Cancellable
 public final class URLSessionFetcher: HTTPFetcher {
   private let session: URLSession
 
-  /// A fetcher on its own ephemeral session.
+  /// A fetcher on its own hardened ephemeral loopback session.
   public init() {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    session = URLSession(configuration: configuration)
+    session = URLSession(configuration: BoundedRead.makeLoopbackConfiguration())
   }
 
   /// Fetch `url` off the main thread, then call `done` on the main actor.

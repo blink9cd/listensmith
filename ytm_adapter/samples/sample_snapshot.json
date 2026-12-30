@@ -4,10 +4,10 @@
   "tabId": 1,
   "now": 1700000042.5,
   "state": "playing",
-  "title": "Time",
-  "artist": "Pink Floyd",
-  "album": "The Dark Side of the Moon",
-  "pageUrl": "https://music.youtube.com/watch?v=JwYX52BP2Sk",
+  "title": "Harbor Lights",
+  "artist": "The Paper Lanterns",
+  "album": "Noon Tides",
+  "pageUrl": "https://music.youtube.com/watch?v=VidSample01",
   "linkHref": null,
   "artwork": [
     {
@@ -16,5 +16,6 @@
     }
   ],
   "position": 42.5,
-  "duration": 413.4
+  "duration": 413.4,
+  "playbackRate": 1.0
 }

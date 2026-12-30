@@ -98,6 +98,11 @@ private final class FakeSettingsWriter: SettingsWriter {
     SetupDoctor.validate(
       draft: SetupDraft(python: pyPath, listensmith: lsPath, scrobbler: "", relayURL: "bad"),
       settingsPath: target, prober: prober) == .failure(.badRelayURL))
+  #expect(
+    SetupDoctor.validate(
+      draft: SetupDraft(
+        python: pyPath, listensmith: lsPath, scrobbler: "", relayURL: "http://127.0.0.1:0/"),
+      settingsPath: target, prober: prober) == .failure(.badRelayURL))
   #expect(SetupValidationError.relativePath("python").description.contains("absolute"))
   #expect(SetupValidationError.missingFile("python").description.contains("existing"))
   #expect(SetupValidationError.badRelayURL.description.contains("http"))

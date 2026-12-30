@@ -288,6 +288,34 @@ class RecentTracksTest(unittest.TestCase):
             [RecentTrack(title="Title", artist="Band", album=None, listened_at=200)],
         )
 
+    def test_preserves_podcast_media_type(self) -> None:
+        podcast = make_listen(
+            PLAY_1,
+            title="Episode 7",
+            artist="Podcast Host",
+            album="Weekly Tech",
+            listened_at=BASE_TIME + 100,
+        )
+        meta = podcast["track_metadata"]
+        assert isinstance(meta, dict)
+        info = meta["additional_info"]
+        assert isinstance(info, dict)
+        info["ls_media_type"] = "podcast"
+        self.ingest(podcast)
+        tracks = ln_recent_tracks.recent_tracks(self.path, limit=12)
+        self.assertEqual(
+            tracks,
+            [
+                RecentTrack(
+                    title="Episode 7",
+                    artist="Podcast Host",
+                    album="Weekly Tech",
+                    listened_at=BASE_TIME + 100,
+                    media_type="podcast",
+                )
+            ],
+        )
+
 
 if __name__ == "__main__":  # pragma: no cover - direct entry point
     unittest.main()

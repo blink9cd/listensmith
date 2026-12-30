@@ -146,6 +146,8 @@ public final class MenubarNotifier: NSObject, UNUserNotificationCenterDelegate {
   private var started = false
   /// Whether `postLatestNotice()` was called before `start()` finished setup.
   private var pendingNotice = false
+  /// Monotonic counter incremented on each `reconfigure` so stale async completions do not write or cache.
+  private var generation = 0
 
   /// Called on the main actor when the user clicks a posted notification.
   public var onOpen: (@MainActor () -> Void)?
@@ -177,6 +179,25 @@ public final class MenubarNotifier: NSObject, UNUserNotificationCenterDelegate {
     )
   }
 
+  /// Rebind state paths after the state directory changes, clearing cached permission and
+  /// notice deduplication state so the new directory is synced fresh.
+  public func reconfigure(permissionFile: String, noticeFile: String) {
+    generation += 1
+    self.permissionFile = permissionFile
+    self.noticeFile = noticeFile
+    self.lastWrittenAllowed = nil
+    self.lastSucceededID = nil
+  }
+
+  /// Rebind both `app-notifications.json` and `alert-notice.json` inside
+  /// `stateDirectory`.
+  public func reconfigure(stateDirectory: String) {
+    reconfigure(
+      permissionFile: NotificationsPermissionFile.path(in: stateDirectory),
+      noticeFile: AlertNotice.path(in: stateDirectory)
+    )
+  }
+
   /// Request authorization once, sync `app-notifications.json`, and drain any alert
   /// received while startup was in flight.
   public func start() async {
@@ -197,11 +218,13 @@ public final class MenubarNotifier: NSObject, UNUserNotificationCenterDelegate {
   /// atomically when the effective boolean changed.
   public func syncPermission() async {
     guard let permissionFile else { return }
+    let gen = generation
     var allowed = false
     if let center {
       let status = await center.notificationSettings().authorizationStatus
       allowed = (status == .authorized || status == .provisional)
     }
+    guard gen == generation else { return }
     writePermission(allowed, to: permissionFile)
   }
 
@@ -226,8 +249,10 @@ public final class MenubarNotifier: NSObject, UNUserNotificationCenterDelegate {
     content.body = notice.message
     content.sound = .default
     let request = UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)
+    let gen = generation
     do {
       try await center.add(request)
+      guard gen == generation else { return }
       lastSucceededID = notice.id
       log.notice("Posted alert notification \(notice.id, privacy: .public)")
       onPosted?()

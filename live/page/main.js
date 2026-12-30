@@ -37,6 +37,7 @@ import { parseStatus } from "./status.js";
 import { buildWatcher } from "./build.js";
 import { frameLoop } from "./frame_loop.js";
 import { expireGrace, initialShown, receiveView } from "./idle_grace.js";
+import { filterNowView } from "./media_filter.js";
 import { listenTaps, startPicker } from "./picker.js";
 import { livePosition } from "./position.js";
 import { draw } from "./render.js";
@@ -125,6 +126,9 @@ function start(root, note) {
   note.hidden = true;
   /** @type {Shown} */
   let shown = initialShown(performance.now());
+  /** @type {View} */
+  let lastRawView = shown.view;
+  let lastRawArrivedMs = shown.arrivedMs;
   /**
    * @type {{
    *   lyrics?: import("./lyrics.js").LyricsDoc,
@@ -182,10 +186,10 @@ function start(root, note) {
       facts: facts.current(view.key),
       factsFailed: facts.failed(view.key),
       status: status.current(),
-      recent: wall.answer(now),
+      recent: wall.answer(now, display.mediaFilter),
       epochMs: Date.now(),
       // Only while idle: a playing frame never measures the screen.
-      wall: step === "idle" ? wall.data(now) : undefined,
+      wall: step === "idle" ? wall.data(now, display.mediaFilter) : undefined,
     });
     artTheme.sync(
       step === "idle" ? "" : (view.key ?? ""),
@@ -223,12 +227,34 @@ function start(root, note) {
         "",
         `${location.pathname}${search}${location.hash}`,
       ),
-    redraw: () => render(),
+    redraw: () => {
+      const nextFilter = picker.display().mediaFilter;
+      if (nextFilter !== lastFilter) {
+        lastFilter = nextFilter;
+        const filtered = filterNowView(lastRawView, nextFilter);
+        const now = performance.now();
+        const nextShown =
+          filtered.state === "idle"
+            ? { view: filtered, arrivedMs: now, graceUntilMs: null }
+            : {
+                view: filtered,
+                arrivedMs: lastRawArrivedMs,
+                graceUntilMs: null,
+              };
+        show(nextShown);
+        if (shown.view.key) {
+          fetchRecords(shown.view.key, false);
+        }
+        return;
+      }
+      render();
+    },
     address: () => location.href,
     // Absent outside a secure context (plain http to another device): the
     // throw is caught, and Copy link shows the address instead.
     copy: (text) => navigator.clipboard.writeText(text),
   });
+  let lastFilter = picker.display().mediaFilter;
   listenTaps(root, () => picker.tap());
   attachControls(root, () => shown.view);
 
@@ -295,12 +321,15 @@ function start(root, note) {
   connect(
     EVENTS_URL,
     (incoming) => {
+      lastRawView = incoming;
+      lastRawArrivedMs = performance.now();
+      const effective = filterNowView(incoming, picker.display().mediaFilter);
       // Judged against the view shown before this one replaces it.
-      const retimed = lyricsRetimed(shown.view, incoming);
-      show(receiveView(shown, incoming, performance.now()), retimed);
-      if (shown.view === incoming && incoming.key) {
+      const retimed = lyricsRetimed(shown.view, effective);
+      show(receiveView(shown, effective, lastRawArrivedMs), retimed);
+      if (shown.view === effective && effective.key) {
         // Retimed, the new lyrics redraw at the position the view gives.
-        fetchRecords(incoming.key, retimed);
+        fetchRecords(effective.key, retimed);
       }
     },
     // A reconnect with the same build id may follow a relay restart, whose

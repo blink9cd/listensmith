@@ -220,6 +220,16 @@ class ShortcutArgumentsTest(unittest.TestCase):
                 [("write_shortcut", written)] * 2,
             )
 
+    def test_uninstall_tray_reports_has_link_under_oserror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            host, _, _, _, err = fx.make_host(Path(tmp))
+            with mock.patch.object(
+                tk_install, "has_link_under", side_effect=OSError("stat denied")
+            ):
+                code = tk_install.uninstall_tray(host, fx.sample_layout())
+            self.assertEqual(code, 2)
+            self.assertIn("stat denied", err.getvalue())
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test run
     unittest.main()

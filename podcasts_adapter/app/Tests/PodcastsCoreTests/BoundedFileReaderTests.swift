@@ -1,8 +1,13 @@
-import Darwin
 import Foundation
 import Testing
 
 @testable import PodcastsCore
+
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
 
 @Test func boundedFileReaderReadsRegularFilesAndRejectsInvalidOrOversizeInputs() throws {
   let dir = FileManager.default.temporaryDirectory
@@ -39,6 +44,12 @@ import Testing
   let subDir = dir.appendingPathComponent("subdir", isDirectory: true)
   try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
   #expect(BoundedFileReader.readData(at: subDir, maxBytes: 1024) == nil)
+
+  // Symlink is rejected via O_NOFOLLOW.
+  let symlinkFile = dir.appendingPathComponent("link.txt")
+  try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: smallFile)
+  #expect(BoundedFileReader.readData(at: symlinkFile, maxBytes: 1024) == nil)
+  #expect(BoundedFileReader.readDataWithMtime(at: symlinkFile, maxBytes: 1024) == nil)
 
   // Named pipe (FIFO) is rejected without blocking via O_NONBLOCK + S_IFREG check.
   let fifo = dir.appendingPathComponent("pipe.fifo")

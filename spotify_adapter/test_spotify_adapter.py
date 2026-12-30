@@ -25,7 +25,8 @@ import spotify_adapter  # noqa: E402 - subject under test
 
 #: Minimum test count per grouped suite file so a broken discovery cannot pass silently.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_sp_cli.py": 20,
+    "test_sp_cli.py": 18,
+    "test_sp_dispatcher.py": 2,
     "test_sp_contract_golden.py": 7,
 }
 

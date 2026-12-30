@@ -8,6 +8,7 @@ using System.IO;
 using System.Security;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Win32;
 using TrayKit.Core;
@@ -64,8 +65,8 @@ internal sealed class PageAppNativeHandler
     /// Dispatches a validated native <see cref="PageAppMessage"/> and returns its shaped JSON reply envelope.
     /// </summary>
     /// <param name="message">The parsed bridge message whose action is a native action.</param>
-    /// <returns>The shaped JSON reply envelope.</returns>
-    public string Handle(PageAppMessage message)
+    /// <returns>A task producing the shaped JSON reply envelope.</returns>
+    public Task<string> HandleAsync(PageAppMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
 
@@ -74,15 +75,20 @@ internal sealed class PageAppNativeHandler
             using JsonDocument document = JsonDocument.Parse(message.RequestJson);
             JsonElement request = document.RootElement;
 
-            return message.Action switch
+            if (string.Equals(message.Action, "render-pdf", StringComparison.Ordinal))
+            {
+                return PdfRenderer.HandleAsync(message.Id, request);
+            }
+
+            string reply = message.Action switch
             {
                 "choose-folder" => HandleChooseFolder(message.Id, request),
                 "choose-file" => HandleChooseFile(message.Id, request),
                 "save-file" => HandleSaveFile(message.Id, request),
-                "reveal" => HandleReveal(message.Id, request),
+                "reveal" => PageAppShellActions.HandleReveal(message.Id, request),
                 "confirm" => HandleConfirm(message.Id, request),
                 "open-file" => HandleOpenFile(message.Id, request),
-                "open-url" => HandleOpenUrl(message.Id, request),
+                "open-url" => PageAppShellActions.HandleOpenUrl(message.Id, request),
                 "cancel" => HandleCancel(message.Id),
                 "open-recent" => PageAppReplyShaper.Success(message.Id, "{}"),
                 "open-settings" => HandleOpenSettings(message.Id, request),
@@ -91,113 +97,11 @@ internal sealed class PageAppNativeHandler
                 "open-secret-sheet" => PageAppSecretActions.HandleOpenSheet(message.Id, request, settings.Secrets, owner),
                 _ => PageAppReplyShaper.Error(message.Id, "unknown-action", "Unknown native action."),
             };
+            return Task.FromResult(reply);
         }
         catch (JsonException)
         {
-            return PageAppReplyShaper.Error(message.Id, "bad-message", "Native request payload is not valid JSON.");
-        }
-    }
-
-    private static string HandleOpenUrl(string id, JsonElement request)
-    {
-        if (!TryGetNonEmptyString(request, "url", out string url) || !UrlGuard.IsAllowedExternalUrl(url))
-        {
-            return PageAppReplyShaper.Error(id, "native", "URL must be an allowlisted loopback HTTP or HTTPS URL.");
-        }
-
-        try
-        {
-            ProcessStartInfo startInfo = new ProcessStartInfo(url)
-            {
-                UseShellExecute = true,
-            };
-            using Process? started = Process.Start(startInfo);
-            return PageAppReplyShaper.Success(id, """{"opened":true}""");
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-        {
-            return PageAppReplyShaper.Error(id, "native", "Could not open URL.");
-        }
-    }
-
-    private static string HandleReveal(string id, JsonElement request)
-    {
-        if (!TryGetNonEmptyString(request, "path", out string rawPath) || !IsLocalAbsolutePath(rawPath))
-        {
-            return PageAppReplyShaper.Error(id, "native", "Reveal requires an absolute local path.");
-        }
-
-        string fullPath;
-        try
-        {
-            fullPath = Path.GetFullPath(rawPath);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
-        {
-            return PageAppReplyShaper.Error(id, "native", "Reveal path is invalid.");
-        }
-
-        bool isFile = File.Exists(fullPath);
-        bool isDirectory = !isFile && Directory.Exists(fullPath);
-        if (!isFile && !isDirectory)
-        {
-            return PageAppReplyShaper.Error(id, "native", "Path does not exist.");
-        }
-
-        try
-        {
-            ProcessStartInfo startInfo = new ProcessStartInfo
-            {
-                FileName = "explorer.exe",
-                UseShellExecute = false,
-            };
-
-            if (isFile)
-            {
-                startInfo.ArgumentList.Add("/select,");
-                startInfo.ArgumentList.Add(fullPath);
-            }
-            else
-            {
-                startInfo.ArgumentList.Add(fullPath);
-            }
-
-            using Process? started = Process.Start(startInfo);
-            return PageAppReplyShaper.Success(id, "{}");
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-        {
-            return PageAppReplyShaper.Error(id, "native", "Could not open File Explorer.");
-        }
-    }
-
-    private static void CopyAtomically(string sourcePath, string destinationPath)
-    {
-        string? directory = Path.GetDirectoryName(destinationPath);
-        if (string.IsNullOrEmpty(directory))
-        {
-            throw new IOException("Destination directory could not be determined.");
-        }
-
-        string tempPath = Path.Combine(
-            directory,
-            string.Format(CultureInfo.InvariantCulture, ".traykit-save-{0}.tmp", Guid.NewGuid().ToString("N")));
-
-        try
-        {
-            using (FileStream input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (FileStream output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                input.CopyTo(output);
-                output.Flush(flushToDisk: true);
-            }
-
-            File.Move(tempPath, destinationPath, overwrite: true);
-        }
-        catch
-        {
-            PageAppSecretActions.TryDeleteTempFile(tempPath);
-            throw;
+            return Task.FromResult(PageAppReplyShaper.Error(message.Id, "bad-message", "Native request payload is not valid JSON."));
         }
     }
 
@@ -248,33 +152,6 @@ internal sealed class PageAppNativeHandler
         return true;
     }
 
-    private static bool IsLocalAbsolutePath(string path)
-    {
-        return !string.IsNullOrWhiteSpace(path)
-            && !DisplayTextSanitizer.ContainsUnsafeControl(path)
-            && !path.StartsWith("\\\\", StringComparison.Ordinal)
-            && !path.StartsWith("//", StringComparison.Ordinal)
-            && Path.IsPathFullyQualified(path);
-    }
-
-    private static bool TryGetNonEmptyString(JsonElement obj, string propertyName, out string value)
-    {
-        value = string.Empty;
-        if (!obj.TryGetProperty(propertyName, out JsonElement element) || element.ValueKind != JsonValueKind.String)
-        {
-            return false;
-        }
-
-        string? candidate = element.GetString();
-        if (string.IsNullOrWhiteSpace(candidate))
-        {
-            return false;
-        }
-
-        value = candidate;
-        return true;
-    }
-
     private static string SerializeObject(Action<Utf8JsonWriter> writeProperties)
     {
         ArrayBufferWriter<byte> buffer = new ArrayBufferWriter<byte>();
@@ -286,6 +163,32 @@ internal sealed class PageAppNativeHandler
         }
 
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static bool TryResolveInitialDirectory(JsonElement request, out string fullDirectory)
+    {
+        fullDirectory = string.Empty;
+        if (!PageAppShellActions.TryGetNonEmptyString(request, "initial_dir", out string rawDir)
+            || !PageAppShellActions.IsLocalAbsolutePath(rawDir))
+        {
+            return false;
+        }
+
+        try
+        {
+            string candidate = Path.GetFullPath(rawDir);
+            if (!Directory.Exists(candidate))
+            {
+                return false;
+            }
+
+            fullDirectory = candidate;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or SecurityException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string SerializePathReply(string? path) =>
@@ -301,6 +204,19 @@ internal sealed class PageAppNativeHandler
             }
         });
 
+    private static string SerializePathsReply(IReadOnlyList<string> paths) =>
+        SerializeObject(writer =>
+        {
+            writer.WritePropertyName("paths");
+            writer.WriteStartArray();
+            foreach (string path in paths)
+            {
+                writer.WriteStringValue(path);
+            }
+
+            writer.WriteEndArray();
+        });
+
     private static string SerializeConfirmedReply(bool confirmed) =>
         SerializeObject(writer => writer.WriteBoolean("confirmed", confirmed));
 
@@ -311,7 +227,7 @@ internal sealed class PageAppNativeHandler
             Multiselect = false,
         };
 
-        if (TryGetNonEmptyString(request, "title", out string title))
+        if (PageAppShellActions.TryGetNonEmptyString(request, "title", out string title))
         {
             dialog.Title = DisplayTextSanitizer.Sanitize(title, MaxDialogTitleLength);
         }
@@ -328,15 +244,23 @@ internal sealed class PageAppNativeHandler
             return HandleChooseFolder(id, request);
         }
 
+        bool multiple = request.TryGetProperty("multiple", out JsonElement multElement)
+            && multElement.ValueKind == JsonValueKind.True;
+
         OpenFileDialog dialog = new OpenFileDialog
         {
-            Multiselect = false,
+            Multiselect = multiple,
             CheckFileExists = true,
         };
 
-        if (TryGetNonEmptyString(request, "title", out string title))
+        if (PageAppShellActions.TryGetNonEmptyString(request, "title", out string title))
         {
             dialog.Title = DisplayTextSanitizer.Sanitize(title, MaxDialogTitleLength);
+        }
+
+        if (TryResolveInitialDirectory(request, out string initialDirectory))
+        {
+            dialog.InitialDirectory = initialDirectory;
         }
 
         string? filter = BuildExtensionFilter(request);
@@ -345,17 +269,32 @@ internal sealed class PageAppNativeHandler
             dialog.Filter = filter;
         }
 
-        string? selected = dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+        bool accepted = dialog.ShowDialog(owner) == true;
+        if (multiple)
+        {
+            string[] selectedPaths = accepted ? dialog.FileNames : [];
+            return PageAppReplyShaper.Success(id, SerializePathsReply(selectedPaths));
+        }
+
+        string? selected = accepted ? dialog.FileName : null;
         return PageAppReplyShaper.Success(id, SerializePathReply(selected));
     }
 
     private string HandleSaveFile(string id, JsonElement request)
     {
-        if (!TryGetNonEmptyString(request, "source", out string source)
-            || !IsLocalAbsolutePath(source)
-            || !NativeFileOpener.IsRegularLocalFile(source))
+        if (!PageAppShellActions.TryGetNonEmptyString(request, "source", out string source)
+            || !PageAppShellActions.IsLocalAbsolutePath(source)
+            || NativeFileOpener.HasReparsePointInPath(source))
         {
             return PageAppReplyShaper.Error(id, "native", "Source file not found or not a regular local file.");
+        }
+
+        using (NativeFileOpener.OpenedFile probe = NativeFileOpener.OpenForRead(source, PageAppShellActions.MaxSaveFileBytes))
+        {
+            if (probe.Stream is null)
+            {
+                return PageAppReplyShaper.Error(id, "native", "Source file not found, not a regular local file, or exceeds size limit.");
+            }
         }
 
         SaveFileDialog dialog = new SaveFileDialog
@@ -363,7 +302,7 @@ internal sealed class PageAppNativeHandler
             OverwritePrompt = true,
         };
 
-        if (TryGetNonEmptyString(request, "suggested_name", out string suggestedName))
+        if (PageAppShellActions.TryGetNonEmptyString(request, "suggested_name", out string suggestedName))
         {
             string safeFileName = Path.GetFileName(suggestedName);
             if (!string.IsNullOrWhiteSpace(safeFileName))
@@ -390,7 +329,7 @@ internal sealed class PageAppNativeHandler
         string destination = dialog.FileName;
         try
         {
-            CopyAtomically(source, destination);
+            PageAppShellActions.CopyAtomically(source, destination);
             return PageAppReplyShaper.Success(id, SerializePathReply(destination));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
@@ -401,11 +340,11 @@ internal sealed class PageAppNativeHandler
 
     private string HandleConfirm(string id, JsonElement request)
     {
-        string title = TryGetNonEmptyString(request, "title", out string rawTitle)
+        string title = PageAppShellActions.TryGetNonEmptyString(request, "title", out string rawTitle)
             ? DisplayTextSanitizer.Sanitize(rawTitle, MaxDialogTitleLength)
             : DisplayTextSanitizer.Sanitize(settings.DisplayName, MaxDialogTitleLength);
 
-        string message = TryGetNonEmptyString(request, "message", out string rawMessage)
+        string message = PageAppShellActions.TryGetNonEmptyString(request, "message", out string rawMessage)
             ? DisplayTextSanitizer.Sanitize(rawMessage, MaxDialogMessageLength)
             : "Are you sure?";
 
@@ -426,7 +365,8 @@ internal sealed class PageAppNativeHandler
             return PageAppReplyShaper.Error(id, "native", "Opening files is not enabled for this app.");
         }
 
-        if (!TryGetNonEmptyString(request, "path", out string rawPath) || !IsLocalAbsolutePath(rawPath))
+        if (!PageAppShellActions.TryGetNonEmptyString(request, "path", out string rawPath)
+            || !PageAppShellActions.IsLocalAbsolutePath(rawPath))
         {
             return PageAppReplyShaper.Error(id, "native", "File path must be an absolute local path.");
         }
@@ -437,14 +377,18 @@ internal sealed class PageAppNativeHandler
             return PageAppReplyShaper.Error(id, "native", "File extension is not allowed.");
         }
 
-        if (!NativeFileOpener.IsRegularLocalFile(rawPath))
+        string fullPath = Path.GetFullPath(rawPath);
+        if (NativeFileOpener.HasReparsePointInPath(fullPath)
+            || !NativeFileOpener.IsRegularLocalFile(fullPath))
         {
             return PageAppReplyShaper.Error(id, "native", "File not found or not a regular local file.");
         }
 
         try
         {
-            string fullPath = Path.GetFullPath(rawPath);
+            // Note: Win32 ShellExecuteEx accepts only a file path, not an open handle, so a
+            // narrow path-swap TOCTOU window remains between the reparse/regular check above
+            // and Process.Start below.
             ProcessStartInfo startInfo = new ProcessStartInfo(fullPath)
             {
                 UseShellExecute = true,

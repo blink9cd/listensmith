@@ -48,7 +48,7 @@ EXPORT_MARKER: Final = "listensmith.py"
 #: How many leading parts of a target name its project (`projects/<name>`).
 _PROJECT_PARTS: Final = 2
 _APP_OUTPUTS: Final[dict[ic_art.App, tuple[str, str]]] = {
-    "scrobbler": ("projects/apple_music_toolbox/scrobbler/icon", "app-icon"),
+    "apple-music": ("projects/listensmith/apple_music_adapter/icon", "app-icon"),
     "monitor": ("projects/listensmith/monitor/icon", "app-icon"),
     "relay": ("projects/listensmith/relay/icon", "app-icon"),
     "launcher": ("projects/listensmith/monitor/icon", "launcher-icon"),

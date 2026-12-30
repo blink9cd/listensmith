@@ -223,7 +223,12 @@ public struct Engine: Sendable {
     var closed: [ClosedPlay] = []
     if time - pausedAt >= Self.pauseSplit {
       closed = closedPlayIfEligible(play)
-      play = splitPiece(play, at: time)
+      if !closed.isEmpty {
+        play = splitPiece(play, at: time)
+      } else {
+        play.startedAt = time
+        play.heardSeconds = 0.0
+      }
     }
     play.pausedAt = nil
     play.inAdBreak = false
@@ -320,7 +325,9 @@ public struct Engine: Sendable {
     guard let position = snapshot.positionSeconds else { return false }
     return play.lastPositionSeconds > Self.repeatWindow && position <= Self.repeatWindow
   }
+}
 
+extension Engine {
   /// Preserves richer metadata (such as AppleScript `artworkUrl`) when a sparser notice arrives.
   private func mergedSnapshot(
     existing: TrackSnapshot,

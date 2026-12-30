@@ -45,9 +45,9 @@ from typing import Final
 
 # The sibling libraries, resolved from this file's location.
 _HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(_HERE))
+sys.path.append(str(_HERE))
 for _library in ("bounded_run", "help_formatter", "stdio_utf8"):
-    sys.path.insert(0, str(_HERE.parent / _library))
+    sys.path.append(str(_HERE.parent / _library))
 
 import help_formatter  # noqa: E402 - import follows the sys.path bootstrap above
 import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
@@ -209,7 +209,7 @@ def _local_root(environ: Mapping[str, str]) -> PureWindowsPath | None:
     """The caller's SYSTEMROOT when it is a clean absolute local drive path, else None."""
     keys = _root_keys(environ)
     raw = environ[keys[0]] if keys else ""
-    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+    if not raw or any(unicodedata.category(ch) in _HIDDEN_CATEGORIES for ch in raw):
         return None
     root = PureWindowsPath(raw)
     # A drive of exactly two characters is `X:`; a UNC share's drive is longer, and a
@@ -346,7 +346,7 @@ def _cli_app_id(value: str) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     """The CLI's parser: every argument a named option."""
-    parser = argparse.ArgumentParser(
+    parser = stdio_utf8.EscapingArgumentParser(
         description="Show one desktop notification, or print the argv that would show it.",
         formatter_class=help_formatter.ReqAwareDefaultsFormatter,
         epilog=(

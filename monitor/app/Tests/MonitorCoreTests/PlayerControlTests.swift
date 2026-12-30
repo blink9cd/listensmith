@@ -19,6 +19,15 @@ import Testing
   #expect(
     String(bytes: PlayerCommand.seek(-3).encodedBody(), encoding: .utf8)
       == #"{"action":"seek","position_seconds":0.000}"#)
+  #expect(
+    String(bytes: PlayerCommand.seek(.nan).encodedBody(), encoding: .utf8)
+      == #"{"action":"seek","position_seconds":0.000}"#)
+  #expect(
+    String(bytes: PlayerCommand.seek(.infinity).encodedBody(), encoding: .utf8)
+      == #"{"action":"seek","position_seconds":0.000}"#)
+  #expect(
+    String(bytes: PlayerCommand.seek(-.infinity).encodedBody(), encoding: .utf8)
+      == #"{"action":"seek","position_seconds":0.000}"#)
 
   #expect(
     Sample.settings.playerControlURL?.absoluteString

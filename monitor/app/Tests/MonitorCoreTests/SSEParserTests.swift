@@ -85,3 +85,17 @@ private func lines(of bytes: Data) -> [Data] {
   let got = events(of: [Data("data: ".utf8), flood, Data("\n\ndata: ok\n\n".utf8)])
   #expect(got == [SSEEvent(name: "message", data: "ok")])
 }
+
+@Test func anEventExceedingCumulativeByteCapIsDroppedAndParsingGoesOn() {
+  let half = String(repeating: "a", count: SSEParser.maxEventBytes / 2 + 1)
+  let frame = "event: huge\ndata: \(half)\ndata: \(half)\ndata: ignored\n\ndata: ok\n\n"
+  let got = events(of: [Data(frame.utf8)])
+  #expect(got == [SSEEvent(name: "message", data: "ok")])
+}
+
+@Test func anEventExceedingMaxLineCountIsDroppedAndParsingGoesOn() {
+  let tooMany = Array(repeating: "data: x\n", count: SSEParser.maxEventLines + 1).joined()
+  let frame = "event: spam\n\(tooMany)\ndata: ok\n\n"
+  let got = events(of: [Data(frame.utf8)])
+  #expect(got == [SSEEvent(name: "message", data: "ok")])
+}

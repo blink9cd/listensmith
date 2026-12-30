@@ -1,0 +1,19 @@
+usage: apple_music_adapter install [-h] [--store-port PORT]
+                                   [--relay-port PORT]
+
+build, sign, and install the app and its LaunchAgent
+
+options:
+  -h, --help         show this help message and exit
+  --store-port PORT  loopback TCP port of the Listensmith store (1-65535);
+                     written to config when set
+  --relay-port PORT  loopback TCP port of the Listensmith relay (1-65535);
+                     written to config when set
+
+Prerequisites: the Python release requires-python names in the project's
+pyproject.toml, and macOS 14 or later. build and install need the Swift
+toolchain and codesign (plus Inkscape on PATH, through $INKSCAPE, or as the
+macOS app only when icon/AppIcon.icns is absent or being regenerated); build
+--sign and install need a signing identity in the signing setting file
+layout.json names, outside every checkout. Run install from the repository's
+main checkout, never a linked worktree; see apple_music_adapter.md.

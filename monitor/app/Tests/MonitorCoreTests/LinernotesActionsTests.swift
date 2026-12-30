@@ -99,24 +99,32 @@ private let sampleSongShowJSON = Data(
   }
   """.utf8)
 
-@Test func buildsBulkAndWatchOnceCommands() {
-  let basicBulk = LinernotesActionCommands.bulkCommand(
-    settings: Sample.settings, albums: nil, retryFailed: false)
+@Test func buildsBulkAndWatchOnceCommands() throws {
+  let basicBulk = try LinernotesActionCommands.bulkCommand(
+    settings: Sample.settings, albums: nil, retryFailed: false
+  ).get()
   #expect(basicBulk.executable == Sample.settings.python)
   #expect(basicBulk.arguments == [Sample.settings.listensmith, "linernotes", "bulk"])
   #expect(basicBulk.timeoutSeconds == LinernotesActionCommands.bulkTimeoutSeconds)
 
-  let fullBulk = LinernotesActionCommands.bulkCommand(
-    settings: Sample.settings, albums: "  /opt/sample/albums  ", retryFailed: true)
+  let fullBulk = try LinernotesActionCommands.bulkCommand(
+    settings: Sample.settings, albums: "  /opt/sample/albums  ", retryFailed: true
+  ).get()
   #expect(
     fullBulk.arguments == [
       Sample.settings.listensmith, "linernotes", "bulk",
       "--albums=/opt/sample/albums", "--retry-failed",
     ])
 
-  let blankAlbumsBulk = LinernotesActionCommands.bulkCommand(
-    settings: Sample.settings, albums: "   ", retryFailed: false)
+  let blankAlbumsBulk = try LinernotesActionCommands.bulkCommand(
+    settings: Sample.settings, albums: "   ", retryFailed: false
+  ).get()
   #expect(blankAlbumsBulk.arguments == [Sample.settings.listensmith, "linernotes", "bulk"])
+
+  #expect(
+    LinernotesActionCommands.bulkCommand(
+      settings: Sample.settings, albums: "/opt/bad\0dir", retryFailed: false)
+      == .failure(.containsNUL("albums")))
 
   let watchCmd = LinernotesActionCommands.watchOnceCommand(settings: Sample.settings)
   #expect(watchCmd.executable == Sample.settings.python)
@@ -124,7 +132,7 @@ private let sampleSongShowJSON = Data(
   #expect(watchCmd.timeoutSeconds == LinernotesActionCommands.watchOnceTimeoutSeconds)
 }
 
-@Test func buildsAndValidatesFetchCommands() throws {
+@Test func buildsFetchCommands() throws {
   let mbid = "00000000-0000-4000-8000-000000000001"
   let fullCmd = try LinernotesActionCommands.fetchCommand(
     settings: Sample.settings,
@@ -160,7 +168,9 @@ private let sampleSongShowJSON = Data(
       Sample.settings.listensmith, "linernotes", "fetch",
       "--artist=The Paper Lanterns",
     ])
+}
 
+@Test func rejectsInvalidFetchCommands() {
   #expect(
     LinernotesActionCommands.fetchCommand(
       settings: Sample.settings, artist: "   ", albums: [], mbid: nil)
@@ -175,26 +185,37 @@ private let sampleSongShowJSON = Data(
       == .failure(.containsNUL("album")))
   #expect(
     LinernotesActionCommands.fetchCommand(
+      settings: Sample.settings, artist: "Band", albums: [], mbid: "bad\0mbid")
+      == .failure(.containsNUL("mbid")))
+  #expect(
+    LinernotesActionCommands.fetchCommand(
       settings: Sample.settings, artist: "Band", albums: [], mbid: "not-a-uuid")
       == .failure(.invalidMBID))
 }
 
-@Test func buildsListCommands() {
-  let defaultList = LinernotesActionCommands.listCommand(
-    settings: Sample.settings, kind: .all, state: .all, query: "  ", limit: 0)
+@Test func buildsListCommands() throws {
+  let defaultList = try LinernotesActionCommands.listCommand(
+    settings: Sample.settings, kind: .all, state: .all, query: "  ", limit: 0
+  ).get()
   #expect(
     defaultList.arguments == [
       Sample.settings.listensmith, "linernotes", "list",
       "--kind=all", "--state=all", "--json",
     ])
 
-  let filteredList = LinernotesActionCommands.listCommand(
-    settings: Sample.settings, kind: .albums, state: .noMatch, query: " Harbor ", limit: 25)
+  let filteredList = try LinernotesActionCommands.listCommand(
+    settings: Sample.settings, kind: .albums, state: .noMatch, query: " Harbor ", limit: 25
+  ).get()
   #expect(
     filteredList.arguments == [
       Sample.settings.listensmith, "linernotes", "list",
       "--kind=albums", "--state=no_match", "--query=Harbor", "--limit=25", "--json",
     ])
+
+  #expect(
+    LinernotesActionCommands.listCommand(
+      settings: Sample.settings, kind: .all, state: .all, query: "bad\0query", limit: 0)
+      == .failure(.containsNUL("query")))
 
   for kind in LinernotesBrowseKind.allCases {
     #expect(!kind.displayName.isEmpty)
@@ -206,39 +227,56 @@ private let sampleSongShowJSON = Data(
   }
 }
 
-@Test func buildsShowCommands() {
-  let artistShow = LinernotesActionCommands.showCommand(
-    settings: Sample.settings, artist: "The Paper Lanterns", album: nil, title: nil)
+@Test func buildsShowCommands() throws {
+  let artistShow = try LinernotesActionCommands.showCommand(
+    settings: Sample.settings, artist: "The Paper Lanterns", album: nil, title: nil
+  ).get()
   #expect(
     artistShow.arguments == [
       Sample.settings.listensmith, "linernotes", "show",
       "--artist=The Paper Lanterns", "--json",
     ])
 
-  let blankAlbumShow = LinernotesActionCommands.showCommand(
-    settings: Sample.settings, artist: "The Paper Lanterns", album: "   ", title: nil)
+  let blankAlbumShow = try LinernotesActionCommands.showCommand(
+    settings: Sample.settings, artist: "The Paper Lanterns", album: "   ", title: nil
+  ).get()
   #expect(
     blankAlbumShow.arguments == [
       Sample.settings.listensmith, "linernotes", "show",
       "--artist=The Paper Lanterns", "--json",
     ])
 
-  let albumShow = LinernotesActionCommands.showCommand(
-    settings: Sample.settings, artist: "The Paper Lanterns", album: "Harbor Lights", title: "  ")
+  let albumShow = try LinernotesActionCommands.showCommand(
+    settings: Sample.settings, artist: "The Paper Lanterns", album: "Harbor Lights", title: "  "
+  ).get()
   #expect(
     albumShow.arguments == [
       Sample.settings.listensmith, "linernotes", "show",
       "--artist=The Paper Lanterns", "--album=Harbor Lights", "--json",
     ])
 
-  let songShow = LinernotesActionCommands.showCommand(
+  let songShow = try LinernotesActionCommands.showCommand(
     settings: Sample.settings, artist: "The Paper Lanterns", album: "Harbor Lights",
-    title: "Low Water")
+    title: "Low Water"
+  ).get()
   #expect(
     songShow.arguments == [
       Sample.settings.listensmith, "linernotes", "show",
       "--artist=The Paper Lanterns", "--album=Harbor Lights", "--title=Low Water", "--json",
     ])
+
+  #expect(
+    LinernotesActionCommands.showCommand(
+      settings: Sample.settings, artist: "Bad\0Artist", album: nil, title: nil)
+      == .failure(.containsNUL("artist")))
+  #expect(
+    LinernotesActionCommands.showCommand(
+      settings: Sample.settings, artist: "Band", album: "Bad\0Album", title: nil)
+      == .failure(.containsNUL("album")))
+  #expect(
+    LinernotesActionCommands.showCommand(
+      settings: Sample.settings, artist: "Band", album: nil, title: "Bad\0Title")
+      == .failure(.containsNUL("title")))
 }
 
 @Test func decodesListAndShowSnapshots() throws {
@@ -315,58 +353,4 @@ private let sampleSongShowJSON = Data(
   #expect(LinernotesActionError.invalidMBID.description.contains("UUID"))
   #expect(LinernotesActionError.malformed.description.contains("JSON"))
   #expect(LinernotesActionError.unsupportedFormat(2).description.contains("2"))
-}
-
-@Test func formatsActionOutcomesAndOutputLogs() {
-  let okMulti = LinernotesActionCommands.outcomeMessage(
-    label: "Bulk fetch",
-    outcome: .exited(code: 0, output: Data("line 1\ndone: 3 sure\n".utf8), errorTail: ""))
-  #expect(okMulti.0 == "Bulk fetch: done: 3 sure")
-  #expect(!okMulti.1)
-
-  let okEmpty = LinernotesActionCommands.outcomeMessage(
-    label: "Catch-up",
-    outcome: .exited(code: 0, output: Data([0xFF]), errorTail: ""))
-  #expect(okEmpty.0 == "Catch-up completed.")
-  #expect(!okEmpty.1)
-
-  let failWithErr = LinernotesActionCommands.outcomeMessage(
-    label: "Fetch",
-    outcome: .exited(code: 1, output: Data(), errorTail: "ERROR: not found\n"))
-  #expect(failWithErr.0 == "Fetch failed: ERROR: not found")
-  #expect(failWithErr.1)
-
-  let failNoErr = LinernotesActionCommands.outcomeMessage(
-    label: "Fetch",
-    outcome: .exited(code: 2, output: Data(), errorTail: "  "))
-  #expect(failNoErr.0 == "Fetch failed (exit 2)")
-  #expect(failNoErr.1)
-
-  let timedOut = LinernotesActionCommands.outcomeMessage(label: "Bulk fetch", outcome: .timedOut)
-  #expect(timedOut.0 == "Bulk fetch timed out.")
-  #expect(timedOut.1)
-
-  let noStart = LinernotesActionCommands.outcomeMessage(
-    label: "Bulk fetch", outcome: .couldNotStart("missing python"))
-  #expect(noStart.0 == "Bulk fetch could not start: missing python")
-  #expect(noStart.1)
-
-  #expect(
-    LinernotesActionCommands.formatOutputLog(
-      outcome: .exited(code: 0, output: Data("out\n".utf8), errorTail: "err\n"))
-      == "out\n\nstderr:\nerr")
-  #expect(
-    LinernotesActionCommands.formatOutputLog(
-      outcome: .exited(code: 0, output: Data("out\n".utf8), errorTail: "")) == "out")
-  #expect(
-    LinernotesActionCommands.formatOutputLog(
-      outcome: .exited(code: 1, output: Data(), errorTail: "err\n")) == "stderr:\nerr")
-  #expect(
-    LinernotesActionCommands.formatOutputLog(
-      outcome: .exited(code: 0, output: Data([0xFF]), errorTail: "")) == "(exit 0, no output)")
-  #expect(
-    LinernotesActionCommands.formatOutputLog(outcome: .timedOut) == "Command timed out.")
-  #expect(
-    LinernotesActionCommands.formatOutputLog(outcome: .couldNotStart("boom"))
-      == "Could not start: boom")
 }

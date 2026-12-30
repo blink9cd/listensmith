@@ -138,13 +138,17 @@ internal sealed class TrayActionController
             return;
         }
 
-        if (!NativeFileOpener.IsRegularLocalFile(action.Target))
+        if (NativeFileOpener.HasReparsePointInPath(action.Target)
+            || !NativeFileOpener.IsRegularLocalFile(action.Target))
         {
             errors[index] = "File not found.";
             onStateChanged();
             return;
         }
 
+        // Note: Win32 ShellExecuteEx accepts only a file path, not an open handle, so a
+        // narrow path-swap TOCTOU window remains between the reparse/regular check above
+        // and Process.Start below.
         bool hadError = errors.Remove(index);
         try
         {

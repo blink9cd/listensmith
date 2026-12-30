@@ -81,6 +81,7 @@ test("display prefs key and frozen defaults", () => {
     karaokeFill: false,
     focusLyrics: false,
     visualStats: true,
+    mediaFilter: "both",
   });
   assert.equal(Object.isFrozen(DEFAULT_DISPLAY_PREFS), true);
 });
@@ -99,6 +100,7 @@ test("writeDisplayPrefs round-trips display preferences", () => {
     karaokeFill: true,
     focusLyrics: true,
     visualStats: true,
+    mediaFilter: "podcasts",
   };
   assert.equal(writeDisplayPrefs(storage, prefs), true);
   assert.deepEqual(readDisplayPrefs(storage), prefs);
@@ -110,6 +112,7 @@ test("writeDisplayPrefs round-trips display preferences", () => {
     karaokeFill: false,
     focusLyrics: false,
     visualStats: false,
+    mediaFilter: "music",
   };
   assert.equal(writeDisplayPrefs(storage, allOff), true);
   assert.deepEqual(readDisplayPrefs(storage), allOff);
@@ -126,7 +129,7 @@ test("readDisplayPrefs falls back per-field on corrupt, non-object, wrong-type, 
     readDisplayPrefs(
       memoryStorage({
         [DISPLAY_KEY]:
-          '{"adaptiveColor":"yes","vinylSleeve":1,"karaokeFill":"on","focusLyrics":0,"visualStats":"yes"}',
+          '{"adaptiveColor":"yes","vinylSleeve":1,"karaokeFill":"on","focusLyrics":0,"visualStats":"yes","mediaFilter":"radio"}',
       }),
     ),
     DEFAULT_DISPLAY_PREFS,
@@ -135,7 +138,7 @@ test("readDisplayPrefs falls back per-field on corrupt, non-object, wrong-type, 
     readDisplayPrefs(
       memoryStorage({
         [DISPLAY_KEY]:
-          '{"extra":true,"vinylSleeve":true,"karaokeFill":true,"focusLyrics":true}',
+          '{"extra":true,"vinylSleeve":true,"karaokeFill":true,"focusLyrics":true,"mediaFilter":"both"}',
       }),
     ),
     {
@@ -145,6 +148,7 @@ test("readDisplayPrefs falls back per-field on corrupt, non-object, wrong-type, 
       karaokeFill: true,
       focusLyrics: true,
       visualStats: true,
+      mediaFilter: "both",
     },
   );
 });

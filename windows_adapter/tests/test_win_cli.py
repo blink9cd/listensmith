@@ -427,6 +427,13 @@ class AllowIgnoreCommandTest(unittest.TestCase):
             saved = json.loads((home / "alt" / "win.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["ignored_players"], ["Noise.exe"])
 
+    def test_tilde_other_user_is_not_expanded_against_host_profile(self) -> None:
+        home = Path("/tmp/isolated-home")
+        self.assertEqual(
+            wa_ops.resolve_config_path("~otheruser/windows.json", home),
+            Path("~otheruser/windows.json"),
+        )
+
 
 class InstallUninstallCliWiringTest(unittest.TestCase):
     """``install`` and ``uninstall`` delegate to ``wa_win_agent``."""

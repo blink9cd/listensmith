@@ -120,5 +120,35 @@ class PlainTests(CauseCase):
         self.assertEqual(reason.text, store_config.NO_DESTINATION)
 
 
+class ClientsRowTests(status_suite.StatusCase):
+    """The `clients` row orders distinct clients by newest listen, tie-broken alphabetically."""
+
+    def test_clients_row_orders_newest_first_with_alpha_tiebreak(self) -> None:
+        self.ingest(
+            fixtures.listen(
+                client="client-b",
+                play_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                listened_at=1793000100,
+            ),
+            fixtures.listen(
+                client="client-a",
+                play_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                listened_at=1793000100,
+            ),
+            fixtures.listen(
+                client="client-c",
+                play_id="cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                listened_at=1793000200,
+            ),
+        )
+        rows = dict(self.report().rows)
+        t_new = store_report.shown_time(1793000200, status_suite.kits.NOW)
+        t_old = store_report.shown_time(1793000100, status_suite.kits.NOW)
+        self.assertEqual(
+            rows["clients"],
+            f"client-c ({t_new}), client-a ({t_old}), client-b ({t_old})",
+        )
+
+
 if __name__ == "__main__":  # pragma: no cover - direct entry
     unittest.main()

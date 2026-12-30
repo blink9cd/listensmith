@@ -37,11 +37,13 @@ def evaluate_status(
 ) -> list[tuple[str, str]]:
     """Return ``(human_text, steady_cause)`` pairs for every active Podcasts adapter problem."""
     problems: list[tuple[str, str]] = []
-    if payload.get("running") is False:
+    if payload.get("running") is not True:
         problems.append(("Podcasts adapter is not running", "not running"))
     if payload.get("access_state") == "denied":
         problems.append((FDA_DENIED_CAUSE, FDA_DENIED_CAUSE))
-    elif payload.get("access_state") == "missing" or payload.get("db_found") is False:
+    elif (
+        payload.get("access_state") == "missing" or payload.get("db_found") is not True
+    ):
         problems.append((DB_MISSING_CAUSE, DB_MISSING_CAUSE))
     refused = _positive_int(payload.get("refused_count"))
     if refused > 0:

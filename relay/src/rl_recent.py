@@ -118,28 +118,40 @@ def album_identity(album: RecentAlbum) -> tuple[str, ...]:
     return ("names", ln_names.name_key(album.artist), ln_names.name_key(album.album))
 
 
-class KeyJson(TypedDict):
-    """One album on the wall, by its key alone."""
-
+class _KeyJsonRequired(TypedDict):
     key: str
 
 
-class LastJson(TypedDict):
-    """The newest listen: its title, artist, and whole seconds since it was heard."""
+class KeyJson(_KeyJsonRequired, total=False):
+    """One album on the wall, by its key and optional non-music media type."""
 
+    media_type: str
+
+
+class _LastJsonRequired(TypedDict):
     title: str
     artist: str
     ago_seconds: int
 
 
-class TrackJson(TypedDict):
-    """One chronological recent listen with live age and optional cover key."""
+class LastJson(_LastJsonRequired, total=False):
+    """The newest listen: its title, artist, whole seconds since heard, and optional media type."""
 
+    media_type: str
+
+
+class _TrackJsonRequired(TypedDict):
     title: str
     artist: str
     album: str | None
     ago_seconds: int
     cover_key: str | None
+
+
+class TrackJson(_TrackJsonRequired, total=False):
+    """One chronological recent listen with live age, optional cover key, and optional media type."""
+
+    media_type: str
 
 
 class _AlbumsJson(TypedDict):
@@ -153,24 +165,38 @@ class RecentJson(_AlbumsJson, total=False):
     tracks: list[TrackJson]
 
 
+def key_json(key: str, media_type: str) -> KeyJson:
+    """One album entry as `/recent` carries it; `media_type` is omitted for music."""
+    entry: KeyJson = {"key": key}
+    if media_type != "music":
+        entry["media_type"] = media_type
+    return entry
+
+
 def last_json(album: RecentAlbum, now: float) -> LastJson:
     """The newest listen as `/recent` carries it; a time ahead of `now` is zero seconds."""
-    return {
+    entry: LastJson = {
         "title": album.last_title,
         "artist": album.artist,
         "ago_seconds": max(0, int(now) - album.last_listened_at),
     }
+    if album.media_type != "music":
+        entry["media_type"] = album.media_type
+    return entry
 
 
 def track_json(track: RecentTrack, cover_key: str | None, now: float) -> TrackJson:
     """One recent track as `/recent` carries it; a time ahead of `now` is zero seconds."""
-    return {
+    entry: TrackJson = {
         "title": track.title,
         "artist": track.artist,
         "album": track.album,
         "ago_seconds": max(0, int(now - track.listened_at)),
         "cover_key": cover_key,
     }
+    if track.media_type != "music":
+        entry["media_type"] = track.media_type
+    return entry
 
 
 def _track_album(track: RecentTrack) -> RecentAlbum | None:
@@ -189,6 +215,7 @@ def _track_album(track: RecentTrack) -> RecentAlbum | None:
         last_listened_at=track.listened_at,
         last_title=track.title,
         catalog_provider=track.catalog_provider,
+        media_type=track.media_type,
     )
 
 
@@ -205,7 +232,7 @@ class _Listed:
     """One read's albums and tracks as `/recent` lists them, and when it was read."""
 
     read_at: float
-    keys: tuple[str, ...]
+    albums: tuple[tuple[str, str], ...]
     newest: RecentAlbum | None
     tracks: tuple[_HeldTrack, ...] = ()
 
@@ -312,8 +339,10 @@ class RecentTable:
         with self._lock:
             # Oldest first, so the newest ends most recently listed and stays longest, and
             # holds the key when two listed albums share an identity (a catalog ID).
-            held = [self._hold(album) for album in reversed(albums)][::-1]
-            album_keys = set(held)
+            held = [
+                (self._hold(album), album.media_type) for album in reversed(albums)
+            ][::-1]
+            album_keys = {key for key, _ in held}
             held_tracks = tuple(
                 _HeldTrack(track, self._cover_key_for(track))
                 for track in reversed(tracks)
@@ -327,13 +356,19 @@ class RecentTable:
             )
             self._evict_past_bound(RECENT_MAX + extra)
         # Each key once, where it is newest: a shared identity lists one album.
-        keys = tuple(dict.fromkeys(held))
-        return _Listed(now, keys, albums[0] if albums else None, held_tracks)
+        seen: dict[str, str] = {}
+        for key, media_type in held:
+            seen.setdefault(key, media_type)
+        return _Listed(
+            now, tuple(seen.items()), albums[0] if albums else None, held_tracks
+        )
 
     def _body(self, listed: _Listed) -> RecentJson:
         """The `/recent` body for `listed`, ages counted live at `self.clock()`."""
         now = self.clock()
-        body: RecentJson = {"albums": [{"key": key} for key in listed.keys]}
+        body: RecentJson = {
+            "albums": [key_json(key, media_type) for key, media_type in listed.albums]
+        }
         if listed.newest is not None:
             body["last"] = last_json(listed.newest, now)
         if listed.tracks:

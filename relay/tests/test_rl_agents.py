@@ -324,11 +324,11 @@ class InstallTest(AgentTestCase):
         self.assertIsNone(self.config().scrobbler)
 
     def test_install_with_a_given_scrobbler_records_it(self) -> None:
-        discovered = (
+        planted = (
             self.home.parent / "apple_music_toolbox" / "scrobbler" / "scrobbler.py"
         )
-        discovered.parent.mkdir(parents=True)
-        discovered.write_bytes(b"")
+        planted.parent.mkdir(parents=True)
+        planted.write_bytes(b"")
         custom = self.home / "custom" / "scrobbler.py"
         custom.parent.mkdir(parents=True)
         custom.write_bytes(b"")

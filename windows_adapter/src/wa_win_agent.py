@@ -17,6 +17,7 @@ Entry point assumptions: imported by ``windows_adapter.py`` after ``store_libs``
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import time
@@ -159,13 +160,17 @@ def _stop_old_task(
     return None
 
 
-def _switch_back_on(scheduler: agent_scheduler.Scheduler, err: TextIO) -> None:
-    """Re-enable a previously enabled task after a failed install."""
+def _switch_back_on(
+    scheduler: agent_scheduler.Scheduler, err: TextIO, *, was_running: bool = False
+) -> None:
+    """Re-enable (and restart if previously running) a task after a failed install."""
     try:
         scheduler.set_enabled(ADAPTER_TASK_NAME, True)
+        if was_running:
+            scheduler.start(ADAPTER_TASK_NAME)
     except _SCHEDULER_FAILURES as error:
         print(
-            f"WARNING: could not re-enable {scheduler.label} "
+            f"WARNING: could not restore {scheduler.label} "
             f"{ADAPTER_TASK_NAME}: {error}",
             file=err,
         )
@@ -215,8 +220,10 @@ def _swap_and_register(
     return None
 
 
-def _is_status_ready(status_file: Path, ops: wa_ops.AdapterOps) -> bool:
-    """Return True when ``status_file`` reports ``running == true`` with a live PID."""
+def _is_status_ready(
+    status_file: Path, ops: wa_ops.AdapterOps, *, start_floor: float
+) -> bool:
+    """Return True when ``status_file`` reports a fresh run with a live PID."""
     try:
         raw_bytes = atomic_write.read_bytes_nofollow(
             status_file, max_bytes=wa_ops.MAX_STATUS_BYTES
@@ -227,7 +234,15 @@ def _is_status_ready(status_file: Path, ops: wa_ops.AdapterOps) -> bool:
     if not isinstance(loaded, dict):
         return False
     raw_pid = loaded.get("pid")
-    if not isinstance(raw_pid, int) or isinstance(raw_pid, bool) or raw_pid <= 0:
+    if not wa_ops.is_valid_pid(raw_pid):
+        return False
+    raw_started = loaded.get("started_at")
+    if (
+        isinstance(raw_started, bool)
+        or not isinstance(raw_started, (int, float))
+        or not math.isfinite(raw_started)
+        or not (raw_started >= start_floor)
+    ):
         return False
     return bool(loaded.get("running", False)) and ops.is_pid_alive(raw_pid)
 
@@ -238,13 +253,14 @@ def _poll_status_ready(
     ops: wa_ops.AdapterOps,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    start_floor: float,
 ) -> bool:
     """Poll ``<data_dir>/state/status.json`` until running with a live PID or timeout."""
     status_file = data_dir / "state" / "status.json"
     deadline = clock() + READY_DEADLINE_S
     step = 0
     while True:
-        if _is_status_ready(status_file, ops):
+        if _is_status_ready(status_file, ops, start_floor=start_floor):
             return True
         if clock() >= deadline:
             return False
@@ -290,6 +306,7 @@ def install_windows_adapter(
     local_app_data: Path | None = None,
     ops: wa_ops.AdapterOps = wa_ops.DEFAULT_OPS,
     clock: Callable[[], float] = time.monotonic,
+    wall_clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     environ: Mapping[str, str] | None = None,
 ) -> int:
@@ -301,6 +318,12 @@ def install_windows_adapter(
     resolved_local = _resolve_local_app_data(local_app_data, environ)
     if resolved_local is None:
         return _error(host, "LOCALAPPDATA is not set", wa_ops.EXIT_REFUSED)
+    if not resolved_local.is_absolute():
+        return _error(
+            host,
+            f"LOCALAPPDATA must be absolute: {resolved_local}",
+            wa_ops.EXIT_REFUSED,
+        )
 
     parent_dir = resolved_local / INSTALL_PARENT_NAME
     install_dir = parent_dir / INSTALL_DIR_NAME
@@ -312,7 +335,7 @@ def install_windows_adapter(
     if link_err is not None:
         return _error(host, link_err, wa_ops.EXIT_REFUSED)
 
-    config_path = wa_ops.resolve_config_path(config_arg, host.home)
+    config_path = wa_ops.resolve_config_path(config_arg, host.home).absolute()
     try:
         data_dir = wa_ops.resolve_data_dir(config_path, host.home)
     except wa_ops.ConfigError as error:
@@ -344,7 +367,7 @@ def install_windows_adapter(
 
     try:
         parent_dir.mkdir(parents=True, exist_ok=True)
-        if staging_dir.exists():
+        if os.path.lexists(staging_dir):
             wa_swap.rmtree_no_junctions(staging_dir)
         staging_dir.mkdir()
     except OSError as error:
@@ -363,6 +386,7 @@ def install_windows_adapter(
             return _error(host, failure, wa_ops.EXIT_REFUSED)
 
         was_on = reading.state is agent_scheduler.JobState.INSTALLED
+        was_running = reading.running is True
         replaced = False
         try:
             failure = _stop_old_task(active_sched, stop_task, reading, was_on=was_on)
@@ -381,9 +405,9 @@ def install_windows_adapter(
             replaced = failure is None
         finally:
             if was_on and not replaced:
-                _switch_back_on(active_sched, host.err)
+                _switch_back_on(active_sched, host.err, was_running=was_running)
     finally:
-        if staging_dir.exists():
+        if os.path.lexists(staging_dir):
             try:
                 wa_swap.rmtree_no_junctions(staging_dir)
             except OSError:  # pragma: no cover - best-effort staging cleanup
@@ -392,6 +416,7 @@ def install_windows_adapter(
     if failure is not None:
         return _error(host, failure, wa_ops.EXIT_REFUSED)
 
+    start_floor = math.floor(wall_clock())
     try:
         active_sched.start(ADAPTER_TASK_NAME)
     except agent_scheduler.SchedulerError as error:
@@ -404,14 +429,13 @@ def install_windows_adapter(
     ready = (
         wait_ready()
         if wait_ready is not None
-        else _poll_status_ready(data_dir, ops=ops, clock=clock, sleep=sleep)
+        else _poll_status_ready(
+            data_dir, ops=ops, clock=clock, sleep=sleep, start_floor=start_floor
+        )
     )
     if not ready:
-        return _error(
-            host,
-            "listensmith windows: installed; not confirmed running in status.json",
-            wa_ops.EXIT_FAILED,
-        )
+        msg = "listensmith windows: installed; not confirmed running in status.json"
+        return _error(host, msg, wa_ops.EXIT_FAILED)
 
     print(f"installed and running {ADAPTER_TASK_NAME} ({installed_exe})", file=host.out)
     return wa_ops.EXIT_OK

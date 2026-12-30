@@ -184,6 +184,28 @@ class WaSwapTest(unittest.TestCase):
             self.assertFalse(wa_swap.has_linked_path(clean_cfg, under=real_home))
             self.assertFalse(wa_swap.has_linked_path(Path("/nonexistent_wa_swap_test")))
 
+    def test_swap_in_removes_broken_symlink_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging = root / "staging"
+            install = root / "install"
+            backup = root / "prev"
+            staging.mkdir()
+            (staging / "a.exe").write_bytes(b"new")
+            backup.symlink_to(root / "missing_target")
+            err = io.StringIO()
+            has_backup = wa_swap.swap_in(
+                staging,
+                install,
+                backup,
+                err,
+                clock=lambda: 0.0,
+                sleep=lambda _d: None,
+            )
+            self.assertFalse(has_backup)
+            self.assertEqual((install / "a.exe").read_bytes(), b"new")
+            self.assertFalse(backup.is_symlink())
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point
     unittest.main()

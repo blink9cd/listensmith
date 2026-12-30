@@ -65,6 +65,7 @@ public final class LookupPrefsClient {
   private let poster: any HTTPPoster
   private let tokens: any TokenReader
   private var refreshHandle: (any Cancellable)?
+  private var refreshGen = 0
   private var nextID = 0
   private var postHandles: [Int: any Cancellable] = [:]
 
@@ -89,10 +90,14 @@ public final class LookupPrefsClient {
   public func refresh() {
     guard let prefsURL else { return }
     refreshHandle?.cancel()
+    refreshGen += 1
+    let gen = refreshGen
     refreshHandle = fetcher.fetch(
       prefsURL, timeoutSeconds: Self.timeoutSeconds, maxBytes: Self.maxAnswerBytes
     ) { [weak self] outcome in
-      self?.apply(outcome)
+      guard let self, self.refreshGen == gen else { return }
+      self.refreshHandle = nil
+      self.apply(outcome)
     }
   }
 
@@ -124,6 +129,7 @@ public final class LookupPrefsClient {
 
   /// Cancel every in-flight lookup-prefs or never-search request.
   public func stop() {
+    refreshGen += 1
     refreshHandle?.cancel()
     refreshHandle = nil
     for handle in postHandles.values { handle.cancel() }
@@ -146,7 +152,7 @@ public final class LookupPrefsClient {
     nextID += 1
     let id = nextID
     postHandles[id] = poster.post(request) { [weak self] outcome in
-      self?.postHandles.removeValue(forKey: id)
+      guard let self, self.postHandles.removeValue(forKey: id) != nil else { return }
       done(outcome)
     }
   }

@@ -1,0 +1,15 @@
+{
+  "version": "0.1.0",
+  "submission_client": "apple-music",
+  "bundle_id": "local.listensmith.apple-music",
+  "launchd_label": "local.listensmith.apple-music",
+  "display_name": "Listensmith Apple Music",
+  "app_name": "Listensmith Apple Music.app",
+  "executable": "apple-music-adapter",
+  "data_dir": "Library/Application Support/listensmith/apple-music",
+  "app_dir": "Applications",
+  "config_file": ".config/listensmith/apple-music.json",
+  "token_file": ".config/listensmith/token",
+  "signing_config": ".config/swift_gate/signing.toml",
+  "launch_agents_dir": "Library/LaunchAgents"
+}

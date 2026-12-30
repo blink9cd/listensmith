@@ -98,12 +98,14 @@ extension Engine {
     step: inout SnapshotStep
   ) -> EpisodeWatermark {
     var updatedOld = old
-    updatedOld.playId = session.playId
     updatedOld.playheadSeconds = session.lastPlayheadSeconds
     if session.heardMs > Self.minHeardMs {
       step.closedPlays.append(makeLiveClosedPlay(from: session))
-      updatedOld.nextPiece = min(session.piece + 1, Self.maxPiece)
+      let advanced = nextPlayPiece(after: session.playId, piece: session.piece)
+      updatedOld.playId = advanced.playId
+      updatedOld.nextPiece = advanced.nextPiece
     } else {
+      updatedOld.playId = session.playId
       updatedOld.nextPiece = session.piece
     }
     activeSession = nil
@@ -188,7 +190,7 @@ extension Engine {
       return
     }
 
-    // Ruling A4: return within 3s of 0 after > 2s heard starts a fresh play_id.
+    // Return within 3s of 0 after > 2s heard starts a fresh play_id.
     if row.playheadSeconds <= Self.returnToStartThresholdSeconds
       && session.heardMs > Self.minHeardMs
       && session.lastPlayheadSeconds > Self.returnToStartThresholdSeconds
@@ -272,13 +274,14 @@ extension Engine {
   ) {
     // Episode switch: flush any existing active session, preserving its playId for resume.
     if let previous = activeSession {
+      var nextPlayId = previous.playId
       var nextPiece = previous.piece
       if previous.heardMs > Self.minHeardMs {
         step.closedPlays.append(makeLiveClosedPlay(from: previous))
-        nextPiece = min(previous.piece + 1, Self.maxPiece)
+        (nextPlayId, nextPiece) = nextPlayPiece(after: previous.playId, piece: previous.piece)
       }
       if var prevEntry = step.state.episodes[previous.episodeUUID] {
-        prevEntry.playId = previous.playId
+        prevEntry.playId = nextPlayId
         prevEntry.nextPiece = nextPiece
         step.state.episodes[previous.episodeUUID] = prevEntry
       }
@@ -374,8 +377,9 @@ extension Engine {
             isLive: false
           )
         )
-        updatedPlayId = playId
-        updatedNextPiece = min(old.nextPiece + 1, Self.maxPiece)
+        let advanced = nextPlayPiece(after: playId, piece: old.nextPiece)
+        updatedPlayId = advanced.playId
+        updatedNextPiece = advanced.nextPiece
       }
     }
 

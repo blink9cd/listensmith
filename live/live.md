@@ -318,12 +318,12 @@ address carries it as `?cells=`, view ids in cell order, and the browser keeps i
 `localStorage["listensmith.live.cells"]` as a JSON list; nothing is written to the Mac.
 At start the page shows:
 
-| Address                            | Setup drawn                                                                           |
-| ---------------------------------- | ------------------------------------------------------------------------------------- |
-| `/?cells=cover,lyrics,album,song`  | the setup named, which also becomes the device's kept one                             |
-| `/`                                | the kept setup; with none kept, the default `cover,lyrics`: Two, Cover beside Lyrics  |
-| `/?cells=<anything invalid>`       | as `/`: an unknown id, a repeat, or a count of 0 or more than 4 is ignored as a whole |
-| `/?layout=<name>` (legacy link)    | as `/`: `layout` is ignored and dropped when the address is rewritten                 |
+| Address                           | Setup drawn                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------- |
+| `/?cells=cover,lyrics,album,song` | the setup named, which also becomes the device's kept one                             |
+| `/`                               | the kept setup; with none kept, the default `cover,lyrics`: Two, Cover beside Lyrics  |
+| `/?cells=<anything invalid>`      | as `/`: an unknown id, a repeat, or a count of 0 or more than 4 is ignored as a whole |
+| `/?layout=<name>` (legacy link)   | as `/`: `layout` is ignored and dropped when the address is rewritten                 |
 
 The page then rewrites the address with `history.replaceState` to carry the setup shown,
 keeping every other query key exactly as written, so the address always reproduces the

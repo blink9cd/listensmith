@@ -17,6 +17,9 @@ public final class Coordinator {
   /// Interval between queue drain and silent permission re-check ticks.
   public static let drainInterval: TimeInterval = 60.0
 
+  private static let automationDeniedErrorCodes: Set<Int> = [-1743, -1744]
+  private static let queueWriteFailedMessage = "queue write failed"
+
   private var engine: Engine
   private let queueStore: QueueStore
   private let queueDrainer: QueueDrainer
@@ -67,11 +70,11 @@ public final class Coordinator {
   }
 
   /// Initializes lifecycle state on adapter startup and writes the initial `status.json`.
-  public func start(spotifyInitiallyRunning: Bool, at now: Date) {
+  public func start(spotifyInitiallyRunning: Bool, at now: Date) async {
     running = true
     spotifyRunning = spotifyInitiallyRunning
     if spotifyInitiallyRunning {
-      checkAutomationOnRunningSpotify()
+      await checkAutomationOnRunningSpotify()
     }
     persistStatus(at: now)
   }
@@ -83,9 +86,9 @@ public final class Coordinator {
   }
 
   /// Handles `NSWorkspace.didLaunchApplicationNotification` for Spotify desktop.
-  public func handleSpotifyLaunched(at now: Date) {
+  public func handleSpotifyLaunched(at now: Date) async {
     spotifyRunning = true
-    checkAutomationOnRunningSpotify()
+    await checkAutomationOnRunningSpotify()
     persistStatus(at: now)
   }
 
@@ -106,8 +109,8 @@ public final class Coordinator {
   /// Invalid notices increment `droppedNotices` in `status.json` and log a concise diagnostic.
   /// Valid notices trigger an immediate AppleScript read when `.granted` (falling back to the
   /// notice snapshot if the read fails), or run directly in notice-only mode when `.denied`.
-  public func handlePlaybackNotice(_ userInfo: [AnyHashable: Any], at now: Date) {
-    handleParsedNotice(NoticeParser.parse(userInfo), at: now)
+  public func handlePlaybackNotice(_ userInfo: [AnyHashable: Any], at now: Date) async {
+    await handleParsedNotice(NoticeParser.parse(userInfo), at: now)
   }
 
   /// Handles a pre-parsed `PlaybackStateChanged` result (`Sendable`), allowing macOS
@@ -115,7 +118,7 @@ public final class Coordinator {
   public func handleParsedNotice(
     _ result: Result<TrackSnapshot, DroppedNoticeReason>,
     at now: Date
-  ) {
+  ) async {
     switch result {
     case .failure(let reason):
       droppedNotices += 1
@@ -124,9 +127,9 @@ public final class Coordinator {
     case .success(let noticeSnapshot):
       if !spotifyRunning && noticeSnapshot.state != .stopped {
         spotifyRunning = true
-        checkAutomationOnRunningSpotify()
+        await checkAutomationOnRunningSpotify()
       }
-      let snapshotToIngest = resolveNoticeSnapshot(noticeSnapshot)
+      let snapshotToIngest = await resolveNoticeSnapshot(noticeSnapshot)
       let output = engine.ingest(snapshotToIngest, at: now)
       apply(output, at: now)
       persistStatus(at: now)
@@ -137,12 +140,12 @@ public final class Coordinator {
   ///
   /// Never calls AppleScript when Spotify is not running or Automation is not `.granted`.
   /// Emits `30s` `playing_now` heartbeats while playing in both AppleScript and notice-only modes.
-  public func handlePollTick(at now: Date) {
+  public func handlePollTick(at now: Date) async {
     guard spotifyRunning else { return }
 
     if automationState == .granted {
       var shouldWriteStatus = false
-      switch appleScriptReader.readCurrentTrack() {
+      switch await appleScriptReader.readCurrentTrack() {
       case .success(let raw):
         switch AppleScriptParser.parse(raw) {
         case .success(let snapshot):
@@ -155,6 +158,10 @@ public final class Coordinator {
           onLog?("dropped AppleScript reply: \(reason.rawValue)")
         }
       case .failure(let error):
+        if Self.isAutomationDeniedError(error) {
+          automationState = .denied
+          shouldWriteStatus = true
+        }
         onLog?("AppleScript read failed: \(error)")
       }
       emitHeartbeatIfDue(at: now)
@@ -175,7 +182,7 @@ public final class Coordinator {
   /// running in `.denied` mode, drains the durable listen queue, and updates `status.json`.
   public func handleDrainTick(at now: Date) async {
     if spotifyRunning && automationState == .denied {
-      let updated = automationGate.checkPermission(askUserIfNeeded: false)
+      let updated = await automationGate.checkPermission(askUserIfNeeded: false)
       if updated == .granted {
         automationState = .granted
       }
@@ -195,12 +202,12 @@ public final class Coordinator {
 
   /// Prompts Automation permission once on first running Spotify detection; on subsequent
   /// launches while not `.granted`, silently re-checks (`askUserIfNeeded: false`).
-  private func checkAutomationOnRunningSpotify() {
+  private func checkAutomationOnRunningSpotify() async {
     if !hasPromptedAutomation {
       hasPromptedAutomation = true
-      automationState = automationGate.checkPermission(askUserIfNeeded: true)
+      automationState = await automationGate.checkPermission(askUserIfNeeded: true)
     } else if automationState != .granted {
-      let updated = automationGate.checkPermission(askUserIfNeeded: false)
+      let updated = await automationGate.checkPermission(askUserIfNeeded: false)
       if updated == .granted {
         automationState = .granted
       }
@@ -209,31 +216,54 @@ public final class Coordinator {
 
   /// When Automation is `.granted`, prefers a live AppleScript read (which includes
   /// `artworkUrl` and exact `player position`) and falls back to `noticeSnapshot` on error.
-  private func resolveNoticeSnapshot(_ noticeSnapshot: TrackSnapshot) -> TrackSnapshot {
+  private func resolveNoticeSnapshot(_ noticeSnapshot: TrackSnapshot) async -> TrackSnapshot {
     guard automationState == .granted, spotifyRunning else {
       return noticeSnapshot
     }
-    guard case .success(let raw) = appleScriptReader.readCurrentTrack(),
-      case .success(let scriptSnapshot) = AppleScriptParser.parse(raw)
-    else {
+    switch await appleScriptReader.readCurrentTrack() {
+    case .success(let raw):
+      if case .success(let scriptSnapshot) = AppleScriptParser.parse(raw) {
+        return scriptSnapshot
+      }
+      return noticeSnapshot
+    case .failure(let error):
+      if Self.isAutomationDeniedError(error) {
+        automationState = .denied
+      }
       return noticeSnapshot
     }
-    return scriptSnapshot
+  }
+
+  private static func isAutomationDeniedError(_ error: Error) -> Bool {
+    if case AppleScriptReadError.scriptFailed(let code) = error,
+      let code,
+      automationDeniedErrorCodes.contains(code)
+    {
+      return true
+    }
+    return false
   }
 
   private func apply(_ output: EngineOutput, at now: Date) {
     let identity = deviceIdentity()
-    for play in output.closedPlays {
-      do {
-        _ = try queueStore.enqueue(
-          play,
-          version: version,
-          device: identity.device,
-          deviceType: identity.deviceType
-        )
-      } catch {
-        lastError = "queue write failed"
-        onLog?("failed to enqueue closed play: \(error)")
+    if !output.closedPlays.isEmpty {
+      var writeFailed = false
+      for play in output.closedPlays {
+        do {
+          _ = try queueStore.enqueue(
+            play,
+            version: version,
+            device: identity.device,
+            deviceType: identity.deviceType
+          )
+        } catch {
+          writeFailed = true
+          lastError = Self.queueWriteFailedMessage
+          onLog?("failed to enqueue closed play: \(error)")
+        }
+      }
+      if !writeFailed && lastError == Self.queueWriteFailedMessage {
+        lastError = nil
       }
     }
     if let event = output.nowPlaying {

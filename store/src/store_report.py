@@ -55,12 +55,12 @@ SESSION_BUDGET_S: Final = 20.0
 #: than a whole budget, so without this one hung call would leave every later check unasked,
 #: and a dead server would read as a slow one.
 BUDGETED_CALL_TIMEOUT_S: Final = 10.0
-#: The whole time `status --json` may spend on its blocking calls. It holds the longest role,
-#: the store, with every call at its limit: two git calls of 5 s, two launchctl calls of
-#: `BUDGETED_CALL_TIMEOUT_S`, the server probe's 14 s, and the 2 s wait for the database, 46 s
-#: in all, and 2 s to spare. The other roles need less; a test in each holds its sum. It is
-#: under the Monitor's and the relay's 60 s limit on a status command, leaving room for the
-#: interpreter's start and the database's queries, which no budget clamps.
+#: The whole time `status --json` may spend on its blocking calls. It holds every role's
+#: calls at their limits: for the store, two launchctl calls of `BUDGETED_CALL_TIMEOUT_S`,
+#: the server probe's 14 s, and the 2 s wait for the database (36 s in all); for the relay,
+#: one git call of `GIT_TIMEOUT_S` and one launchctl call (25 s in all). A test in each role
+#: holds its sum. It is under the Monitor's and the relay's 60 s limit on a status command,
+#: leaving room for the interpreter's start and the database's queries, which no budget clamps.
 JSON_BUDGET_S: Final = 48.0
 #: How the home folder is written in a reason, a row, or a session line.
 HOME_TOKEN: Final = "$HOME"

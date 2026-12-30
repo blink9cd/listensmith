@@ -19,10 +19,10 @@ internal sealed partial class App : Application, IDisposable
     private const int ExitUsageOrError = 2;
     private const int MakeIcoArgCount = 4;
     private const string MakeIcoFlag = "--make-ico";
-    private const int PageAppArgCount = 3;
-    private const int PageAppWithIconArgCount = 5;
+    private const int PageAppMinArgCount = 3;
     private const string PageAppFlag = "--page-app";
     private const string IconFlag = "--icon";
+    private const string FocusJobFlag = "--focus-job";
     private const int MaxDisplayNameLength = 200;
 
     // Stands in for the display name when there are no settings to trust for it.
@@ -34,10 +34,13 @@ internal sealed partial class App : Application, IDisposable
 
     private TrayIcon? trayIcon;
     private PageAppWindow? standalonePageAppWindow;
+    private PageAppInstanceServer? pageAppInstanceServer;
 
     /// <inheritdoc />
     public void Dispose()
     {
+        pageAppInstanceServer?.Dispose();
+        pageAppInstanceServer = null;
         standalonePageAppWindow?.ForceClose();
         standalonePageAppWindow = null;
         trayIcon?.Dispose();
@@ -106,6 +109,54 @@ internal sealed partial class App : Application, IDisposable
         }
     }
 
+    private static bool TryParsePageAppArgs(
+        string[] args,
+        out string settingsPath,
+        out string webRoot,
+        out string? iconPath,
+        out string? focusJobId)
+    {
+        settingsPath = string.Empty;
+        webRoot = string.Empty;
+        iconPath = null;
+        focusJobId = null;
+
+        if (args.Length < PageAppMinArgCount)
+        {
+            return false;
+        }
+
+        settingsPath = args[1];
+        webRoot = args[2];
+
+        for (int i = PageAppMinArgCount; i < args.Length; i += 2)
+        {
+            if (i + 1 >= args.Length)
+            {
+                return false;
+            }
+
+            string flag = args[i];
+            string value = args[i + 1];
+            if (string.Equals(flag, IconFlag, StringComparison.Ordinal) && iconPath is null)
+            {
+                iconPath = value;
+            }
+            else if (string.Equals(flag, FocusJobFlag, StringComparison.Ordinal)
+                && focusJobId is null
+                && !string.IsNullOrWhiteSpace(value))
+            {
+                focusJobId = value;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private void RunMakeIco(string[] args)
     {
         if (args.Length != MakeIcoArgCount)
@@ -128,16 +179,28 @@ internal sealed partial class App : Application, IDisposable
 
     private void RunPageApp(string[] args)
     {
-        bool hasIcon = args.Length == PageAppWithIconArgCount
-            && string.Equals(args[3], IconFlag, StringComparison.Ordinal);
-        if (args.Length != PageAppArgCount && !hasIcon)
+        if (!TryParsePageAppArgs(args, out string settingsPath, out string webRoot, out string? iconPath, out string? focusJobId))
         {
-            Console.Error.WriteLine("ERROR: Usage: --page-app <page-app.json> <web_root> [--icon <svg_path>]");
+            Console.Error.WriteLine("ERROR: Usage: --page-app <page-app.json> <web_root> [--icon <svg_path>] [--focus-job <job_id>]");
             Shutdown(ExitUsageOrError);
             return;
         }
 
-        Result<PageAppSettings> result = PageAppWindow.ReadSettingsFile(args[1]);
+        if (focusJobId is not null)
+        {
+            try
+            {
+                _ = PageAppSingleInstance.SerializeFocus(focusJobId);
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine("ERROR: " + ex.Message);
+                Shutdown(ExitUsageOrError);
+                return;
+            }
+        }
+
+        Result<PageAppSettings> result = PageAppWindow.ReadSettingsFile(settingsPath);
         if (!result.IsSuccess || result.Value is null)
         {
             Console.Error.WriteLine("ERROR: " + (result.Error ?? "Failed to read page-app.json."));
@@ -145,7 +208,6 @@ internal sealed partial class App : Application, IDisposable
             return;
         }
 
-        string webRoot = args[2];
         if (string.IsNullOrWhiteSpace(webRoot) || !Directory.Exists(webRoot))
         {
             Console.Error.WriteLine("ERROR: Web root directory does not exist.");
@@ -153,19 +215,50 @@ internal sealed partial class App : Application, IDisposable
             return;
         }
 
-        ImageSource? windowIcon = hasIcon
-            && SvgIconRenderer.RenderWindowIcon(args[4]) is { IsSuccess: true, Value: ImageSource img }
+        pageAppInstanceServer = PageAppInstanceServer.TryAcquireOrNotify(settingsPath, focusJobId);
+        if (pageAppInstanceServer is null)
+        {
+            Shutdown(ExitOpened);
+            return;
+        }
+
+        ImageSource? windowIcon = iconPath is not null
+            && SvgIconRenderer.RenderWindowIcon(iconPath) is { IsSuccess: true, Value: ImageSource img }
             ? img
             : null;
 
         PageAppWindow window = new PageAppWindow(result.Value, webRoot, allowClose: true, windowIcon: windowIcon);
         window.Closed += (_, _) =>
         {
+            pageAppInstanceServer?.Dispose();
+            pageAppInstanceServer = null;
             standalonePageAppWindow = null;
             Shutdown(ExitOpened);
         };
         standalonePageAppWindow = window;
+
+        pageAppInstanceServer.StartListening(jobId =>
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (standalonePageAppWindow is null)
+                {
+                    return;
+                }
+
+                standalonePageAppWindow.ShowOrFocus();
+                if (!string.IsNullOrEmpty(jobId))
+                {
+                    _ = standalonePageAppWindow.SendEventAsync(PageAppBridgeEvents.SerializeFocusJobEvent(jobId));
+                }
+            });
+        });
+
         window.ShowOrFocus();
+        if (!string.IsNullOrEmpty(focusJobId))
+        {
+            _ = window.SendEventAsync(PageAppBridgeEvents.SerializeFocusJobEvent(focusJobId));
+        }
     }
 
     // Task Scheduler starts the tray, so this process never draws an icon and there is only ever one

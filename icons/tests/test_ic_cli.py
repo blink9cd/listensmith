@@ -14,8 +14,8 @@ from _ic_fixtures import RecordingRun
 
 import icons  # on sys.path once _ic_fixtures is imported
 
-#: The Scrobbler's project, the one target outside listensmith.
-_SCROBBLER_PROJECT = "projects/apple_music_toolbox"
+#: A sibling project outside listensmith, used to test skipped targets.
+_SIBLING_PROJECT = "projects/lyricsmith"
 
 
 class CliCase(unittest.TestCase):
@@ -50,14 +50,14 @@ class WriteModeTest(CliCase):
         self.assertIn("icons: wrote 23, skipped 0", out)
 
     def test_write_names_each_skipped_target(self) -> None:
-        (self.root / _SCROBBLER_PROJECT / "scrobbler" / "icon").rmdir()
-        (self.root / _SCROBBLER_PROJECT / "scrobbler").rmdir()
-        (self.root / _SCROBBLER_PROJECT).rmdir()
+        (self.root / _SIBLING_PROJECT / "dock" / "icon").rmdir()
+        (self.root / _SIBLING_PROJECT / "dock").rmdir()
+        (self.root / _SIBLING_PROJECT).rmdir()
         code, out, _ = self.main("--mode", "write")
         self.assertEqual(icons.EXIT_OK, code)
-        self.assertEqual(2, out.count(f"skipped: {_SCROBBLER_PROJECT}/"))
-        self.assertIn(f"({_SCROBBLER_PROJECT} is absent from this tree)", out)
-        self.assertIn("icons: wrote 21, skipped 2", out)
+        self.assertEqual(3, out.count(f"skipped: {_SIBLING_PROJECT}/"))
+        self.assertIn(f"({_SIBLING_PROJECT} is absent from this tree)", out)
+        self.assertIn("icons: wrote 20, skipped 3", out)
 
     def test_inkscape_failing_cannot_write(self) -> None:
         code, _, err = self.main("--mode", "write", run=RecordingRun(exit_code=1))

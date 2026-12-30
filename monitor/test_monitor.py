@@ -40,6 +40,7 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_mon_ack.py": 24,
     "test_mon_agent.py": 15,
     "test_mon_agent_env.py": 2,
+    "test_mon_apple_music.py": 11,
     "test_mon_bundle.py": 12,
     "test_mon_doctor.py": 20,
     "test_mon_icon_install.py": 2,

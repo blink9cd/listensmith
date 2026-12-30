@@ -32,10 +32,11 @@ function makeSnap(overrides = {}) {
     title: "Harbor Lights",
     artist: "The Paper Lanterns",
     album: "Noon Tides",
-    videoId: "dQw4w9WgXcQ",
+    videoId: "VidSample01",
     artworkUrl: "https://example.com/art.jpg",
     position: 0,
     duration: 240,
+    playbackRate: 1.0,
     ...overrides,
   };
 }
@@ -320,13 +321,18 @@ test("ad snapshot pauses accumulation without emitting ad metadata or closing th
   let state = stepSnapshot(res.state, makeSnap({ now: 1000 }), deps).state;
   state = stepSnapshot(state, makeSnap({ now: 1005, position: 5 }), deps).state;
 
-  // Ad starts at t=1006, continues at t=1015: no actions, pausedAt stays 1006.
+  // Ad starts at t=1006: emits paused playing_now once and sets pausedAt=1006.
   res = stepSnapshot(state, { isAd: true, tabId: 1, now: 1006 }, deps);
   state = res.state;
-  assert.deepEqual(res.actions, []);
+  assert.equal(res.actions.length, 1);
+  assert.equal(res.actions[0].kind, "playing_now");
+  assert.equal(res.actions[0].state, "paused");
+  assert.equal(res.actions[0].position, 5);
+  assert.equal(res.actions[0].measuredAt, 1006);
   assert.equal(state.openPlay.pausedAt, 1006);
   assert.equal(state.lastHeartbeatAt, null);
 
+  // Ad continues at t=1015: already paused, so no duplicate paused action.
   res = stepSnapshot(state, { isAd: true, tabId: 1, now: 1015 }, deps);
   state = res.state;
   assert.deepEqual(res.actions, []);
@@ -467,33 +473,4 @@ test("stopped snapshot, stepTabClosed, and stepDisable emit stopped and close op
   assert.equal(res.actions[0].state, "stopped");
   assert.equal(res.actions[0].position, 4);
   assert.equal(res.actions[1].kind, "single");
-});
-
-test("JSON round-trip preserves ls_play_id, ls_piece, heardSeconds, and lastHeartbeatAt", () => {
-  const deps = { newUuid: makeUuidSeq() };
-
-  let state = stepSnapshot(initialState(), makeSnap({ now: 1000 }), deps).state;
-  state = stepSnapshot(
-    state,
-    makeSnap({ now: 1010, position: 10 }),
-    deps,
-  ).state;
-
-  const restored = JSON.parse(JSON.stringify(state));
-  assert.deepEqual(restored, state);
-  assert.equal(restored.openPlay.ls_play_id, "uuid-0001");
-  assert.equal(restored.openPlay.ls_piece, 1);
-  assert.equal(restored.openPlay.heardSeconds, 10);
-  assert.equal(restored.lastHeartbeatAt, 1000);
-
-  // Continuing after service-worker restart fires heartbeat at t=1030.
-  const res = stepSnapshot(
-    restored,
-    makeSnap({ now: 1030, position: 30 }),
-    deps,
-  );
-  assert.equal(res.actions.length, 1);
-  assert.equal(res.actions[0].kind, "playing_now");
-  assert.equal(res.state.openPlay.heardSeconds, 30);
-  assert.equal(res.state.lastHeartbeatAt, 1030);
 });

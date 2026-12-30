@@ -59,7 +59,7 @@ FOLDER_MODE: Final = 0o700
 #: The home as help text shows it, so a help line never prints an expanded home path.
 HELP_HOME: Final = Path("~")
 #: The bound on one git call, every role's.
-GIT_TIMEOUT_S: Final = 5.0
+GIT_TIMEOUT_S: Final = 15.0
 #: What the linked-worktree check asks `rev-parse`, one answer line each, in this order.
 DIR_QUESTIONS: Final = ("--git-dir", "--git-common-dir")
 #: What git's stderr says, untranslated, about a folder in no repository: the whole
@@ -333,22 +333,54 @@ def require_utf8(name: str, path: Path, source: str) -> None:
         raise ConfigError(f"{source}: {name} is not UTF-8 text") from None
 
 
+def check_path_values(paths: dict[str, Path], source: str) -> None:
+    """Refuse a path that is not UTF-8 or is relative."""
+    for name, path in paths.items():
+        require_utf8(name, path, source)
+        if not path.is_absolute():
+            raise ConfigError(f"{source}: {name} must be an absolute path")
+
+
 def check_paths(paths: dict[str, Path], run: launchd_agent.RunCmd, source: str) -> None:
     """Refuse a path that is not UTF-8, is relative, or is inside a git work tree.
 
     Every path's own text is checked before git is asked about any, so a git too slow to
     answer cannot leave a plainly wrong path unread.
     """
-    for name, path in paths.items():
-        require_utf8(name, path, source)
-        if not path.is_absolute():
-            raise ConfigError(f"{source}: {name} must be an absolute path")
+    check_path_values(paths, source)
     for name, path in paths.items():
         if inside_work_tree(path, run):
             raise ConfigError(
                 f"{source}: {name} {path} is inside a git work tree, where a listen "
                 "could be staged"
             )
+
+
+def _config_paths(config: StoreConfig) -> dict[str, Path]:
+    """The configured folder paths, keyed by their config key."""
+    paths = {"data_dir": config.data_dir}
+    if config.export_destination is not None:
+        paths["export_destination"] = config.export_destination
+    return paths
+
+
+def check_config_without_git(
+    config: StoreConfig,
+    *,
+    source: str,
+    relay_port: int | None = None,
+) -> StoreConfig:
+    """`config` when every value passes without asking git; ConfigError naming `source`.
+
+    Checks port, daily export time, and that each configured path is absolute UTF-8 text.
+    For read-only status probes that never write under the configured folders; commands
+    that write or install use `check_config` / `load_config`.
+    """
+    check_port(config.port, source=source, relay_port=relay_port)
+    if os_schedule_gen.parse_daily_time(config.export_time) is None:
+        raise ConfigError(f"{source}: export_time must be HH:MM, 24-hour")
+    check_path_values(_config_paths(config), source)
+    return config
 
 
 def check_config(
@@ -362,13 +394,8 @@ def check_config(
 
     `relay_port` is the port the store's may not be, as `check_port` takes it.
     """
-    check_port(config.port, source=source, relay_port=relay_port)
-    if os_schedule_gen.parse_daily_time(config.export_time) is None:
-        raise ConfigError(f"{source}: export_time must be HH:MM, 24-hour")
-    paths = {"data_dir": config.data_dir}
-    if config.export_destination is not None:
-        paths["export_destination"] = config.export_destination
-    check_paths(paths, run, source)
+    check_config_without_git(config, source=source, relay_port=relay_port)
+    check_paths(_config_paths(config), run, source)
     return config
 
 

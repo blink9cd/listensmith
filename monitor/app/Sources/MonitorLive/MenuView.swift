@@ -17,12 +17,8 @@ import struct MenubarKitViews.MenuItem
 import struct MenubarKitViews.MenuSection
 import struct MenubarKitViews.MenuStack
 import struct MenubarKitViews.MessageLine
-import struct MenubarKitViews.NoteLine
 import struct MenubarKitViews.ProblemRow
 import struct MenubarKitViews.ScrollableRows
-import struct MenubarKitViews.SectionHeader
-import struct MenubarKitViews.SettingsStack
-import struct MenubarKitViews.SwitchRow
 import struct MenubarKitViews.TitleRow
 
 /// The menu's content, redrawn every second so the elapsed time counts on.
@@ -141,7 +137,7 @@ private struct LyricsPart: View {
   }
 }
 
-/// The Lyrics timing row: its label, the saved nudge, and the three steps (item 46). Its
+/// The Lyrics timing row: its label, the saved nudge, and the three steps. Its
 /// buttons are not `MenuItem`s: a nudge is tried by ear while the song plays, so a click
 /// keeps the menu open rather than closing it first.
 private struct LyricsTimingView: View {
@@ -168,8 +164,7 @@ private struct LyricsTimingView: View {
   }
 }
 
-/// The items, each group under the kit's divider, Settings with its switches under it while
-/// open.
+/// The items, each group under the kit's divider.
 private struct ItemGroups: View {
   let groups: [[MenuItemKind]]
   /// The configured menu, which the page items need; nil in the one-row menu.
@@ -180,15 +175,14 @@ private struct ItemGroups: View {
     ForEach(groups.indices, id: \.self) { index in
       MenuGroup {
         ForEach(groups[index], id: \.self) { kind in
-          // Settings opens in place and keeps the menu open; every other item closes
-          // it first, as a menu does, so a window it opens comes up on its own.
+          // Every item closes the menu first, as a menu does, so a window it opens comes up
+          // on its own.
           MenuItem(
             title: kind.title, symbol: kind.symbol,
-            disclosure: kind.opensInPlace ? state.settingsOpen : nil,
+            disclosure: nil,
             closes: !kind.opensInPlace, enabled: enabled(kind), shortcut: kind.shortcut
           ) { perform(kind) }
           .help(itemHelp(kind))
-          if kind.opensInPlace && state.settingsOpen { SettingsSwitches(state: state) }
         }
       }
     }
@@ -213,10 +207,8 @@ private struct ItemGroups: View {
       if let ready { PageActions.openPage(ready.pageURL) }
     case .copyPageLink:
       if let address = ready?.tabletAddress { PageActions.copyAddress(address) }
-    case .linernotesReview, .storePlayEdit, .recap, .studio, .fullStatus, .setupDoctor:
+    case .linernotesReview, .storePlayEdit, .recap, .studio, .fullStatus, .setupDoctor, .settings:
       openToolWindow(kind)
-    case .settings:
-      state.settingsOpen.toggle()
     case .quit:
       MenuActions.quit()
     }
@@ -231,104 +223,9 @@ private struct ItemGroups: View {
     case .studio: StudioWindowController.shared.show(state: state)
     case .fullStatus: StatusWindowController.shared.show(state: state)
     case .setupDoctor: SetupDoctorWindowController.shared.show(state: state)
-    case .openPage, .copyPageLink, .settings, .quit: break
+    case .settings: SettingsWindowController.shared.show(state: state)
+    case .openPage, .copyPageLink, .quit: break
     }
-  }
-}
-
-/// The Settings disclosure's content: the three lyrics switches under LYRICS, then Global
-/// hotkeys and Start at login under LISTENSMITH. The preference switches take effect at once;
-/// Start at login runs the Monitor's `enable`/`disable` command and is disabled without
-/// usable settings.
-private struct SettingsSwitches: View {
-  @ObservedObject var state: AppState
-
-  var body: some View {
-    let current = state.controller.preferences
-    SettingsStack {
-      SectionHeader(MenuText.lyricsHeader)
-      SwitchRow(
-        name: PreferencesText.showBarLine, isOn: current.showBarLine, pending: false,
-        failure: current.globalHotkeys
-          ? "Global shortcut: \(GlobalHotkeyAction.toggleBarLine.shortcutHint)" : nil
-      ) { state.controller.setShowBarLine(!current.showBarLine) }
-      SwitchRow(
-        name: PreferencesText.showMenuLyrics, isOn: current.showMenuLyrics, pending: false,
-        failure: nil
-      ) { state.controller.setShowMenuLyrics(!current.showMenuLyrics) }
-      SwitchRow(
-        name: PreferencesText.showLyricsTiming, isOn: current.showLyricsTiming, pending: false,
-        failure: nil
-      ) { state.controller.setShowLyricsTiming(!current.showLyricsTiming) }
-      SwitchRow(
-        name: PreferencesText.showFloatingStrip, isOn: current.showFloatingStrip, pending: false,
-        failure: "Hold Option (⌥) to drag anywhere on screen"
-      ) { state.controller.setShowFloatingStrip(!current.showFloatingStrip) }
-      let lookup = state.controller.lookupPrefs
-      SwitchRow(
-        name: LookupPrefsText.autoFetchLyrics, isOn: lookup.autoFetchLyrics, pending: false,
-        failure: lookup.lyricsmithAvailable ? nil : LookupPrefsText.lyricsmithMissing
-      ) { state.controller.setAutoFetchLyrics(!lookup.autoFetchLyrics) }
-      .disabled(!lookup.canToggleAutoFetchLyrics)
-      SwitchRow(
-        name: LookupPrefsText.onlineLookupNotes, isOn: lookup.onlineLookupNotes, pending: false,
-        failure: nil
-      ) { state.controller.setOnlineLookupNotes(!lookup.onlineLookupNotes) }
-      if state.controller.isPodcastsInstalled {
-        PodcastTranscriptModeRow(state: state)
-        if let transcriptError = state.controller.podcastTranscriptModeError {
-          NoteLine(text: transcriptError)
-        }
-      }
-      SectionHeader(MenuText.listensmithHeader)
-      SwitchRow(
-        name: PreferencesText.globalHotkeys, isOn: current.globalHotkeys, pending: false,
-        failure: nil
-      ) { state.controller.setGlobalHotkeys(!current.globalHotkeys) }
-      if current.globalHotkeys {
-        NoteLine(
-          text:
-            "Earlier \(GlobalHotkeyAction.lyricsEarlier.shortcutHint)"
-            + " · Later \(GlobalHotkeyAction.lyricsLater.shortcutHint)"
-            + " · Reset \(GlobalHotkeyAction.lyricsReset.shortcutHint)\n"
-            + "Bar lyric \(GlobalHotkeyAction.toggleBarLine.shortcutHint)"
-            + " · Live page \(GlobalHotkeyAction.openLivePage.shortcutHint)")
-      }
-      SwitchRow(
-        name: MenuText.startAtLogin, isOn: state.controller.loginOn,
-        pending: state.controller.loginPending, failure: state.controller.loginFailure
-      ) { state.controller.toggleLogin() }
-      .disabled(!state.controller.canToggleLogin)
-      if let failure = state.controller.loginFailure { NoteLine(text: failure) }
-    }
-    .onAppear { state.controller.refreshLookupPrefs() }
-  }
-}
-
-/// Segmented picker for the Podcasts adapter's transcript mode (`Line`, `Word`, `Off`).
-private struct PodcastTranscriptModeRow: View {
-  @ObservedObject var state: AppState
-
-  var body: some View {
-    let selection = Binding<PodcastTranscriptMode>(
-      get: { state.controller.podcastTranscriptMode },
-      set: { state.controller.setPodcastTranscriptMode($0) }
-    )
-    VStack(alignment: .leading, spacing: 4) {
-      Text("Podcast transcripts")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      Picker("Podcast transcripts", selection: selection) {
-        ForEach(PodcastTranscriptMode.allCases, id: \.self) { mode in
-          Text(mode.label).tag(mode)
-        }
-      }
-      .labelsHidden()
-      .pickerStyle(.segmented)
-      .controlSize(.small)
-    }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 4)
   }
 }
 

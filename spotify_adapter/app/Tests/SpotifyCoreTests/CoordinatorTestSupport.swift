@@ -21,22 +21,22 @@ final class FakeAutomationGate: AutomationGate, @unchecked Sendable {
   }
 
   func setState(_ state: AutomationState) {
-    lock.lock()
-    defer { lock.unlock() }
-    nextState = state
+    lock.withLock {
+      nextState = state
+    }
   }
 
   var calls: [Bool] {
-    lock.lock()
-    defer { lock.unlock() }
-    return recordedCalls
+    lock.withLock {
+      recordedCalls
+    }
   }
 
-  func checkPermission(askUserIfNeeded: Bool) -> AutomationState {
-    lock.lock()
-    defer { lock.unlock() }
-    recordedCalls.append(askUserIfNeeded)
-    return nextState
+  func checkPermission(askUserIfNeeded: Bool) async -> AutomationState {
+    lock.withLock {
+      recordedCalls.append(askUserIfNeeded)
+      return nextState
+    }
   }
 }
 
@@ -50,25 +50,25 @@ final class FakeAppleScriptReader: AppleScriptReader, @unchecked Sendable {
   }
 
   func enqueue(_ reply: Result<String, Error>) {
-    lock.lock()
-    defer { lock.unlock() }
-    replies.append(reply)
+    lock.withLock {
+      replies.append(reply)
+    }
   }
 
   var callCount: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return callCountValue
+    lock.withLock {
+      callCountValue
+    }
   }
 
-  func readCurrentTrack() -> Result<String, Error> {
-    lock.lock()
-    defer { lock.unlock() }
-    callCountValue += 1
-    if replies.isEmpty {
-      return .failure(AppleScriptReadError.emptyResult)
+  func readCurrentTrack() async -> Result<String, Error> {
+    lock.withLock {
+      callCountValue += 1
+      if replies.isEmpty {
+        return .failure(AppleScriptReadError.emptyResult)
+      }
+      return replies.removeFirst()
     }
-    return replies.removeFirst()
   }
 }
 

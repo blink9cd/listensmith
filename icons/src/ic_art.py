@@ -16,7 +16,6 @@ Entry point assumptions: imported, with this folder on ``sys.path``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -32,27 +31,41 @@ from ic_mic import (
     mic_yoke,
     ribbon_mic,
 )
+from ic_signs import (
+    BADGED_APPS,
+    GEAR_HUB_RADIUS,
+    GEAR_HUB_STROKE,
+    GEAR_TEETH,
+    GEAR_TOOTH_INNER,
+    GEAR_TOOTH_OUTER,
+    GEAR_TOOTH_RADIUS,
+    GEAR_TOOTH_WIDTH,
+    Badged,
+    num,
+    sign,
+)
 
 __all__ = [
+    "BADGED_APPS",
+    "GEAR_HUB_RADIUS",
+    "GEAR_HUB_STROKE",
+    "GEAR_TEETH",
+    "GEAR_TOOTH_INNER",
+    "GEAR_TOOTH_OUTER",
+    "GEAR_TOOTH_RADIUS",
+    "GEAR_TOOTH_WIDTH",
     "MIC_GRILLE",
     "MIC_RIB_YS",
     "MIC_SMALL_RIB_YS",
     "MIC_STEM",
+    "Badged",
     "mic_stem",
     "mic_yoke",
+    "num",
     "ribbon_mic",
+    "sign",
 ]
 
-#: The listensmith family's apps, each wearing a corner badge with its own sign.
-Badged = Literal["scrobbler", "monitor", "relay", "launcher", "podcasts", "tray"]
-BADGED_APPS: Final[tuple[Badged, ...]] = (
-    "scrobbler",
-    "monitor",
-    "relay",
-    "launcher",
-    "podcasts",
-    "tray",
-)
 #: Unbadged apps: lyricsmith (mic), tagsmith (tag), and albumsmith (sideways vinyl).
 #: Each has a menu icon of its own (`ic_menu`).
 Unbadged = Literal["lyricsmith", "tagsmith", "albumsmith"]
@@ -96,6 +109,8 @@ TITANIUM: Final = ("#eceef0", "#8d949b")
 COPPER: Final = ("#f7b98f", "#b8643a")
 #: Luminance-matched amethyst stops for the podcasts adapter's corner badge.
 BADGE_AMETHYST: Final = ("#c9a2de", "#7e559c")
+#: Brushed-rose stops for the Apple Music adapter's corner badge.
+BADGE_ROSE: Final = ("#f596aa", "#bf3a5c")
 HANDLE: Final = ("#7f868d", "#b3b9bf", "#6e757c")
 COLLAR: Final = "#a4abb1"
 WRAP: Final = "#3f444a"
@@ -139,22 +154,8 @@ HEADSTOCK_PATH: Final = (
 TUNER_YS: Final = (-334, -294, -254)
 WRAP_YS: Final = (60, 100, 140, 180, 220, 260)
 
-#: The launcher badge's gear sign: 8 teeth around an open hub, drawn in the channel color.
-GEAR_TEETH: Final = 8
-GEAR_TOOTH_WIDTH: Final = 22
-GEAR_TOOTH_RADIUS: Final = 5
-GEAR_TOOTH_INNER: Final = 48
-GEAR_TOOTH_OUTER: Final = 76
-GEAR_HUB_RADIUS: Final = 40
-GEAR_HUB_STROKE: Final = 32
-
 #: The file a generated SVG's note sends its reader to, to change the drawing.
 ART_SOURCE: Final = "ic_art.py"
-
-
-def num(value: float) -> str:
-    """A coordinate written compactly: two decimals at most, no trailing zeros."""
-    return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
 def ground_of(app: App) -> Ground:
@@ -165,81 +166,14 @@ def ground_of(app: App) -> Ground:
     return GROUND
 
 
-def _gear_sign(channel: str) -> str:
-    """An eight-tooth gear with an open hub, in `channel` around the badge's center."""
-    left = num(-GEAR_TOOTH_WIDTH / 2)
-    height = GEAR_TOOTH_OUTER - GEAR_TOOTH_INNER
-    teeth = "".join(
-        f'<rect x="{left}" y="{-GEAR_TOOTH_OUTER}" width="{GEAR_TOOTH_WIDTH}" '
-        f'height="{height}" rx="{GEAR_TOOTH_RADIUS}" '
-        f'transform="rotate({num(360 / GEAR_TEETH * index)})"/>'
-        for index in range(GEAR_TEETH)
-    )
-    return (
-        f'<g fill="{channel}">{teeth}</g>'
-        f'<circle r="{GEAR_HUB_RADIUS}" fill="none" stroke="{channel}" '
-        f'stroke-width="{GEAR_HUB_STROKE}"/>'
-    )
-
-
-def _scrobbler_sign(channel: str) -> str:
-    """Three ruled lines, a list of plays, in `channel`."""
-    return (
-        f'<g stroke="{channel}" stroke-width="20" stroke-linecap="round">'
-        '<path d="M-62 -48 H62"/><path d="M-62 0 H48"/><path d="M-62 48 H28"/></g>'
-    )
-
-
-def _monitor_sign(channel: str) -> str:
-    """A ring around a dot, in `channel`."""
-    return (
-        f'<circle r="56" fill="none" stroke="{channel}" stroke-width="20"/>'
-        f'<circle r="20" fill="{channel}"/>'
-    )
-
-
-def _relay_sign(channel: str) -> str:
-    """A dot sending out two arcs each way, in `channel`."""
-    return (
-        f'<circle r="18" fill="{channel}"/>'
-        f'<g fill="none" stroke="{channel}" stroke-width="18" stroke-linecap="round">'
-        '<path d="M40 -42 A58 58 0 0 1 40 42"/><path d="M-40 -42 A58 58 0 0 0 -40 42"/>'
-        '<path d="M74 -70 A100 100 0 0 1 74 70"/><path d="M-74 -70 A100 100 0 0 0 -74 70"/></g>'
-    )
-
-
-def _podcasts_sign(channel: str) -> str:
-    """The Apple Podcasts broadcast tower, in `channel` around the badge's center."""
-    return (
-        f'<circle cx="0" cy="-10" r="18" fill="{channel}"/>'
-        f'<path d="M-11 22 L-19 72 Q0 80 19 72 L11 22 Q0 16 -11 22 Z" fill="{channel}"/>'
-        f'<g fill="none" stroke="{channel}" stroke-width="14" stroke-linecap="round">'
-        '<path d="M-34.4 14.1 A42 42 0 1 1 34.4 14.1"/>'
-        '<path d="M-59.0 31.3 A72 72 0 1 1 59.0 31.3"/></g>'
-    )
-
-
-_SIGNS: Final[dict[Badged, Callable[[str], str]]] = {
-    "scrobbler": _scrobbler_sign,
-    "monitor": _monitor_sign,
-    "relay": _relay_sign,
-    "launcher": _gear_sign,
-    "podcasts": _podcasts_sign,
-    "tray": _monitor_sign,
-}
-
-
 def fret_y(n: int) -> float:
     """Where fret `n` sits, as on a real fretboard: the 12th halfway down the scale."""
     return NUT + SCALE_LEN * (1 - 2 ** (-n / 12))
 
 
-def sign(app: Badged, channel: str) -> str:
-    """The app's sign, drawn in `channel` around the badge's center."""
-    return _SIGNS[app](channel)
-
-
-def defs(ground: Ground, *, include_amethyst: bool = False) -> str:
+def defs(
+    ground: Ground, *, include_amethyst: bool = False, include_rose: bool = False
+) -> str:
     """Every gradient, clip, and filter the drawings name; the tile's from `ground`."""
     ground_gradient = (
         '<linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">'
@@ -265,6 +199,14 @@ def defs(ground: Ground, *, include_amethyst: bool = False) -> str:
         if include_amethyst
         else ""
     )
+    rose = (
+        '<linearGradient id="badge-rose" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0" stop-color="{BADGE_ROSE[0]}"/>'
+        f'<stop offset="1" stop-color="{BADGE_ROSE[1]}"/>'
+        "</linearGradient>"
+        if include_rose
+        else ""
+    )
     handle = (
         '<linearGradient id="handle" gradientUnits="userSpaceOnUse" x1="-40" y1="0" x2="40" y2="0">'
         f'<stop offset="0" stop-color="{HANDLE[0]}"/><stop offset=".35" stop-color="{HANDLE[1]}"/>'
@@ -283,7 +225,7 @@ def defs(ground: Ground, *, include_amethyst: bool = False) -> str:
         f'<feComponentTransfer><feFuncA type="linear" slope="{SHADOW_OPACITY}"/>'
         "</feComponentTransfer></filter>"
     )
-    return f"<defs>{ground_gradient}{metals}{badge}{amethyst}{handle}{clips}{shadow}</defs>"
+    return f"<defs>{ground_gradient}{metals}{badge}{amethyst}{rose}{handle}{clips}{shadow}</defs>"
 
 
 def hammer(*, small: bool) -> str:
@@ -379,7 +321,12 @@ def placed(inner: str, box: int) -> str:
 
 def badge(app: Badged, channel: str) -> str:
     """The app's corner badge: a disc in a `channel` ring, its sign inside."""
-    disc = "url(#badge-amethyst)" if app == "podcasts" else "url(#badge-copper)"
+    if app == "podcasts":
+        disc = "url(#badge-amethyst)"
+    elif app == "apple-music":
+        disc = "url(#badge-rose)"
+    else:
+        disc = "url(#badge-copper)"
     return (
         f'<g class="badge" transform="translate(772 772)"><circle r="150" fill="{channel}"/>'
         f'<circle r="122" fill="{disc}"/>{sign(app, channel)}</g>'
@@ -420,11 +367,18 @@ def svg_document(view_box: str, inner: str, *, source: str = ART_SOURCE) -> str:
 
 
 def _document(
-    view_box: str, body: str, ground: Ground, *, include_amethyst: bool = False
+    view_box: str,
+    body: str,
+    ground: Ground,
+    *,
+    include_amethyst: bool = False,
+    include_rose: bool = False,
 ) -> str:
     """A whole SVG document around `body`, with every shared definition, on `ground`."""
     return svg_document(
-        view_box, defs(ground, include_amethyst=include_amethyst) + body
+        view_box,
+        defs(ground, include_amethyst=include_amethyst, include_rose=include_rose)
+        + body,
     )
 
 
@@ -446,7 +400,13 @@ def app_icon_svg(app: App, *, small: bool) -> str:
     else:
         art = placed(mark(ground, small=small), TILE_MARK)
         body = tile + art + badge(app, ground.channel)
-    return _document("0 0 1024 1024", body, ground, include_amethyst=app == "podcasts")
+    return _document(
+        "0 0 1024 1024",
+        body,
+        ground,
+        include_amethyst=app == "podcasts",
+        include_rose=app == "apple-music",
+    )
 
 
 def _subject(app: Unbadged, channel: str, *, small: bool) -> str:

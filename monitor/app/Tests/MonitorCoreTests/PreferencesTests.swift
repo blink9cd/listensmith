@@ -15,6 +15,7 @@ import Testing
   #expect(PreferenceKey.showLyricsTiming == "showLyricsTimingControls")
   #expect(PreferenceKey.globalHotkeys == "globalHotkeysEnabled")
   #expect(PreferenceKey.showFloatingStrip == "showFloatingLyricsStrip")
+  #expect(PreferenceKey.keepInDock == "keepInDock")
 }
 
 @Test func thePreferencesWordingReadsAsPlaced() {
@@ -23,6 +24,7 @@ import Testing
   #expect(PreferencesText.showLyricsTiming == "Show lyrics timing controls")
   #expect(PreferencesText.globalHotkeys == "Global hotkeys")
   #expect(PreferencesText.showFloatingStrip == "Show floating lyrics strip")
+  #expect(PreferencesText.keepInDock == "Keep in Dock")
 }
 
 @MainActor
@@ -120,15 +122,33 @@ import Testing
   book.setShowLyricsTiming(false)
   book.setGlobalHotkeys(false)
   book.setShowFloatingStrip(true)
+  book.setKeepInDock(false)
   book.setShowLyricsTiming(false)
   book.setGlobalHotkeys(false)
   book.setShowFloatingStrip(true)
-  #expect(calls == 3)
+  book.setKeepInDock(false)
+  #expect(calls == 4)
   #expect(
     store.writes == [
       FakePreferenceStore.Write(key: PreferenceKey.showLyricsTiming, value: false),
       FakePreferenceStore.Write(key: PreferenceKey.globalHotkeys, value: false),
       FakePreferenceStore.Write(key: PreferenceKey.showFloatingStrip, value: true),
+      FakePreferenceStore.Write(key: PreferenceKey.keepInDock, value: false),
     ])
   #expect(PreferencesBook(store: store).current == book.current)
+}
+
+@MainActor
+@Test func controllerForwardsKeepInDockToggle() {
+  let store = FakePreferenceStore()
+  let controller = MonitorController(
+    settings: .failed(.missing), runner: FakeRunner(),
+    source: FakeEventSource(), clock: FakeClock(), fetcher: FakeFetcher(),
+    poster: FakePoster(), tokens: FakeTokenReader(),
+    preferences: store, acknowledgmentStore: FakeAcknowledgmentStore(),
+    hostName: Sample.hostName)
+  #expect(controller.preferences.keepInDock)
+  controller.setKeepInDock(false)
+  #expect(!controller.preferences.keepInDock)
+  #expect(store.bool(forKey: PreferenceKey.keepInDock) == false)
 }

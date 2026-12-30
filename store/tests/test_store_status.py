@@ -135,12 +135,14 @@ class HealthyTests(StatusCase):
         self.assertEqual(rows["baselines"], "0")
         self.assertEqual(rows["conflicts"], "0")
         self.assertTrue(rows["newest listen"].startswith("20"), rows["newest listen"])
+        self.assertEqual(rows["clients"], f"scrobbler ({rows['newest listen']})")
         self.assertTrue(rows["last export"].startswith("2026-11-09T"), rows)
 
     def test_an_empty_store_is_healthy(self) -> None:
         rows = dict(self.report().rows)
         self.assertEqual(rows["listens"], "0")
         self.assertEqual(rows["newest listen"], "none")
+        self.assertEqual(rows["clients"], "none")
         self.assertEqual(self.report().reasons, ())
 
     def test_a_newest_listen_no_calendar_holds_is_a_row_only(self) -> None:
@@ -341,8 +343,8 @@ class SessionTests(StatusCase):
         with mock.patch.object(store_report, "SESSION_BUDGET_S", 0.0):
             lines = store_status.session_lines(self.kit.host)
         self.assertEqual((self.kit.launchd.calls, self.kit.git.calls), ([], []))
-        # Each check that was never started says so; the server, always asked, is healthy.
-        self.assertEqual(len(lines), 3)
+        # Each launchctl check that was never started says so; the server is always asked.
+        self.assertEqual(len(lines), 2)
         for line in lines:
             self.assertRegex(line, "cannot judge -- .* was not checked: ")
 

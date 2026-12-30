@@ -19,9 +19,10 @@ import { enqueue } from "./src/queue.js";
 import { buildPlayingNow, buildSingle } from "./src/records.js";
 import { normalizeSnapshot } from "./src/snapshot.js";
 import {
+  bumpBackoffEpoch,
   createDrainQueue,
+  createLockedNowPlayingSender,
   handleTestConnection,
-  nowPlayingSender,
 } from "./worker_ops.js";
 import {
   SESSION_KEY_ENGINE,
@@ -55,6 +56,9 @@ const DRAIN_ALARM_NAME = "listensmith-drain-queue";
 const DRAIN_PERIOD_MINUTES = 1;
 
 /** @type {Promise<void>} */
+let storageAccessReady = Promise.resolve();
+
+/** @type {Promise<void>} */
 let mutexTail = Promise.resolve();
 
 /**
@@ -74,6 +78,7 @@ function withLock(task) {
 }
 
 const drainQueue = createDrainQueue(withLock);
+const nowPlayingSender = createLockedNowPlayingSender(withLock);
 
 /**
  * Execute engine output actions: enqueue `single` listens and deliver coalesced
@@ -293,8 +298,12 @@ async function handleSaveConfig(message) {
       device: rawDevice,
       deviceType: rawDeviceType,
     };
+    await storageAccessReady;
     await saveConfigToStorage(nextConfig);
     if (current.token !== "" && nextConfig.token === "") {
+      const session = await loadSession();
+      const step = stepDisable(session.engineState, nowSeconds());
+      await applyEngineActions(step.actions, current);
       await saveSession({
         [SESSION_KEY_ENGINE]: initialState(),
         [SESSION_KEY_TRACK_STATE]: null,
@@ -304,6 +313,7 @@ async function handleSaveConfig(message) {
       nextConfig.token !== current.token ||
       nextConfig.storePort !== current.storePort
     ) {
+      bumpBackoffEpoch();
       const queue = await loadQueue();
       if (queue.backoffIndex !== 0 || queue.nextRetryAt !== null) {
         await saveQueue({ ...queue, backoffIndex: 0, nextRetryAt: null });
@@ -425,19 +435,24 @@ async function handleTabRemoved(tabId) {
 }
 
 /** Initialize MV3 storage access restrictions and the periodic drain alarm. */
-function initWorker() {
-  void ensureStorageAccessLevel().catch(() => {});
-  void ensureDrainAlarm(DRAIN_ALARM_NAME, DRAIN_PERIOD_MINUTES).catch(() => {});
+async function initWorker() {
+  storageAccessReady = ensureStorageAccessLevel();
+  await storageAccessReady;
+  try {
+    await ensureDrainAlarm(DRAIN_ALARM_NAME, DRAIN_PERIOD_MINUTES);
+  } catch {
+    // Ignore transient alarm registration errors during worker startup.
+  }
 }
 
 const chromeApi = getChrome();
 
 chromeApi.runtime.onInstalled.addListener(() => {
-  initWorker();
+  void initWorker();
 });
 
 chromeApi.runtime.onStartup.addListener(() => {
-  initWorker();
+  void initWorker();
 });
 
 chromeApi.alarms.onAlarm.addListener((alarm) => {
@@ -462,4 +477,4 @@ chromeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-initWorker();
+void initWorker();

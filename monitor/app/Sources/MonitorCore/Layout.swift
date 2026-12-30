@@ -6,7 +6,7 @@ import Foundation
 /// `LayoutTests` fails when the two disagree, so the file stays the one source.
 public enum Layout {
   /// The Monitor's version, the `version` key.
-  public static let version = "1.0.0"
+  public static let version = "1.0.1"
   /// The app's bundle identifier and log subsystem, the `bundle_id` key.
   public static let bundleID = "local.listensmith.monitor"
   /// The launch agent's label, the `launchd_label` key.
@@ -31,6 +31,10 @@ public enum Layout {
   /// The store's write token, relative to the home folder, the `token_file` key: the
   /// store's `token_path`, which the Python suite holds the key equal to.
   public static let tokenFile = ".config/listensmith/token"
+  /// The optional Apple Music adapter's launch agent plist, relative to the home folder.
+  public static let appleMusicPlist = "Library/LaunchAgents/local.listensmith.apple-music.plist"
+  /// The optional Apple Music adapter's app bundle, relative to the home folder.
+  public static let appleMusicApp = "Applications/Listensmith Apple Music.app"
   /// The optional Spotify adapter's launch agent plist, relative to the home folder.
   public static let spotifyPlist = "Library/LaunchAgents/local.listensmith.spotify.plist"
   /// The optional Spotify adapter's runtime status snapshot, relative to the home folder.
@@ -66,6 +70,10 @@ public struct MonitorPaths: Equatable, Sendable {
   public let launchAgentPlist: URL
   /// The store's write token, which a lyrics nudge carries (`TokenFile`).
   public let tokenFile: URL
+  /// The optional Apple Music adapter's launch agent property list.
+  public let appleMusicPlist: URL
+  /// The optional Apple Music adapter's installed app bundle.
+  public let appleMusicApp: URL
   /// The optional Spotify adapter's launch agent property list.
   public let spotifyPlist: URL
   /// The optional Spotify adapter's runtime status JSON snapshot.
@@ -87,6 +95,8 @@ public struct MonitorPaths: Equatable, Sendable {
     launchAgentsDir = home.appendingPathComponent(Layout.launchAgentsDir, isDirectory: true)
     launchAgentPlist = launchAgentsDir.appendingPathComponent("\(Layout.launchdLabel).plist")
     tokenFile = home.appendingPathComponent(Layout.tokenFile)
+    appleMusicPlist = home.appendingPathComponent(Layout.appleMusicPlist)
+    appleMusicApp = home.appendingPathComponent(Layout.appleMusicApp, isDirectory: true)
     spotifyPlist = home.appendingPathComponent(Layout.spotifyPlist)
     spotifyStatusFile = home.appendingPathComponent(Layout.spotifyStatusFile)
     podcastsPlist = home.appendingPathComponent(Layout.podcastsPlist)

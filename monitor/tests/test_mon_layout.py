@@ -40,6 +40,8 @@ _KEYS = frozenset(
         "signing_config",
         "launch_agents_dir",
         "token_file",
+        "apple_music_plist",
+        "apple_music_app",
         "spotify_plist",
         "spotify_status_file",
         "podcasts_plist",

@@ -162,7 +162,7 @@ class ConstructionTest(unittest.TestCase):
 
 class DetailTest(unittest.TestCase):
     def test_small_art_drops_what_cannot_show(self) -> None:
-        text = ic_art.app_icon_svg("scrobbler", small=True)
+        text = ic_art.app_icon_svg("apple-music", small=True)
         for detail in (
             'class="fret"',
             'class="dot"',
@@ -173,7 +173,7 @@ class DetailTest(unittest.TestCase):
             self.assertNotIn(detail, text)
 
     def test_small_art_keeps_the_badge(self) -> None:
-        self.assertIn('class="badge"', ic_art.app_icon_svg("scrobbler", small=True))
+        self.assertIn('class="badge"', ic_art.app_icon_svg("apple-music", small=True))
 
     def test_each_app_has_its_own_sign(self) -> None:
         # `tray` intentionally reuses `monitor`'s ring-and-dot sign.
@@ -196,11 +196,11 @@ class DetailTest(unittest.TestCase):
 
     def test_each_icon_draws_its_own_apps_sign(self) -> None:
         # Each sign's telltale shape, stated here rather than read from ic_art, so a swap
-        # of two entries in its app-to-sign mapping fails: the scrobbler's top line, the
-        # monitor's (and tray's) ring, the relay's outer arc, the launcher's gear hub, and
-        # the podcasts broadcast tower's outer arc.
+        # of two entries in its app-to-sign mapping fails: the Apple Music adapter's beam,
+        # the monitor's (and tray's) ring, the relay's outer arc, the launcher's gear hub,
+        # and the podcasts broadcast tower's outer arc.
         telltales = {
-            "scrobbler": '<path d="M-62 -48 H62"/>',
+            "apple-music": '<path d="M-24 -52 L54 -68 L54 -36 L-24 -20 Z"/>',
             "monitor": '<circle r="56"',
             "tray": '<circle r="56"',
             "relay": "A100 100",
@@ -270,6 +270,40 @@ class PodcastsTest(unittest.TestCase):
                     self.assertNotIn("#7e559c", text)
         for text in (ic_art.favicon_svg(), ic_art.home_icon_svg()):
             self.assertNotIn("badge-amethyst", text)
+
+
+class AppleMusicTest(unittest.TestCase):
+    """The Apple Music adapter icon: dark-red family tile, brushed-rose badge, eighth notes."""
+
+    def test_apple_music_is_a_badged_app_with_rose_badge_and_eighth_notes(
+        self,
+    ) -> None:
+        self.assertIn("apple-music", ic_art.BADGED_APPS)
+        for small in (False, True):
+            with self.subTest(small=small):
+                text = ic_art.app_icon_svg("apple-music", small=small)
+                self.assertIn('id="badge-rose"', text)
+                self.assertIn('stop-color="#f596aa"', text)
+                self.assertIn('stop-color="#bf3a5c"', text)
+                self.assertIn('<circle r="122" fill="url(#badge-rose)"/>', text)
+                self.assertIn(
+                    f'<g fill="{ic_art.GROUND.channel}">'
+                    '<path d="M-24 -52 L54 -68 L54 -36 L-24 -20 Z"/>',
+                    text,
+                )
+
+    def test_other_svgs_do_not_include_rose_gradient(self) -> None:
+        for app in ic_art.APPS:
+            if app == "apple-music":
+                continue
+            for small in (False, True):
+                with self.subTest(app=app, small=small):
+                    text = ic_art.app_icon_svg(app, small=small)
+                    self.assertNotIn("badge-rose", text)
+                    self.assertNotIn("#f596aa", text)
+                    self.assertNotIn("#bf3a5c", text)
+        for text in (ic_art.favicon_svg(), ic_art.home_icon_svg()):
+            self.assertNotIn("badge-rose", text)
 
 
 class LyricsmithTest(unittest.TestCase):

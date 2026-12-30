@@ -25,7 +25,8 @@ import podcasts_adapter  # noqa: E402 - subject under test
 
 #: Minimum test count per grouped suite file so a broken discovery cannot pass silently.
 _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
-    "test_pc_cli.py": 22,
+    "test_pc_cli.py": 21,
+    "test_pc_dispatcher.py": 1,
     "test_pc_contract_golden.py": 6,
 }
 

@@ -35,7 +35,7 @@ from store_host import Host
 SERVER_LABEL: Final = "local.listensmith.store"
 EXPORT_LABEL: Final = "local.listensmith.export.daily"
 #: The app this agent belongs to: System Settings' Login Items lists the agent under its
-#: row (toolkit item 314). Restated from that app's layout.json, which a test pins.
+#: row. Restated from that app's layout.json, which a test pins.
 APP_BUNDLE_ID: Final = "local.listensmith.monitor"
 #: Each agent's whole PATH: launchd's own is minimal, and the store needs only git.
 PATH_VALUE: Final = "/usr/bin:/bin"

@@ -81,7 +81,7 @@ _ACTIVE_CORRECTIONS: Final = (
 #: so the `listened_at` index bounds the work by how recently they were heard.
 _NEWEST_FIRST: Final = (
     "SELECT submission_id, payload_index, submission_client, play_id, listened_at, "
-    "artist_name, track_name, release_name FROM listens "
+    "artist_name, track_name, release_name, media_type FROM listens "
     "ORDER BY listened_at DESC, id DESC"
 )
 
@@ -97,6 +97,7 @@ class RecentAlbum:
     last_listened_at: int  # unix seconds, the album's newest listen
     last_title: str  # that listen's track name
     catalog_provider: str | None = None  # ls_catalog_provider from the stored body
+    media_type: str = "music"  # ls_media_type / listens.media_type, default "music"
 
 
 @dataclass(frozen=True)
@@ -315,6 +316,9 @@ def _recent_album(
         last_listened_at=int(row["listened_at"]),
         last_title=_text(track.get("track_name")) or "",
         catalog_provider=_text(found.get("ls_catalog_provider")),
+        media_type=(
+            _text(found.get("ls_media_type")) or _text(row["media_type"]) or "music"
+        ),
     )
 
 

@@ -1,11 +1,11 @@
 """Entry point and suite aggregator for the Windows SMTC adapter's Python CLI tests.
 
 Runs this module's entry-point checks plus every ``test_*.py`` under ``tests/`` via
-``load_tests``, so ``python_gate`` measures coverage across ``windows_adapter.py`` and
-``src/wa_ops.py``. All tests run against injected fakes and temporary directories;
-nothing touches the real host, ``dotnet``, or live OS processes.
+``load_tests``, so coverage runs across ``windows_adapter.py`` and ``src/``. All tests
+run against injected fakes and temporary directories; nothing touches the real host,
+``dotnet``, or live OS processes.
 
-Entry point assumptions: run bare, or under ``python_gate`` from this folder.
+Entry point assumptions: run bare, or via ``unittest`` from this folder.
 """
 
 from __future__ import annotations
@@ -113,6 +113,20 @@ class ParserHelpTest(unittest.TestCase):
         self.assertEqual(stop.exception.code, 0)
         text = " ".join(buf.getvalue().split())
         self.assertIn(f"(default: {windows_adapter.DEFAULT_CONFIG_DISPLAY})", text)
+
+    def test_install_help_renders_localappdata_env_token(self) -> None:
+        for argv in (["--help"], ["install", "--help"]):
+            with self.subTest(argv=argv):
+                buf = io.StringIO()
+                with (
+                    contextlib.redirect_stdout(buf),
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    windows_adapter.build_parser("windows_adapter.py").parse_args(argv)
+                self.assertEqual(stop.exception.code, 0)
+                output = buf.getvalue()
+                self.assertIn("%LOCALAPPDATA%", output)
+                self.assertNotIn("%%LOCALAPPDATA%%", output)
 
 
 class GroupedSuiteDiscoveryTest(unittest.TestCase):

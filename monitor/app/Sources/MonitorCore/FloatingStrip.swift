@@ -65,7 +65,7 @@ public struct FloatingStripWord: Equatable, Sendable {
   }
 }
 
-/// Two-line model drawn by the floating desktop lyrics strip (item 49).
+/// Two-line model drawn by the floating desktop lyrics strip.
 public struct FloatingStripModel: Equatable, Sendable {
   /// Currently playing track title.
   public let trackTitle: String

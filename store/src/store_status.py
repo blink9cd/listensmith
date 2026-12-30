@@ -8,15 +8,16 @@ wrong, a reason. The server probe never sends the real token: whatever holds the
 is sent `PROBE_TOKEN`, which no token file can hold, and the store's well-formed refusal
 of it (`valid: false`) is what "the server answers" means; a 503 is the store, busy.
 Whatever time earlier checks took, the server is always really asked once, so a dead one is
-never taken for a slow one; and a git too slow to check the config costs only that check,
-since the config's own values still say what to ask.
+never taken for a slow one. Status reads and validates the config file without running git
+(install and export still enforce the work-tree check), so a GUI caller without macOS iCloud
+Drive permission is not blocked on a read-only probe.
 The database's counts are rows only: an empty store is healthy, since no client may
 have written yet. The database is opened through `store_db.open_readonly`, so status never
 creates, migrates or writes it.
 
 `session_lines` is the quiet form, for a hook run at session start: nothing when the server
 plist is absent, otherwise one line per reason with the home folder as `$HOME`, and one
-line, never a traceback, when the check itself fails. Every launchctl and git call, the
+line, never a traceback, when the check itself fails. Every launchctl call, the
 server probe, and the database's wait for a lock are clamped to what remains of
 `SESSION_BUDGET_S` (`Budget`); the database's queries, once it is open, are not, so on a
 large store the hook's own timeout is the last bound. A reason never holds a listen's
@@ -251,6 +252,11 @@ def database_rows(
     listens, newest = conn.execute(
         "SELECT count(*), max(listened_at) FROM listens"
     ).fetchone()
+    client_rows = conn.execute(
+        "SELECT submission_client, MAX(listened_at) FROM listens "
+        "GROUP BY submission_client "
+        "ORDER BY MAX(listened_at) DESC, submission_client ASC"
+    ).fetchall()
     conflicts = conn.execute("SELECT count(*) FROM conflicts").fetchone()[0]
     baselines = conn.execute("SELECT count(*) FROM baselines").fetchone()[0]
     plays = store_count.plays(conn)
@@ -259,10 +265,19 @@ def database_rows(
     if newest is not None:
         # A row only, as every database count is: an out-of-range listen is shown, not judged.
         newest_text = store_report.shown_time(newest, now)
+    clients_text = (
+        ", ".join(
+            f"{client} ({store_report.shown_time(last_at, now)})"
+            for client, last_at in client_rows
+        )
+        if client_rows
+        else _NONE
+    )
     rows = [
         ("listens", str(listens)),
         ("plays", f"{len(plays)}, {counted} counted"),
         ("newest listen", newest_text),
+        ("clients", clients_text),
         ("baselines", str(baselines)),
         ("conflicts", str(conflicts)),
     ]
@@ -329,16 +344,15 @@ def check_database(
 def read_config(found: store_report.Found, host: Host) -> StoreConfig | None:
     """The config, or None, with its row and reason, when it cannot be read or is refused.
 
-    One that only git was too slow to check still says where the store is, so it is used,
-    with a late reason, and the checks after it are asked as ever.
+    Status is read-only and never writes to the configured folders, so it validates the
+    config file without calling git (avoiding macOS TCC failures on iCloud Drive folders
+    for GUI callers); install and export still enforce the work-tree check.
     """
     try:
-        try:
-            return store_config.load_config(host.home, host.run)
-        except store_config.ConfigTimeout as error:
-            why = f"the config was not checked: {error}"
-            found.late("config", "not checked", why)
-            return store_config.read_config_file(host.home)
+        config = store_config.read_config_file(host.home)
+        return store_config.check_config_without_git(
+            config, source=store_config.CONFIG_SOURCE
+        )
     except ConfigError as error:
         found.row("config", "unreadable")
         found.reasons.append(

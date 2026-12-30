@@ -152,6 +152,8 @@ class PodcastsStatusEvaluationTest(unittest.TestCase):
         for overrides in (
             {"access_state": "missing", "db_found": False},
             {"access_state": "ok", "db_found": False},
+            {"access_state": "ok", "db_found": None},
+            {"access_state": "ok", "db_found": 1},
         ):
             with self.subTest(overrides=overrides):
                 problems = mon_podcasts.evaluate_status(_healthy_payload(**overrides))
@@ -163,6 +165,17 @@ class PodcastsStatusEvaluationTest(unittest.TestCase):
                             "Apple Podcasts database not found",
                         )
                     ],
+                )
+
+    def test_treats_non_true_running_as_not_running(self) -> None:
+        for bad_running in (False, None, "true", 1):
+            with self.subTest(running=bad_running):
+                problems = mon_podcasts.evaluate_status(
+                    _healthy_payload(running=bad_running)
+                )
+                self.assertEqual(
+                    problems,
+                    [("Podcasts adapter is not running", "not running")],
                 )
 
     def test_extract_causes_handles_healthy_and_problems(self) -> None:

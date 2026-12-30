@@ -137,7 +137,7 @@ public enum RecapCommands {
       return .failure(.invalidStorePath)
     }
     let trimmedTop = draft.topText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let top = Int(trimmedTop), top >= 1 else {
+    guard isASCIIDigits(trimmedTop), let top = Int(trimmedTop), top >= 1 else {
       return .failure(.invalidTop)
     }
     let periodArgs: [String]
@@ -178,7 +178,9 @@ public enum RecapCommands {
     switch draft.periodMode {
     case .year:
       let yearText = draft.yearText.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard let year = Int(yearText), year >= 1970, year <= 9999 else {
+      guard yearText.count == 4, isASCIIDigits(yearText),
+        let year = Int(yearText), year >= 1970, year <= 9999
+      else {
         return .failure(.invalidYear)
       }
       return .success(["--year=\(year)"])
@@ -227,10 +229,16 @@ public enum RecapCommands {
     }
   }
 
+  /// Whether `text` is non-empty and consists strictly of ASCII digits (`0`–`9`).
+  private static func isASCIIDigits<S: StringProtocol>(_ text: S) -> Bool {
+    !text.isEmpty && text.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 }
+  }
+
   /// Whether `raw` is a valid calendar `YYYY-MM-DD` string.
   private static func isValidISODate(_ raw: String) -> Bool {
     let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
     guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+      isASCIIDigits(parts[0]), isASCIIDigits(parts[1]), isASCIIDigits(parts[2]),
       let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2])
     else { return false }
     var components = DateComponents()

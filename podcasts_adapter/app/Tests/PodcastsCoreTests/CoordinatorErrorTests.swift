@@ -163,4 +163,55 @@ final class CoordinatorErrorTests: XCTestCase {
     XCTAssertEqual(coordinator.lastError, "watermark write failed")
     XCTAssertFalse(logs.isEmpty)
   }
+
+  @MainActor
+  func testCorruptWatermarkIsNeverOverwritten() throws {
+    let dir = try makeTempDir()
+    let watermarkURL = dir.appendingPathComponent("state/watermark.json")
+    let statusURL = dir.appendingPathComponent("state/status.json")
+    try FileManager.default.createDirectory(
+      at: watermarkURL.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    let corruptBytes = Data("{not valid json".utf8)
+    try corruptBytes.write(to: watermarkURL)
+
+    let reader = ErrorStubReader(
+      statResult: .success(makeSignature(walSize: 1024)),
+      readResult: .success(EpisodeReadResult(episodes: [], skippedRows: 0))
+    )
+    let queueStore = QueueStore(
+      queueDir: dir.appendingPathComponent("queue"),
+      refusedDir: dir.appendingPathComponent("refused")
+    )
+    let http = StubNoopHTTPClient()
+    let drainer = QueueDrainer(
+      store: queueStore,
+      client: http,
+      submitURL: { URL(string: "http://127.0.0.1:47831/1/submit-listens")! },
+      token: { "token" }
+    )
+    let sink = NetworkNowPlayingSink(
+      client: http,
+      relayURL: { URL(string: "http://127.0.0.1:47832/1/submit-listens")! },
+      token: { "token" },
+      version: "0.1.0"
+    )
+    let logs = LogRecorder()
+    let coordinator = PodcastsCoordinator(
+      reader: reader,
+      watermarkStore: WatermarkStore(watermarkFile: watermarkURL),
+      queueStore: queueStore,
+      queueDrainer: drainer,
+      nowPlayingSink: sink,
+      statusStore: StatusStore(statusFile: statusURL),
+      onLog: { message in logs.append(message) }
+    )
+
+    let tickResult = coordinator.tick(now: Date(timeIntervalSince1970: 1_750_000_000))
+    XCTAssertFalse(tickResult)
+    XCTAssertEqual(coordinator.lastError, "watermark corrupt or unreadable")
+    XCTAssertEqual(try Data(contentsOf: watermarkURL), corruptBytes)
+    XCTAssertFalse(logs.isEmpty)
+  }
 }

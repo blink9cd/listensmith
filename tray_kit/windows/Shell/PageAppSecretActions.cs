@@ -20,7 +20,8 @@ internal static class PageAppSecretActions
     private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     /// <summary>
-    /// Handles the <c>secret-status</c> native action by checking file presence without reading secret bytes.
+    /// Handles the <c>secret-status</c> native action by checking file presence or TOML key presence
+    /// without ever exposing secret bytes to web content.
     /// </summary>
     /// <param name="id">Correlation identifier of the bridge request.</param>
     /// <param name="request">Parsed JSON request payload.</param>
@@ -33,12 +34,13 @@ internal static class PageAppSecretActions
             return errorReply!;
         }
 
-        bool exists = NativeFileOpener.IsRegularLocalFile(resolvedPath);
-        return PageAppReplyShaper.Success(id, SerializeStatusReply(spec!.Id, exists));
+        bool configured = IsConfigured(spec!, resolvedPath);
+        return PageAppReplyShaper.Success(id, SerializeStatusReply(spec!.Id, configured));
     }
 
     /// <summary>
-    /// Handles the <c>open-secret-sheet</c> native action by prompting modally and persisting atomically on Save.
+    /// Handles the <c>open-secret-sheet</c> native action by prompting modally (or clearing when requested)
+    /// and persisting atomically.
     /// </summary>
     /// <param name="id">Correlation identifier of the bridge request.</param>
     /// <param name="request">Parsed JSON request payload.</param>
@@ -56,6 +58,17 @@ internal static class PageAppSecretActions
             return errorReply!;
         }
 
+        if (request.TryGetProperty("clear", out JsonElement clearElement) && clearElement.ValueKind == JsonValueKind.True)
+        {
+            string? clearError = TryClearSecret(id, spec!, resolvedPath);
+            if (clearError is not null)
+            {
+                return clearError;
+            }
+
+            return PageAppReplyShaper.Success(id, SerializeStatusReply(spec!.Id, IsConfigured(spec!, resolvedPath)));
+        }
+
         SecretPromptWindow dialog = new SecretPromptWindow(spec!)
         {
             Owner = owner,
@@ -63,23 +76,14 @@ internal static class PageAppSecretActions
 
         if (dialog.ShowDialog() == true && !string.IsNullOrEmpty(dialog.EnteredSecret))
         {
-            try
+            string? saveError = TrySaveSecret(id, spec!, resolvedPath, dialog.EnteredSecret);
+            if (saveError is not null)
             {
-                if (NativeFileOpener.HasReparsePointInPath(resolvedPath))
-                {
-                    return PageAppReplyShaper.Error(id, "native", "Secret target path contains a symbolic link or junction.");
-                }
-
-                string content = PageAppSecretPath.FormatSecretContent(spec!.EnvKey, dialog.EnteredSecret);
-                WriteAtomically(resolvedPath, content);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
-            {
-                return PageAppReplyShaper.Error(id, "native", "Could not save secret.");
+                return saveError;
             }
         }
 
-        bool configured = NativeFileOpener.IsRegularLocalFile(resolvedPath);
+        bool configured = IsConfigured(spec!, resolvedPath);
         return PageAppReplyShaper.Success(id, SerializeStatusReply(spec!.Id, configured));
     }
 
@@ -100,6 +104,130 @@ internal static class PageAppSecretActions
         {
             // Best-effort cleanup of temporary file.
         }
+    }
+
+    private static bool IsConfigured(PageAppSecretSpec spec, string resolvedPath)
+    {
+        if (spec.Format != PageAppSecretFormat.TomlKey)
+        {
+            return NativeFileOpener.IsRegularLocalFile(resolvedPath);
+        }
+
+        if (NativeFileOpener.HasReparsePointInPath(resolvedPath))
+        {
+            return false;
+        }
+
+        using NativeFileOpener.OpenedFile opened = NativeFileOpener.OpenForRead(resolvedPath);
+        if (!opened.Facts.Exists || !opened.Facts.IsRegularFile || opened.Facts.IsReparsePoint || opened.Stream is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using StreamReader reader = new StreamReader(opened.Stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string content = reader.ReadToEnd();
+            return TomlKeyUpdater.HasValue(content, spec.Section!, spec.Key!);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static string? TrySaveSecret(string id, PageAppSecretSpec spec, string resolvedPath, string secretValue)
+    {
+        try
+        {
+            if (NativeFileOpener.HasReparsePointInPath(resolvedPath))
+            {
+                return PageAppReplyShaper.Error(id, "native", "Secret target path contains a symbolic link or junction.");
+            }
+
+            string content;
+            if (spec.Format == PageAppSecretFormat.TomlKey)
+            {
+                if (!TryReadExistingToml(resolvedPath, out string existing))
+                {
+                    return PageAppReplyShaper.Error(id, "native", "Could not read existing secret file.");
+                }
+
+                content = TomlKeyUpdater.UpsertStringValue(existing, spec.Section!, spec.Key!, secretValue);
+            }
+            else
+            {
+                content = PageAppSecretPath.FormatSecretContent(spec.EnvKey, secretValue);
+            }
+
+            WriteAtomically(resolvedPath, content);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
+        {
+            return PageAppReplyShaper.Error(id, "native", "Could not save secret.");
+        }
+    }
+
+    private static string? TryClearSecret(string id, PageAppSecretSpec spec, string resolvedPath)
+    {
+        try
+        {
+            if (NativeFileOpener.HasReparsePointInPath(resolvedPath))
+            {
+                return PageAppReplyShaper.Error(id, "native", "Secret target path contains a symbolic link or junction.");
+            }
+
+            if (spec.Format == PageAppSecretFormat.TomlKey)
+            {
+                if (!TryReadExistingToml(resolvedPath, out string existing))
+                {
+                    return PageAppReplyShaper.Error(id, "native", "Could not read existing secret file.");
+                }
+
+                if (existing.Length > 0)
+                {
+                    string updated = TomlKeyUpdater.RemoveKey(existing, spec.Section!, spec.Key!);
+                    if (!string.Equals(updated, existing, StringComparison.Ordinal))
+                    {
+                        WriteAtomically(resolvedPath, updated);
+                    }
+                }
+
+                return null;
+            }
+
+            if (NativeFileOpener.IsRegularLocalFile(resolvedPath))
+            {
+                File.Delete(resolvedPath);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
+        {
+            return PageAppReplyShaper.Error(id, "native", "Could not clear secret.");
+        }
+    }
+
+    private static bool TryReadExistingToml(string resolvedPath, out string content)
+    {
+        using NativeFileOpener.OpenedFile opened = NativeFileOpener.OpenForRead(resolvedPath);
+        if (!opened.Facts.Exists)
+        {
+            content = string.Empty;
+            return true;
+        }
+
+        if (!opened.Facts.IsRegularFile || opened.Facts.IsReparsePoint || opened.Stream is null)
+        {
+            content = string.Empty;
+            return false;
+        }
+
+        using StreamReader reader = new StreamReader(opened.Stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        content = reader.ReadToEnd();
+        return true;
     }
 
     private static bool TryResolveSpecAndPath(

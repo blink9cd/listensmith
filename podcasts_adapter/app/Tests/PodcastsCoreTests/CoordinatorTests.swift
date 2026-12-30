@@ -317,7 +317,11 @@ final class CoordinatorTests: XCTestCase {
 
     // Restore queueDir and retry: rolled-back activeSession flushes and clears persistenceError.
     try FileManager.default.removeItem(at: queueDir)
-    try FileManager.default.createDirectory(at: queueDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+      at: queueDir,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
     let retryTime = pauseFlushTime.addingTimeInterval(2)
     XCTAssertTrue(harness.coordinator.tick(now: retryTime))
     XCTAssertEqual(try harness.queueStore.queueDepth(), 1)

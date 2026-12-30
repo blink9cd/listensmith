@@ -33,11 +33,13 @@ import mk_layout
 #: The layout file, beside this module's ``src/`` folder.
 LAYOUT_FILE: Final = Path(__file__).resolve().parents[1] / "layout.json"
 #: The Monitor's layout keys beyond the kit's base: the store's write token and the
-#: optional Spotify and Podcasts adapters' launchd plists, status files, and bundle path,
-#: all home-relative paths.
+#: optional Apple Music, Spotify, and Podcasts adapters' launchd plists, status files,
+#: and bundle paths, all home-relative paths.
 APP_PATH_KEYS: Final = frozenset(
     {
         "token_file",
+        "apple_music_plist",
+        "apple_music_app",
         "spotify_plist",
         "spotify_status_file",
         "podcasts_plist",
@@ -81,6 +83,22 @@ def layout_keys() -> frozenset[str]:
 def load_layout(path: Path = LAYOUT_FILE) -> mk_layout.Layout:
     """The Monitor's layout, read and checked by the kit; extras include token and Spotify."""
     return mk_layout.load_layout(path, path_keys=APP_PATH_KEYS)
+
+
+def apple_music_plist_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Apple Music adapter's launchd plist path under ``home``."""
+    return home / layout.extras["apple_music_plist"]
+
+
+def apple_music_app_path(home: Path, layout: mk_layout.Layout) -> Path:
+    """Return the optional Apple Music adapter's ``.app`` bundle path under ``home``."""
+    return home / layout.extras["apple_music_app"]
+
+
+def apple_music_installed(home: Path, layout: mk_layout.Layout) -> bool:
+    """Return True when the optional Apple Music adapter's launchd plist is present."""
+    plist = apple_music_plist_path(home, layout)
+    return plist.exists() or plist.is_symlink()
 
 
 def spotify_plist_path(home: Path, layout: mk_layout.Layout) -> Path:

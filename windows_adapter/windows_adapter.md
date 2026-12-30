@@ -10,7 +10,7 @@ directly (`python windows_adapter.py <command>`).
 
 ## Prerequisites
 
-- Python 3.12+ (matching `pyproject.toml`).
+- Python 3.12+.
 - Windows 10 2004+ (build 19041) or Windows 11 for SMTC capture and `serve`.
 - `.NET 10` SDK (`dotnet`) for `build`.
 
@@ -33,10 +33,10 @@ directly (`python windows_adapter.py <command>`).
 | --- | --- | --- |
 | `build [--configuration Release\|Debug]` | Runs `dotnet build app/WindowsAdapter.slnx -c <cfg> -warnaserror` | `0` built, `1` failed |
 | `serve [--config PATH]` | Locates `WindowsAdapter.Host.exe` (Release, then Debug) and runs it in the foreground | `0` clean exit, `1` error, `2` executable missing |
-| `status [--json] [--config PATH]` | Reads `<data_dir>/state/status.json`, verifies `pid` liveness, queries `task_state` from Task Scheduler, and reports health plus `allow`/`ignore` hints for unknown players | `0` healthy, `1` degraded or unreadable, `2` status file missing |
+| `status [--json] [--config PATH]` | Reads `<data_dir>/state/status.json`, verifies `pid` liveness, queries `task_state` from Task Scheduler, and reports health (including JSON errors on unreadable config/status) plus sanitized `allow`/`ignore` hints for unknown players | `0` healthy, `1` degraded or unreadable, `2` status file missing |
 | `allow --player APP_ID [--name LABEL] [--config PATH]` | Atomically adds `APP_ID` (with optional friendly `LABEL`) to `allowed_players` and removes it from `ignored_players` | `0` updated, `1` config unreadable, `2` refused |
 | `ignore --player APP_ID [--config PATH]` | Atomically adds `APP_ID` to `ignored_players` and removes it from `allowed_players` | `0` updated, `1` config unreadable, `2` refused |
-| `install [--config PATH]` | Publishes `WindowsAdapter.Host.csproj` as `WinExe` into `%LOCALAPPDATA%\listensmith\windows_adapter.staging`, atomically swaps it into `%LOCALAPPDATA%\listensmith\windows_adapter\`, registers `local.listensmith.windows-adapter`, starts it, and polls `status.json` | `0` installed and running, `1` installed but not confirmed running, `2` refused, publish, swap, or scheduler error |
+| `install [--config PATH]` | Publishes `WindowsAdapter.Host.csproj` as `WinExe` into `%LOCALAPPDATA%\listensmith\windows_adapter.staging`, atomically swaps it into `%LOCALAPPDATA%\listensmith\windows_adapter\`, registers `local.listensmith.windows-adapter`, starts it, and polls `status.json` for a fresh `started_at` and live PID (rolling back and restarting any previously running task on failure) | `0` installed and running, `1` installed but not confirmed running, `2` refused, publish, swap, or scheduler error |
 | `uninstall` | Stops and removes `local.listensmith.windows-adapter` while keeping `%LOCALAPPDATA%\listensmith\windows_adapter\`, `windows.json`, and `<data_dir>` intact | `0` removed, `2` scheduler error |
 
 ## Options

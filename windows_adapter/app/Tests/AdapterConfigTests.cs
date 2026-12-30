@@ -186,6 +186,14 @@ public sealed class AdapterConfigTests : IDisposable
     [InlineData("""{"store_url": 123}""")]
     [InlineData("""{"store_url": "not-a-uri"}""")]
     [InlineData("""{"store_url": "ftp://127.0.0.1:47831"}""")]
+    [InlineData("""{"store_url": "http://user:pass@127.0.0.1:47831"}""")]
+    [InlineData("""{"store_url": "http://127.0.0.1:47831?foo=bar"}""")]
+    [InlineData("""{"store_url": "http://127.0.0.1:47831?"}""")]
+    [InlineData("""{"store_url": "http://127.0.0.1:47831#section"}""")]
+    [InlineData("""{"store_url": "http://127.0.0.1:47831#"}""")]
+    [InlineData("""{"relay_url": "https://user@127.0.0.1:47832"}""")]
+    [InlineData("""{"relay_url": "http://127.0.0.1:47832?a=1"}""")]
+    [InlineData("""{"relay_url": "http://127.0.0.1:47832#frag"}""")]
     [InlineData("""{"relay_url": "file:///tmp/x"}""")]
     [InlineData("""{"token_path": ""}""")]
     [InlineData("""{"token_path": 42}""")]
@@ -339,5 +347,21 @@ public sealed class AdapterConfigTests : IDisposable
         Assert.ThrowsAny<ArgumentException>(() => AdapterConfigLoader.SaveAtomic("   ", config));
         Assert.Throws<ArgumentNullException>(() => AdapterConfigLoader.SaveAtomic(Path.Combine(tempDir, "c.json"), null!));
         Assert.Throws<InvalidDataException>(() => AdapterConfigLoader.SaveAtomic(Path.GetPathRoot(tempDir)!, config));
+    }
+
+    [Fact]
+    public void ResolveConfigPath_ExpandsTildeAndRejectsEmptyHomeDir()
+    {
+        string homeDir = Path.Combine(tempDir, "home");
+
+        Assert.Throws<InvalidDataException>(() => AdapterConfigLoader.ResolveConfigPath(null, string.Empty));
+        Assert.Throws<InvalidDataException>(() => AdapterConfigLoader.ResolveConfigPath("~/cfg.json", "   "));
+        Assert.Equal(Path.Combine(homeDir, ".config", "listensmith", "windows.json"), AdapterConfigLoader.ResolveConfigPath(null, homeDir));
+        Assert.Equal(Path.Combine(homeDir, ".config", "listensmith", "windows.json"), AdapterConfigLoader.ResolveConfigPath("~/.config/listensmith/windows.json", homeDir));
+        Assert.Equal(homeDir, AdapterConfigLoader.ResolveConfigPath("~", homeDir));
+        Assert.Equal(homeDir, AdapterConfigLoader.ResolveConfigPath("  ~  ", homeDir));
+        Assert.Equal(Path.Combine(homeDir, "custom.json"), AdapterConfigLoader.ResolveConfigPath("~/custom.json", homeDir));
+        Assert.Equal(Path.Combine(homeDir, "custom.json"), AdapterConfigLoader.ResolveConfigPath(@"~\custom.json", homeDir));
+        Assert.Equal("/abs/config.json", AdapterConfigLoader.ResolveConfigPath("/abs/config.json", homeDir));
     }
 }

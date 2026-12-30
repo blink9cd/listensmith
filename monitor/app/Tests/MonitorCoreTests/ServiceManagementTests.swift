@@ -15,9 +15,17 @@ private let sampleSettings = MonitorSettings(
 @Test func serviceRolesAndBindModesHaveStableIdentifiersAndLabels() {
   #expect(
     ServiceRole.allCases.map(\.id) == [
-      "store", "linernotes", "relay", "monitor", "spotify", "podcasts",
+      "store", "linernotes", "relay", "monitor", "appleMusic", "spotify", "podcasts",
+      "youtubeMusic",
     ])
   #expect(ServiceRole.allCases.allSatisfy { !$0.displayName.isEmpty })
+  #expect(ServiceRole.youtubeMusic.displayName == "YouTube Music")
+  #expect(!ServiceRole.youtubeMusic.isManagedService)
+  #expect(
+    ServiceRole.allCases.filter { $0 != .youtubeMusic }.allSatisfy { $0.isManagedService })
+  #expect(
+    ServiceCommands.youtubeMusicExtensionURL(settings: sampleSettings).path
+      == "/opt/listensmith/ytm_adapter/extension")
   #expect(
     RelayBindMode.allCases.map(\.id) == ["keepCurrent", "allInterfaces", "loopbackOnly"])
   #expect(RelayBindMode.allCases.allSatisfy { !$0.displayName.isEmpty })
@@ -70,9 +78,13 @@ private let sampleSettings = MonitorSettings(
   let cases: [(StoreServiceDraft, ServiceCommandError)] = [
     (StoreServiceDraft(portText: "0"), .invalidPort),
     (StoreServiceDraft(portText: "65536"), .invalidPort),
+    (StoreServiceDraft(portText: "+47831"), .invalidPort),
+    (StoreServiceDraft(portText: "４７８３１"), .invalidPort),
     (StoreServiceDraft(portText: "abc"), .invalidPort),
     (StoreServiceDraft(exportTime: "24:00"), .invalidExportTime),
     (StoreServiceDraft(exportTime: "12:60"), .invalidExportTime),
+    (StoreServiceDraft(exportTime: "+3:15"), .invalidExportTime),
+    (StoreServiceDraft(exportTime: "０３:１５"), .invalidExportTime),
     (StoreServiceDraft(exportTime: "3:15"), .invalidExportTime),
     (StoreServiceDraft(exportTime: "12-30"), .invalidExportTime),
     (StoreServiceDraft(exportTime: "ab:cd"), .invalidExportTime),

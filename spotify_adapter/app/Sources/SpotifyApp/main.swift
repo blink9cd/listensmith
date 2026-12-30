@@ -16,6 +16,7 @@
     private var drainTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
     private var stopped = false
+    private var pollInFlight = false
 
     init(coordinator: Coordinator, observer: SpotifyWorkspaceObserver) {
       self.coordinator = coordinator
@@ -26,22 +27,29 @@
       installSignalHandlers()
       observer.start(
         onLaunch: { [weak self] in
-          guard let self, !self.stopped else { return }
-          self.coordinator.handleSpotifyLaunched(at: Date())
+          Task { @MainActor [weak self] in
+            guard let self, !self.stopped else { return }
+            await self.coordinator.handleSpotifyLaunched(at: Date())
+          }
         },
         onTerminate: { [weak self] in
           guard let self, !self.stopped else { return }
           self.coordinator.handleSpotifyTerminated(at: Date())
         },
         onNotice: { [weak self] parsed in
-          guard let self, !self.stopped else { return }
-          self.coordinator.handleParsedNotice(parsed, at: Date())
+          Task { @MainActor [weak self] in
+            guard let self, !self.stopped else { return }
+            await self.coordinator.handleParsedNotice(parsed, at: Date())
+          }
         }
       )
-      coordinator.start(
-        spotifyInitiallyRunning: SpotifyWorkspaceObserver.isSpotifyRunning(),
-        at: Date()
-      )
+      Task { @MainActor [weak self] in
+        guard let self, !self.stopped else { return }
+        await self.coordinator.start(
+          spotifyInitiallyRunning: SpotifyWorkspaceObserver.isSpotifyRunning(),
+          at: Date()
+        )
+      }
       scheduleTimers()
     }
 
@@ -50,9 +58,11 @@
         withTimeInterval: Coordinator.pollInterval,
         repeats: true
       ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self, !self.stopped else { return }
-          self.coordinator.handlePollTick(at: Date())
+        Task { @MainActor [weak self] in
+          guard let self, !self.stopped, !self.pollInFlight else { return }
+          self.pollInFlight = true
+          defer { self.pollInFlight = false }
+          await self.coordinator.handlePollTick(at: Date())
         }
       }
       poll.tolerance = Coordinator.pollInterval * 0.1
@@ -175,7 +185,19 @@
       log.error(
         "failed to create adapter data directories: \(String(describing: error), privacy: .public)"
       )
-      exit(1)
+      exit(0)
+    }
+
+    let instanceLock: InstanceLock
+    switch InstanceLock.acquire(at: paths.lockFile) {
+    case .acquired(let lock):
+      instanceLock = lock
+    case .held:
+      log.notice("Listensmith Spotify adapter is already running; exiting")
+      exit(0)
+    case .unopenable:
+      log.error("failed to acquire adapter instance lock safely")
+      exit(0)
     }
 
     let coordinator = makeCoordinator(paths: paths)
@@ -185,7 +207,7 @@
     log.info(
       "Listensmith Spotify adapter \(AdapterConfig.adapterVersion, privacy: .public) started"
     )
-    withExtendedLifetime(runner) {
+    withExtendedLifetime((instanceLock, runner)) {
       RunLoop.main.run()
     }
     exit(1)

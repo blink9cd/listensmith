@@ -24,15 +24,21 @@
  * @property {(baseUrl: string, token: string, payload: object) => Promise<void>} send
  */
 
+import { SUBMISSION_CLIENT } from "./records.js";
+
 /** Default per-request timeout in milliseconds for ListenSmith store calls. */
 export const DEFAULT_STORE_TIMEOUT_MS = 5000;
 
 /** Default per-request timeout in milliseconds for ListenSmith relay calls. */
 export const DEFAULT_RELAY_TIMEOUT_MS = 2000;
 
+/** Maximum response body size read into memory (bytes/chars). */
+export const MAX_RESPONSE_BODY_BYTES = 8192;
+
 const SUBMIT_PATH = "/1/submit-listens";
 const VALIDATE_TOKEN_PATH = "/1/validate-token";
 const RELAY_NOW_PATH = "/now";
+const CLIENT_HEADER = "X-Listensmith-Client";
 
 /**
  * Trim trailing slashes from a base URL before appending a path.
@@ -75,12 +81,58 @@ function parseJsonObject(text) {
 }
 
 /**
+ * Read up to MAX_RESPONSE_BODY_BYTES from an HTTP response without unbounded
+ * buffering, canceling the stream early when the cap is reached.
+ * @param {Response} response
+ * @returns {Promise<string>}
+ */
+async function readBoundedText(response) {
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let received = 0;
+    let text = "";
+    let truncated = false;
+    try {
+      while (received < MAX_RESPONSE_BODY_BYTES) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        const remaining = MAX_RESPONSE_BODY_BYTES - received;
+        if (value.byteLength > remaining) {
+          text += decoder.decode(value.subarray(0, remaining), {
+            stream: true,
+          });
+          received = MAX_RESPONSE_BODY_BYTES;
+          truncated = true;
+          break;
+        }
+        text += decoder.decode(value, { stream: true });
+        received += value.byteLength;
+      }
+      text += decoder.decode();
+    } finally {
+      if (truncated) {
+        await reader.cancel().catch(() => {});
+      }
+      reader.releaseLock();
+    }
+    return text;
+  }
+  if (typeof response.text === "function") {
+    return (await response.text()).slice(0, MAX_RESPONSE_BODY_BYTES);
+  }
+  return "";
+}
+
+/**
  * Extract a concise human-readable message from an HTTP response body.
  * @param {Response} response
  * @returns {Promise<{ body: Record<string, unknown> | null, message: string }>}
  */
 async function readResponseBody(response) {
-  const text = (await response.text()).trim();
+  const text = (await readBoundedText(response)).trim();
   const body = parseJsonObject(text);
   if (body !== null) {
     if (typeof body.error === "string" && body.error.length > 0) {
@@ -116,6 +168,7 @@ export async function postListen(baseUrl, token, payload, options = {}) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status === 200) {
@@ -203,6 +256,7 @@ export async function validateToken(baseUrl, token, options = {}) {
       headers: {
         Authorization: `Token ${token}`,
       },
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
     const { body, message } = await readResponseBody(response);
@@ -235,6 +289,10 @@ export async function probeRelay(baseUrl, options = {}) {
   try {
     const response = await fetchImpl(url, {
       method: "GET",
+      headers: {
+        [CLIENT_HEADER]: SUBMISSION_CLIENT,
+      },
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status === 200) {

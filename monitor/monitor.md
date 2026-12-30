@@ -116,13 +116,14 @@ shows from top to bottom:
 - **The items.** Each starts with a plain SF Symbol in a column the health dots share,
   so a dot sits under an icon (`MenuItemKind`, `LeadingColumn`). Dividers set apart four
   groups (`MenuItemKind.groups`): the page's two actions, then **Liner Notes Review…** and
-  **Edit Store Plays…**, then **Show Full Status…**, **Setup & Doctor…**, and **Settings**,
+  **Edit Store Plays…**, then **Show Full Status…**, **Setup & Doctor…**, and **Settings…**,
   then **Quit**. An item with a Command-key shortcut (⌘O, ⌘S, ⌘,, and ⌘Q) shows it last on
   its row, turning white under the highlight as the rest of the row does.
 - **Liner Notes Review…** opens one window (`LinernotesReviewWindowController`) showing the
   pending `linernotes review --json` queue (unsure artists, missed covers, albums, and songs
-  with one-click candidate MBID, No Match, and cover-image actions) plus a Manual Override
-  tab replacing `linernotes override` and manual `overrides.toml` editing.
+  with a search filter, MusicBrainz web links, and one-click Select Match, Skip, and
+  cover-image actions) plus a Manual Override tab replacing `linernotes override` and
+  manual `overrides.toml` editing.
 - **Edit Store Plays…** opens one window (`StorePlayEditWindowController`) listing recent
   plays (`store correct --recent --json`) and corrections (`store correct --list --json`),
   with validated controls to amend play metadata, ignore a play, or undo active corrections.
@@ -143,16 +144,17 @@ shows from top to bottom:
 - **Show Full Status…** opens one window (`StatusWindowController`) with a section per
   tool: its verdict, every row and reason of its answer, or why there is no usable answer,
   and a Refresh button that asks every tool again.
-- **Settings** opens in place under the item, as the kit trays' Settings does, and ⌘,
-  opens or closes it the same way: under a LYRICS heading, the three lyrics switches (the
-  kit's `SwitchRow`): the lyric line in the menu bar, the lyrics section in the menu, and
-  the lyrics timing controls row (each flip takes effect at once); then under a LISTENSMITH
+- **Settings…** opens one window (`SettingsWindowController`) via **Settings…** or ⌘,:
+  under a LYRICS heading, the lyrics switches (the kit's `SwitchRow`) — the lyric line in
+  the menu bar, the lyrics section in the menu, the lyrics timing controls row, the
+  floating lyrics strip, auto-fetch lyrics, online liner-notes lookup, and podcast
+  transcript mode when installed (each flip takes effect at once); then under a LISTENSMITH
   heading, **Global hotkeys** (on by default, registering all five system-wide shortcuts
   below and unregistering them when off) and **Start at login**, driven by
   launchd's override table (`LaunchdOverrides`, read at start and when the menu opens) and
   toggled through `monitor enable|disable` (`LoginToggle`, under the kit's
   `agentSwitchLimitSeconds`), quitting once switching it off
-  succeeds. Settings shows in the unconfigured menu too: the preference switches work as
+  succeeds. Settings… shows in the unconfigured menu too: the preference switches work as
   before, while Start at login draws disabled.
 - **Global hotkeys.** When **Global hotkeys** is on (the default), the app registers five
   system-wide shortcuts through macOS Carbon `RegisterEventHotKey` (`CarbonHotkeyRegistrar`,
@@ -163,7 +165,7 @@ shows from top to bottom:
   shown. Turning Global hotkeys off unregisters all five immediately.
 - **Quit** quits; the login agent leaves the app quit until the next login.
 
-Choosing any item, the Lyrics timing buttons and Settings apart, closes the menu first, as
+Choosing any item, the Lyrics timing buttons apart, closes the menu first, as
 a menu does (the kit's `closeMenu`): a window-style menu-bar extra otherwise stays open
 when the item opens one of the app's own windows.
 
@@ -343,15 +345,15 @@ kit's steps are signed_app's, the same shared library the relay uses
 `src/mon_libs.py` finds the kit as every other library is found: the folder of that name
 at the repository root, where the kit finds signed_app too.
 
-The scrobbler is the one piece the Monitor watches that does not ship here: it is the
-apple-music-toolbox project's, and the Monitor only runs its `status --json`. No
-scrobbler ships in this repository, and `install` never searches for one, since a
-search above the clone could take a same-named script planted outside it, which the app
-would then run every 60 seconds. If you run the scrobbler, pass its `scrobbler.py` to
-`install --scrobbler`. Without it, `install` installs with no scrobbler and says so in
-one line: listens can come from any client that writes the contract's records, so a
-Mac without the scrobbler is set up, not broken, and the Monitor watches the relay, the
-store, and linernotes, with no Scrobbler row.
+The scrobbler is the one piece the Monitor watches that does not ship here, and the
+Monitor only runs its `status --json`. No scrobbler ships in this repository, and
+`install` never searches for one, since a search above the clone could take a same-named
+script planted outside it, which the app would then run every 60 seconds. If you run the
+scrobbler, pass its `scrobbler.py` to `install --scrobbler`. Without it, `install`
+installs with no scrobbler and says so in one line: listens can come from any client
+that writes the contract's records, so a Mac without the scrobbler is set up, not
+broken, and the Monitor watches the relay, the store, and linernotes, with no Scrobbler
+row.
 
 ## Commands
 
@@ -388,7 +390,7 @@ a traceback.
 | `--clear-scrobbler` | `configure` | no | off | remove the optional `scrobbler` key from `settings.json`; not with `--scrobbler` |
 | `--relay-url URL` | `configure` | no | existing value or default loopback URL | base `http` or `https` URL of the local relay |
 | `--list` | `ack` | one of `--list`, `--tool`, `--all` | off | print currently acknowledged tools and their problem causes |
-| `--tool TOOL` | `ack`, `unack` | one of `--list` (`ack`), `--tool`, `--all` | none | target one watched tool (`scrobbler`, `relay`, `store`, `linernotes`, `spotify`, or `podcasts`) |
+| `--tool TOOL` | `ack`, `unack` | one of `--list` (`ack`), `--tool`, `--all` | none | target one watched tool (`scrobbler`, `apple-music`, `relay`, `store`, `linernotes`, `spotify`, or `podcasts`) |
 | `--all` | `ack`, `unack` | one of `--list` (`ack`), `--tool`, `--all` | off | target all configured tools (`ack`) or clear every acknowledgment (`unack`) |
 
 ### build
@@ -630,7 +632,7 @@ atomically (mode `0600`) without rebuilding `Listensmith Monitor.app`.
 }
 ```
 
-Valid tool keys are `scrobbler`, `relay`, `store`, `linernotes`, `spotify`, and `podcasts`. Each value is the sorted
+Valid tool keys are `scrobbler`, `apple-music`, `relay`, `store`, `linernotes`, `spotify`, and `podcasts`. Each value is the sorted
 array of deduplicated causes extracted from the tool's `status --json` report using the same
 rules as `MonitorCore`'s `HealthProblems` and `Cause.steady` (`causes`, then `cause`, then
 age-stripped reason text, falling back to age-stripped `summary`). Legacy string-valued entries

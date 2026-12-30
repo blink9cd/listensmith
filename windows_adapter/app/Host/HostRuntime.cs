@@ -439,21 +439,36 @@ internal sealed class HostRuntime : IDisposable
 
     private void WriteStatus(bool running)
     {
+        QueueStore currentStore = queueStore;
+        string targetDataDir = config.DataDir;
+        int queueDepth = 0;
+        int refusedCount = 0;
+        string? queueIoError = null;
+
+        try
+        {
+            queueDepth = currentStore.PendingCount();
+            refusedCount = currentStore.RefusedCount();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            queueIoError = ex.Message;
+            Console.Error.WriteLine($"WARN: failed to read queue counts: {ex.Message}");
+        }
+
         StatusSnapshot snapshot;
-        string targetDataDir;
         lock (statusGate)
         {
             statusDirty = false;
-            targetDataDir = config.DataDir;
-            string? combinedError = lastConfigError ?? lastStoreError ?? lastRelayError;
+            string? combinedError = lastConfigError ?? lastStoreError ?? lastRelayError ?? queueIoError;
             snapshot = new StatusSnapshot(
                 Running: running,
                 Pid: pid,
                 Version: RecordBuilder.SubmissionClientVersion,
                 StartedAt: startedAtUnix,
                 UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                QueueDepth: queueStore.PendingCount(),
-                RefusedCount: queueStore.RefusedCount(),
+                QueueDepth: queueDepth,
+                RefusedCount: refusedCount,
                 ActivePlayers: coordinator.ActivePlayers,
                 UnknownPlayers: coordinator.UnknownPlayers,
                 LastStoreOkAt: lastStoreOkAt,
@@ -461,6 +476,13 @@ internal sealed class HostRuntime : IDisposable
                 LastError: combinedError);
         }
 
-        StatusStore.WriteAtomic(targetDataDir, snapshot);
+        try
+        {
+            StatusStore.WriteAtomic(targetDataDir, snapshot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"WARN: failed to write status snapshot: {ex.Message}");
+        }
     }
 }

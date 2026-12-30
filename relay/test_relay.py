@@ -87,6 +87,7 @@ _MIN_GROUPED_TESTS_BY_FILE: dict[str, int] = {
     "test_rl_windows.py": 11,
     "test_rl_supplement.py": 11,
     "test_rl_win_agent.py": 12,
+    "test_rl_clients.py": 6,
 }
 
 

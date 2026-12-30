@@ -23,6 +23,7 @@ from typing import IO, Final, Literal
 
 import atomic_write
 import mk_layout
+import mon_apple_music
 import mon_layout
 import mon_podcasts
 import mon_spotify
@@ -31,6 +32,8 @@ import store_config
 
 #: Severity of one preflight check, matching Swift's `DoctorCheckStatus`.
 CheckStatus = Literal["pass", "warning", "fail"]
+#: Runner signature for executing an adapter's ``status --json`` command.
+StatusRunner = mon_apple_music.StatusRunner
 
 #: Accepted schemes for `relay_url`.
 _RELAY_SCHEMES: Final = frozenset({"http", "https"})
@@ -56,18 +59,29 @@ class DoctorCheck:
 def parse_relay_url(raw: str) -> tuple[str, bool] | None:
     """Parse an http(s) URL with a non-empty host; return `(normalized, has_port)` or None.
 
-    Normalizes a trailing slash to match `SetupDoctor.parsedRelayURL`.
+    Rejects query, fragment, or userinfo and ensures the path ends with `/`.
     """
     text = raw.strip()
+    if "?" in text or "#" in text:
+        return None
     try:
         parts = urllib.parse.urlsplit(text)
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in _RELAY_SCHEMES or not parts.hostname:
+    scheme = parts.scheme.lower()
+    if (
+        scheme not in _RELAY_SCHEMES
+        or not parts.hostname
+        or (port is not None and not (1 <= port <= 65535))
+        or parts.username is not None
+        or parts.password is not None
+    ):
         return None
-    normalized = text if text.endswith("/") else f"{text}/"
-    return normalized, port is not None
+    path = parts.path if parts.path.endswith("/") else f"{parts.path}/"
+    return urllib.parse.urlunsplit(
+        (scheme, parts.netloc, path, "", "")
+    ), port is not None
 
 
 def check_required_file(name: str, raw: str) -> DoctorCheck:
@@ -82,11 +96,7 @@ def check_required_file(name: str, raw: str) -> DoctorCheck:
 
 
 def check_optional_file(name: str, raw: str | None) -> DoctorCheck:
-    """Preflight check for an optional absolute file path.
-
-    `None` (absent or JSON null) passes as unset; an explicit empty string fails,
-    matching `MonitorSettings.decode` and `mon_layout.parse_settings`.
-    """
+    """Preflight check for an optional absolute file path (`None` passes as unset)."""
     if raw is None:
         return DoctorCheck(name, "pass", "Optional (no Scrobbler row will be shown)")
     return check_required_file(name, raw)
@@ -212,6 +222,22 @@ def _optional_string_field(document: dict[str, object], key: str) -> str | None:
     return value if isinstance(value, str) else str(value)
 
 
+def check_apple_music_adapter(
+    python: str,
+    listensmith: str,
+    *,
+    run_status: StatusRunner = mon_apple_music.default_run_status,
+) -> DoctorCheck:
+    """Preflight check for an installed optional Apple Music adapter."""
+    status, message = mon_apple_music.evaluate_doctor_check(
+        python, listensmith, run_status=run_status
+    )
+    check_status: CheckStatus = (
+        "pass" if status == "pass" else "fail" if status == "fail" else "warning"
+    )
+    return DoctorCheck(mon_apple_music.TOOL_NAME, check_status, message)
+
+
 def check_spotify_adapter(home: Path, layout: mk_layout.Layout) -> DoctorCheck:
     """Preflight check for an installed optional Spotify adapter."""
     payload, error = mon_spotify.read_status_file(
@@ -271,7 +297,10 @@ def check_podcasts_adapter(home: Path, layout: mk_layout.Layout) -> DoctorCheck:
 
 
 def doctor_checks(
-    home: Path, *, layout: mk_layout.Layout | None = None
+    home: Path,
+    *,
+    layout: mk_layout.Layout | None = None,
+    run_status: StatusRunner = mon_apple_music.default_run_status,
 ) -> list[DoctorCheck]:
     """Inspect `settings.json` under `home` and return every preflight check."""
     resolved = layout if layout is not None else mon_layout.load_layout()
@@ -279,13 +308,32 @@ def doctor_checks(
     document, settings_check = _load_raw_settings(paths.settings_file)
     if document is None:
         return [settings_check]
+    python_str = _string_field(document, "python")
+    listensmith_str = _string_field(document, "listensmith")
+    python_check = check_required_file("python", python_str)
+    listensmith_check = check_required_file("listensmith", listensmith_str)
     checks = [
         settings_check,
-        check_required_file("python", _string_field(document, "python")),
-        check_required_file("listensmith", _string_field(document, "listensmith")),
+        python_check,
+        listensmith_check,
         check_optional_file("scrobbler", _optional_string_field(document, "scrobbler")),
         check_relay_url(_string_field(document, "relay_url")),
     ]
+    if mon_layout.apple_music_installed(home, resolved):
+        if python_check.status == "fail" or listensmith_check.status == "fail":
+            checks.append(
+                DoctorCheck(
+                    mon_apple_music.TOOL_NAME,
+                    "warning",
+                    "cannot check status while python or listensmith is missing",
+                )
+            )
+        else:
+            checks.append(
+                check_apple_music_adapter(
+                    python_str, listensmith_str, run_status=run_status
+                )
+            )
     if mon_layout.spotify_installed(home, resolved):
         checks.append(check_spotify_adapter(home, resolved))
     if mon_layout.podcasts_installed(home, resolved):
@@ -300,9 +348,10 @@ def run_doctor(
     _err: IO[str],
     *,
     layout: mk_layout.Layout | None = None,
+    run_status: StatusRunner = mon_apple_music.default_run_status,
 ) -> int:
     """Run Monitor preflight checks; exit 0 when no check fails, 1 otherwise."""
-    checks = doctor_checks(home, layout=layout)
+    checks = doctor_checks(home, layout=layout, run_status=run_status)
     has_fail = any(check.status == "fail" for check in checks)
     if args.json:
         payload = {

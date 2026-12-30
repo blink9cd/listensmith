@@ -123,6 +123,20 @@ private actor FakeHTTPClient: HTTPClient {
 
   let sidecar = QueueStore.sidecarURL(for: file, in: dirs.refused)
   #expect(FileManager.default.fileExists(atPath: sidecar.path))
+
+  // An entry between maxEntryBytes (10 KiB) and maxRecordBytes (14 KiB) is also refused on enqueue,
+  // while QueueStore.read still accepts on-disk envelopes up to maxRecordBytes.
+  let mediumTitle = String(repeating: "m", count: QueueStore.maxEntryBytes + 100)
+  let mediumResult = try store.enqueue(
+    makeClosedPlay(playId: "12345678-1234-4123-8123-123456789099", title: mediumTitle),
+    version: "0.1.0"
+  )
+  guard case .refused(let mediumFile) = mediumResult else {
+    Issue.record("Expected entry over maxEntryBytes to be refused immediately")
+    return
+  }
+  let mediumBytes = try store.read(mediumFile)
+  #expect(mediumBytes.count <= QueueStore.maxRecordBytes)
 }
 
 @Test @MainActor func queueDrainerDeletesOn200AndRefusesOn400And413() async throws {
@@ -232,7 +246,8 @@ private actor FakeHTTPClient: HTTPClient {
   defer { try? FileManager.default.removeItem(at: dirs.root) }
 
   let store = QueueStore(queueDir: dirs.queue, refusedDir: dirs.refused)
-  try FileManager.default.createDirectory(at: dirs.queue, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(
+    at: dirs.queue, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
   // Plant an oversized file chronologically before a valid queued record.
   let oversizedURL = dirs.queue.appendingPathComponent(

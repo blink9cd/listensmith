@@ -1,6 +1,6 @@
 // Shared file-backed acknowledgment store reading and writing `acks.json` in the exact
 // format used by `mon_ack.py` (`{"format": 1, "acks": {"<tool>": ["<cause>", ...]}}`).
-// Legacy pre-L18 string-valued `acks` entries are still accepted on read.
+// Legacy string-valued `acks` entries are still accepted on read.
 //
 // Excluded from coverage as a real-host seam: touches the local filesystem, POSIX rename,
 // and optional one-time migration from `UserDefaults`.
@@ -17,7 +17,7 @@ public final class FileAcknowledgmentStore: AcknowledgmentStore {
   public static let supportedFormat = 1
   /// Maximum bytes read from `acks.json`, matching `mon_ack.ACKS_MAX_BYTES`.
   public static let maxBytes = 64 * 1024
-  /// Legacy separator used when reading pre-L18 string-valued `acks.json` entries.
+  /// Legacy separator used when reading legacy string-valued `acks.json` entries.
   public nonisolated static let signatureSeparator = "; "
   /// Home-relative path of the shared acknowledgment file, matching `mon_ack.ACKS_RELATIVE_PATH`.
   public static let relativePath = ".local/share/listensmith/monitor/acks.json"
@@ -129,25 +129,22 @@ public final class FileAcknowledgmentStore: AcknowledgmentStore {
   /// Atomically write `acknowledgments` to `acks.json`, returning true only if committed.
   @discardableResult
   public func persist(_ acknowledgments: Acknowledgments) -> Bool {
-    let targetPath = fileURL.path
-    let parent = fileURL.deletingLastPathComponent()
-    if Self.isSymlink(targetPath) || Self.isSymlink(parent.path) {
-      return false
-    }
     guard let payload = Self.encodeDocument(from: acknowledgments) else { return false }
-    do {
-      try FileManager.default.createDirectory(
-        at: parent, withIntermediateDirectories: true,
-        attributes: [.posixPermissions: NSNumber(value: Int16(0o700))])
-    } catch {
-      return false
-    }
-    guard case .success(let dirFd) = SettingsFileStore.openPrivateDirectory(at: parent) else {
+    let parent = fileURL.deletingLastPathComponent()
+    let grandparent = parent.deletingLastPathComponent()
+    let owning = grandparent.lastPathComponent == "listensmith" ? grandparent : nil
+    guard
+      case .success(let dirFd) = SettingsFileStore.openPrivateDirectory(
+        at: parent, owning: owning)
+    else {
       return false
     }
     defer { close(dirFd) }
-    let tempName = ".acks-\(UUID().uuidString).tmp"
     let fileName = fileURL.lastPathComponent
+    if Self.isSymlink(in: dirFd, name: fileName) {
+      return false
+    }
+    let tempName = ".acks-\(UUID().uuidString).tmp"
     guard
       case .success = SettingsFileStore.writePrivateTempFile(
         in: dirFd, name: tempName, data: payload)

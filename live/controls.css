@@ -1,5 +1,5 @@
 /* Player controls bar at the foot of .art-pane (or under .time-header in a footer),
-   seekable .time-bar, and double-click lyric lines (item 47). */
+   seekable .time-bar, and double-click lyric lines. */
 
 .player-controls {
   display: flex;

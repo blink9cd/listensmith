@@ -19,7 +19,6 @@ from pathlib import Path
 from unittest import mock
 
 _ADAPTER_DIR = Path(__file__).resolve().parents[1]
-_LISTENSMITH_DIR = _ADAPTER_DIR.parent
 _TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_ADAPTER_DIR))
 sys.path.insert(0, str(_TESTS_DIR))
@@ -29,7 +28,6 @@ import _pc_fixtures as fx  # noqa: E402 - shared fakes, after subject bootstrap
 import app_bundle  # noqa: E402 - available after importing podcasts_adapter
 import app_icon  # noqa: E402 - available after importing podcasts_adapter
 import atomic_write  # noqa: E402 - available after importing podcasts_adapter
-import bounded_run  # noqa: E402 - available after importing podcasts_adapter
 import pc_ops  # noqa: E402 - available after importing podcasts_adapter
 
 
@@ -204,6 +202,9 @@ class InstallCommandTest(CliTestCase):
             ):
                 pc_ops.write_config(paths.config_file, 47831, 47832)
         with (
+            mock.patch.object(pc_ops.sys, "platform", "darwin"),
+            mock.patch.object(pc_ops.os, "O_DIRECTORY", 0, create=True),
+            mock.patch.object(pc_ops.os, "O_NOFOLLOW", 0, create=True),
             mock.patch.object(pc_ops.os, "open", side_effect=OSError("ELOOP")),
             self.assertRaises(app_bundle.Refused),
         ):
@@ -236,7 +237,36 @@ class InstallCommandTest(CliTestCase):
         }
         atomic_write.replace_text(paths.config_file, json.dumps(existing))
         pc_ops.write_config(paths.config_file, 51001, 51002)
-        self.assertEqual(paths.config_file.parent.stat().st_mode & 0o777, 0o700)
+        if sys.platform != "win32":  # pragma: no branch - POSIX chmod check
+            self.assertEqual(paths.config_file.parent.stat().st_mode & 0o777, 0o700)
+        else:  # pragma: no cover - Windows exercises the POSIX fchmod branch via mocks
+            fchmod = mock.Mock()
+            closed_fds: list[int] = []
+            real_open = os.open
+            real_close = os.close
+
+            def fake_open(path: object, flags: int, *args: int) -> int:
+                if Path(str(path)) == paths.config_file.parent:
+                    return 42
+                return real_open(str(path), flags, *args)
+
+            def fake_close(fd: int) -> None:
+                if fd == 42:
+                    closed_fds.append(fd)
+                    return
+                real_close(fd)
+
+            with (
+                mock.patch.object(pc_ops.sys, "platform", "darwin"),
+                mock.patch.object(pc_ops.os, "O_DIRECTORY", 0, create=True),
+                mock.patch.object(pc_ops.os, "O_NOFOLLOW", 0, create=True),
+                mock.patch.object(pc_ops.os, "open", side_effect=fake_open),
+                mock.patch.object(pc_ops.os, "fchmod", fchmod, create=True),
+                mock.patch.object(pc_ops.os, "close", side_effect=fake_close),
+            ):
+                pc_ops.write_config(paths.config_file, 51001, 51002)
+            fchmod.assert_any_call(42, 0o700)
+            self.assertEqual(closed_fds, [42])
         updated = json.loads(paths.config_file.read_text(encoding="utf-8"))
         self.assertEqual(
             updated,
@@ -464,29 +494,6 @@ class StatusCommandTest(CliTestCase):
         paths.status_file.mkdir(parents=True, exist_ok=True)
         self.assertEqual(self.run_cli("status"), 1)
         self.assertIn("ERROR: status file is unreadable:", self.env.err.getvalue())
-
-
-class DispatcherIntegrationTest(unittest.TestCase):
-    """``listensmith.py podcasts --help`` routes cleanly through the dispatcher."""
-
-    def test_dispatcher_routes_podcasts_help(self) -> None:
-        cmd = [
-            sys.executable,
-            "-I",
-            str(_LISTENSMITH_DIR / "listensmith.py"),
-            "podcasts",
-            "--help",
-        ]
-        with tempfile.TemporaryDirectory() as home:
-            done = bounded_run.run_bounded(
-                cmd,
-                timeout=60,
-                env={**os.environ, "HOME": home, "PYTHONDONTWRITEBYTECODE": "1"},
-            )
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("usage: python listensmith.py podcasts", done.stdout)
-        for sub in ("build", "install", "uninstall", "status"):
-            self.assertIn(sub, done.stdout)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

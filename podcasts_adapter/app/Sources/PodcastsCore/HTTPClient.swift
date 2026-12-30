@@ -67,21 +67,24 @@ public final class LoopbackHTTPClient: HTTPClient, @unchecked Sendable {
     )
   }
 
-  /// Translates raw `URLSession` completion parameters into a bounded `HTTPResult`.
-  static func handleDataTaskResponse(
-    data: Data?,
-    response: URLResponse?,
-    error: (any Error)?
-  ) -> HTTPResult {
-    if let error {
-      return .failed(reason: sanitizedReason(for: error))
+  /// Collects at most `limit` bytes from an async byte sequence without buffering past the cap.
+  static func collect<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> Data
+  where Bytes.Element == UInt8 {
+    guard limit > 0 else { return Data() }
+    var data = Data()
+    for try await byte in bytes {
+      data.append(byte)
+      if data.count >= limit { break }
     }
+    return data
+  }
+
+  /// Translates an HTTP `URLResponse` and already-bounded `body` into an `HTTPResult`.
+  static func handleResponse(_ response: URLResponse, body: Data) -> HTTPResult {
     guard let http = response as? HTTPURLResponse else {
       return .failed(reason: "not an HTTP response")
     }
-    let rawBody = data ?? Data()
-    let capped = rawBody.count > maxBodyBytes ? rawBody.prefix(maxBodyBytes) : rawBody
-    return .response(status: http.statusCode, body: Data(capped))
+    return .response(status: http.statusCode, body: body)
   }
 
   private func performLoopbackPost(  // coverage: ignore: URLSession seam
@@ -92,7 +95,7 @@ public final class LoopbackHTTPClient: HTTPClient, @unchecked Sendable {
   ) async -> HTTPResult {
     let config = Self.makeConfiguration(timeout: timeout)
     let session = URLSession(configuration: config, delegate: redirectRefuser, delegateQueue: nil)
-    defer { session.finishTasksAndInvalidate() }
+    defer { session.invalidateAndCancel() }
 
     var request = URLRequest(
       url: url,
@@ -105,15 +108,34 @@ public final class LoopbackHTTPClient: HTTPClient, @unchecked Sendable {
       request.setValue(value, forHTTPHeaderField: name)
     }
 
-    return await withCheckedContinuation { continuation in  // coverage: ignore: URLSession seam
-      let task = session.dataTask(with: request) {  // coverage: ignore: URLSession
-        data, response, error in
-        continuation.resume(
-          returning: Self.handleDataTaskResponse(data: data, response: response, error: error)
-        )
+    #if canImport(Darwin)
+      do {
+        let (bytes, response) = try await session.bytes(for: request)
+        let responseBody = try await Self.collect(bytes, limit: Self.maxBodyBytes)
+        return Self.handleResponse(response, body: responseBody)
+      } catch {
+        return .failed(reason: Self.sanitizedReason(for: error))
       }
-      task.resume()
-    }
+    #else
+      return await withCheckedContinuation { continuation in
+        let task = session.dataTask(with: request) {
+          data, response, error in
+          if let error {
+            continuation.resume(returning: .failed(reason: Self.sanitizedReason(for: error)))
+            return
+          }
+          guard let response else {
+            continuation.resume(returning: .failed(reason: "not an HTTP response"))
+            return
+          }
+          let rawBody = data ?? Data()
+          let capped =
+            rawBody.count > Self.maxBodyBytes ? rawBody.prefix(Self.maxBodyBytes) : rawBody
+          continuation.resume(returning: Self.handleResponse(response, body: Data(capped)))
+        }
+        task.resume()
+      }
+    #endif
   }
 
   private static func makeConfiguration(  // coverage: ignore: URLSession config
@@ -140,7 +162,7 @@ public final class LoopbackHTTPClient: HTTPClient, @unchecked Sendable {
     return config
   }
 
-  private static func sanitizedReason(for error: any Error) -> String {
+  static func sanitizedReason(for error: any Error) -> String {
     if let urlError = error as? URLError {
       return "URL error \(urlError.code.rawValue)"
     }

@@ -127,6 +127,42 @@ public struct LinernotesReviewSnapshot: Codable, Equatable, Sendable {
     artists.isEmpty && covers.isEmpty && albums.isEmpty && songs.isEmpty
   }
 
+  /// Return a copy containing only items matching `query` (case-insensitive); returns `self`
+  /// when `query` is blank.
+  public func filtered(by query: String) -> LinernotesReviewSnapshot {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !needle.isEmpty else { return self }
+    return LinernotesReviewSnapshot(
+      format: format,
+      artists: artists.filter { artist in
+        artist.name.localizedCaseInsensitiveContains(needle)
+          || artist.reason.localizedCaseInsensitiveContains(needle)
+          || artist.candidates.contains {
+            $0.name.localizedCaseInsensitiveContains(needle)
+              || $0.disambiguation.localizedCaseInsensitiveContains(needle)
+          }
+      },
+      covers: covers.filter { cover in
+        (cover.artist?.localizedCaseInsensitiveContains(needle) ?? false)
+          || (cover.album?.localizedCaseInsensitiveContains(needle) ?? false)
+          || cover.key.localizedCaseInsensitiveContains(needle)
+          || cover.reason.localizedCaseInsensitiveContains(needle)
+      },
+      albums: albums.filter { album in
+        album.artist.localizedCaseInsensitiveContains(needle)
+          || album.album.localizedCaseInsensitiveContains(needle)
+          || album.reason.localizedCaseInsensitiveContains(needle)
+          || album.candidates.contains { $0.label.localizedCaseInsensitiveContains(needle) }
+      },
+      songs: songs.filter { song in
+        song.artist.localizedCaseInsensitiveContains(needle)
+          || song.title.localizedCaseInsensitiveContains(needle)
+          || (song.album?.localizedCaseInsensitiveContains(needle) ?? false)
+          || song.reason.localizedCaseInsensitiveContains(needle)
+          || song.candidates.contains { $0.label.localizedCaseInsensitiveContains(needle) }
+      })
+  }
+
   /// Decode and validate a `linernotes review --json` payload.
   public static func decode(
     _ data: Data
@@ -138,6 +174,71 @@ public struct LinernotesReviewSnapshot: Codable, Equatable, Sendable {
       throw .unsupportedFormat(decoded.format)
     }
     return decoded
+  }
+}
+
+/// Entity path segment for MusicBrainz web links.
+public enum MusicBrainzEntityKind: String, Sendable {
+  /// Artist page (`/artist/<mbid>`).
+  case artist
+  /// Release group (album) page (`/release-group/<mbid>`).
+  case releaseGroup = "release-group"
+  /// Recording (song) page (`/recording/<mbid>`).
+  case recording
+}
+
+/// Pure presentation helpers for the Liner Notes review queue.
+public enum LinernotesReviewDisplay {
+  /// User-friendly banner explaining what the Review Queue is and how actions work.
+  public static let queueExplanation =
+    "These items couldn't be matched automatically to MusicBrainz (no album overlap). "
+    + "Pick the right entry to fetch bio & artwork, or click Skip to dismiss. "
+    + "Leaving items here never affects playback."
+
+  /// Build a MusicBrainz web URL for `mbid` under `kind`, or nil if `mbid` is blank or invalid.
+  public static func musicBrainzURL(kind: MusicBrainzEntityKind, mbid: String) -> URL? {
+    let trimmed = mbid.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+      trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+    else { return nil }
+    return URL(string: "https://musicbrainz.org/\(kind.rawValue)/\(trimmed)")
+  }
+
+  /// Reword raw `linernotes review` reasons into natural singular/plural text.
+  public static func formatReason(_ raw: String, candidateCount: Int) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let parsed = parseAlbumMatchReason(trimmed) {
+      if parsed.candidates == 0 {
+        return "no matches found"
+      }
+      let word = parsed.candidates == 1 ? "possible match" : "possible matches"
+      if parsed.matched == 0 {
+        return "\(parsed.candidates) \(word) · couldn't confirm by album"
+      }
+      return "\(parsed.candidates) \(word) · \(parsed.matched) matched an album"
+    }
+    if trimmed.isEmpty {
+      if candidateCount == 0 { return "no matches found" }
+      let word = candidateCount == 1 ? "possible match" : "possible matches"
+      return "\(candidateCount) \(word)"
+    }
+    return trimmed.replacingOccurrences(of: "1 candidates", with: "1 candidate")
+  }
+
+  /// Parse `"<N> candidates, <M> matched an album"` (or singular `"candidate"`).
+  private static func parseAlbumMatchReason(_ text: String) -> (candidates: Int, matched: Int)? {
+    let parts = text.split(separator: ",", maxSplits: 1)
+    guard parts.count == 2 else { return nil }
+    let left = parts[0].trimmingCharacters(in: .whitespaces)
+    let right = parts[1].trimmingCharacters(in: .whitespaces)
+    guard right.hasSuffix(" matched an album"),
+      let matched = Int(right.dropLast(" matched an album".count))
+    else { return nil }
+    let leftSuffix = left.hasSuffix(" candidates") ? " candidates" : " candidate"
+    guard left.hasSuffix(leftSuffix),
+      let candidates = Int(left.dropLast(leftSuffix.count))
+    else { return nil }
+    return (candidates, matched)
   }
 }
 

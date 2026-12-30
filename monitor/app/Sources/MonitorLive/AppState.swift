@@ -17,12 +17,12 @@ import class MenubarKitViews.RunLoopClock
 public final class AppState: ObservableObject {
   /// Bumped on every change the controller reports.
   @Published public private(set) var revision = 0
-  /// Whether the menu's Settings disclosure is open, showing its switches.
-  @Published var settingsOpen = false
   /// The tested controller everything is drawn from.
   public let controller: MonitorController
   /// Absolute path of `settings.json` for Setup & Doctor.
   public let settingsPath: String
+  /// Installed bundle URL for `Listensmith Apple Music.app` (used by Finder reveal buttons).
+  public let appleMusicAppBundle: URL
   /// Installed bundle URL for `Listensmith Podcasts.app` (used by Finder reveal buttons).
   public let podcastsAppBundle: URL
   /// File prober seam for Setup & Doctor preflight checks.
@@ -33,7 +33,10 @@ public final class AppState: ObservableObject {
   /// State over `controller`, redrawing on each change it reports.
   public init(
     controller: MonitorController,
-    settingsPath: String = "",
+    settingsPath: String = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
+      .settingsFile.path,
+    appleMusicAppBundle: URL = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
+      .appleMusicApp,
     podcastsAppBundle: URL = MonitorPaths(home: FileManager.default.homeDirectoryForCurrentUser)
       .podcastsAppBundle,
     fileProber: any FileProber = LocalFileProber(),
@@ -41,6 +44,7 @@ public final class AppState: ObservableObject {
   ) {
     self.controller = controller
     self.settingsPath = settingsPath
+    self.appleMusicAppBundle = appleMusicAppBundle
     self.podcastsAppBundle = podcastsAppBundle
     self.fileProber = fileProber
     self.settingsWriter =
@@ -48,6 +52,7 @@ public final class AppState: ObservableObject {
     controller.onChange = { [weak self, unowned controller] in
       self?.revision += 1
       self?.keepTimersPrompt(controller.followingLyrics)
+      DockWindowCoordinator.shared.setKeepInDock(controller.preferences.keepInDock)
       if let self { self.floatingStrip.sync(state: self) }
     }
     // How late each lyric-line timer ran, so a late menu-bar line can be measured afterward:
@@ -75,7 +80,7 @@ public final class AppState: ObservableObject {
 
   /// The activity keeping App Nap off while a song's lines are followed, else nil.
   private var promptActivity: NSObjectProtocol?
-  /// The floating desktop lyrics strip controller (item 49).
+  /// The floating desktop lyrics strip controller.
   private let floatingStrip = FloatingLyricsWindowController()
 
   /// Hold or release the activity that keeps the timers prompt. With no window on screen,
@@ -108,6 +113,9 @@ public final class AppState: ObservableObject {
         fileURL: FileAcknowledgmentStore.defaultURL(home: home), legacyDefaults: .standard),
       hostName: localHostName(), uid: getuid(), quit: { MenuActions.quit() },
       hotkeys: CarbonHotkeyRegistrar(),
+      appleMusicInstalled: {
+        FileManager.default.fileExists(atPath: paths.appleMusicPlist.path)
+      },
       spotifyInstalled: {
         FileManager.default.fileExists(atPath: paths.spotifyPlist.path)
       },
@@ -119,6 +127,7 @@ public final class AppState: ObservableObject {
     let state = AppState(
       controller: controller,
       settingsPath: paths.settingsFile.path,
+      appleMusicAppBundle: paths.appleMusicApp,
       podcastsAppBundle: paths.podcastsAppBundle,
       fileProber: LocalFileProber(),
       settingsWriter: SettingsFileStore(fileURL: paths.settingsFile))
@@ -164,10 +173,19 @@ enum SystemActions {
   /// System Settings deep link for macOS Full Disk Access.
   static let fullDiskAccessSettingsURLString =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+  /// System Settings deep link for macOS Automation permissions.
+  static let automationSettingsURLString =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 
   /// Open System Settings directly to the Full Disk Access pane.
   static func openFullDiskAccessSettings() {
     guard let url = URL(string: fullDiskAccessSettingsURLString) else { return }
+    NSWorkspace.shared.open(url)
+  }
+
+  /// Open System Settings directly to the Automation pane.
+  static func openAutomationSettings() {
+    guard let url = URL(string: automationSettingsURLString) else { return }
     NSWorkspace.shared.open(url)
   }
 

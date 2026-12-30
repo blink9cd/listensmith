@@ -8,8 +8,10 @@ import Foundation
 
 /// Validation and I/O errors raised while loading adapter configuration or the shared token.
 public enum ConfigError: Error, Equatable, Sendable {
-  /// A configured port was outside `1...65535`.
+  /// A configured port was outside `1024...65535`, or `store_port` equaled `relay_port`.
   case invalidPort(name: String, value: Int)
+  /// The JSON config file contained an unrecognized key.
+  case unknownKey(String)
   /// A configured device label exceeded 64 characters or contained line breaks.
   case invalidDevice(String)
   /// A configured device type was not one of the controlled contract values.
@@ -30,6 +32,10 @@ public enum ConfigError: Error, Equatable, Sendable {
   case unreadableToken
   /// The shared token file exceeded `TokenLoader.maxTokenBytes`.
   case tokenTooLarge(maxBytes: Int)
+  /// The shared token file was owned by another user or accessible to group/other users.
+  case insecureToken
+  /// The shared token file was not 64 lowercase hex characters with an optional trailing newline.
+  case malformedToken
 }
 
 /// Controls whether Apple Podcasts transcripts are published as sentence lines, word-level
@@ -59,7 +65,6 @@ public struct DeviceIdentity: Equatable, Sendable {
 /// - `~/Library/Application Support/listensmith/podcasts/{queue,refused,state,logs}`
 /// - `~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite`
 public struct AdapterPaths: Equatable, Sendable {
-  private static let privateFolderMode: Int = 0o700
   private static let podcastsGroupContainer =
     "Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite"
 
@@ -72,6 +77,7 @@ public struct AdapterPaths: Equatable, Sendable {
   public let logsDir: URL
   public let statusFile: URL
   public let watermarkFile: URL
+  public let lockFile: URL
   public let defaultDatabaseFile: URL
 
   public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -104,6 +110,7 @@ public struct AdapterPaths: Equatable, Sendable {
     self.logsDir = dataDir.appendingPathComponent("logs", isDirectory: true)
     self.statusFile = stateDir.appendingPathComponent("status.json")
     self.watermarkFile = stateDir.appendingPathComponent("watermark.json")
+    self.lockFile = stateDir.appendingPathComponent("adapter.lock")
     self.defaultDatabaseFile =
       defaultDatabaseFile
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
@@ -111,14 +118,12 @@ public struct AdapterPaths: Equatable, Sendable {
       )
   }
 
-  /// Creates `{queue,refused,state,logs}` with owner-only (`0700`) permissions.
+  /// Creates `{queue,refused,state,logs}` with owner-only (`0700`) permissions, refusing
+  /// symlinks or group/other-accessible directories at or below `dataDir`.
   public func ensureDataDirectories() throws {
+    try AtomicWrite.ensureDirectory(dataDir, owning: dataDir)
     for dir in [queueDir, refusedDir, stateDir, logsDir] {
-      try FileManager.default.createDirectory(
-        at: dir,
-        withIntermediateDirectories: true,
-        attributes: [.posixPermissions: Self.privateFolderMode]
-      )
+      try AtomicWrite.ensureDirectory(dir, owning: dataDir)
     }
   }
 }
@@ -127,10 +132,13 @@ public struct AdapterPaths: Equatable, Sendable {
 public struct AdapterConfig: Codable, Equatable, Sendable {
   public static let defaultStorePort = 47_831
   public static let defaultRelayPort = 47_832
-  public static let validPortRange = 1...65_535
+  public static let validPortRange = 1_024...65_535
   public static let maxDeviceLength = 64
   /// Maximum number of bytes read from `podcasts.json` (64 KiB).
   public static let maxConfigBytes = 64 * 1024
+  private static let knownKeys: Set<String> = [
+    "store_port", "relay_port", "device", "device_type", "db_path", "transcript_mode",
+  ]
   public static let validDeviceTypes: Set<String> = [
     "desktop", "laptop", "phone", "tablet", "other",
   ]
@@ -168,6 +176,9 @@ public struct AdapterConfig: Codable, Equatable, Sendable {
       throw ConfigError.invalidPort(name: "store_port", value: storePort)
     }
     guard Self.validPortRange.contains(relayPort) else {
+      throw ConfigError.invalidPort(name: "relay_port", value: relayPort)
+    }
+    guard storePort != relayPort else {
       throw ConfigError.invalidPort(name: "relay_port", value: relayPort)
     }
     self.storePort = storePort
@@ -294,6 +305,12 @@ public struct AdapterConfig: Codable, Equatable, Sendable {
     guard let data = try readBoundedConfigData(from: url) else {
       return try AdapterConfig()
     }
+    guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      throw ConfigError.invalidConfigJSON
+    }
+    if let unknown = rawObject.keys.filter({ !Self.knownKeys.contains($0) }).sorted().first {
+      throw ConfigError.unknownKey(unknown)
+    }
     do {
       return try JSONDecoder().decode(AdapterConfig.self, from: data)
     } catch let error as ConfigError {
@@ -329,48 +346,5 @@ public struct AdapterConfig: Codable, Equatable, Sendable {
       throw ConfigError.configTooLarge(maxBytes: Self.maxConfigBytes)
     }
     return data
-  }
-}
-
-/// Reads and trims the shared Listensmith bearer token from `~/.config/listensmith/token`.
-public enum TokenLoader {
-  /// Maximum number of bytes read from the shared bearer token file (4 KiB).
-  public static let maxTokenBytes = 4 * 1024
-
-  /// Returns the trimmed non-empty token stored at `url`, refusing symlinks, non-regular
-  /// files, and oversized files.
-  public static func load(from url: URL) throws -> String {
-    let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-    if descriptor < 0 {
-      if errno == ENOENT {
-        throw ConfigError.missingToken
-      }
-      throw ConfigError.unreadableToken
-    }
-    defer { close(descriptor) }
-
-    var info = stat()
-    guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-      throw ConfigError.unreadableToken
-    }
-
-    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-    let data: Data
-    do {
-      data = try handle.read(upToCount: Self.maxTokenBytes + 1) ?? Data()
-    } catch {  // coverage: ignore: OS read failure on open regular file
-      throw ConfigError.unreadableToken
-    }
-    if data.count > Self.maxTokenBytes {
-      throw ConfigError.tokenTooLarge(maxBytes: Self.maxTokenBytes)
-    }
-    guard let raw = String(data: data, encoding: .utf8) else {
-      throw ConfigError.unreadableToken
-    }
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-      throw ConfigError.emptyToken
-    }
-    return trimmed
   }
 }

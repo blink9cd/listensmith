@@ -46,6 +46,8 @@ public sealed class QueueDrainerTests : IDisposable
         Assert.Throws<ArgumentException>(() => store.DeleteQueued(Path.Combine(tempDir, "outside.json")));
         Assert.ThrowsAny<ArgumentException>(() => store.MoveToRefused(" ", 400, "bad", DateTimeOffset.UtcNow));
         Assert.Throws<ArgumentNullException>(() => store.MoveToRefused("file.json", 400, null!, DateTimeOffset.UtcNow));
+        Assert.Throws<ArgumentException>(() => store.MoveToRefused(Path.Combine(tempDir, "outside.json"), 400, "bad", DateTimeOffset.UtcNow));
+        Assert.Throws<ArgumentException>(() => store.MoveToRefused(Path.Combine(tempDir, "queue", "..", "escape.json"), 400, "bad", DateTimeOffset.UtcNow));
     }
 
     [Fact]
@@ -324,7 +326,7 @@ public sealed class QueueDrainerTests : IDisposable
     }
 
     [Fact]
-    public async Task DrainOnceAsync_TriggersBackoffForSymlinkFileAndSymlinkQueueDirectory()
+    public async Task DrainOnceAsync_QuarantinesSymlinkFilesAndTriggersBackoffForSymlinkQueueDirectory()
     {
         string homeRoot = Path.Combine(tempDir, "home");
         string dataDir = Path.Combine(homeRoot, "data");
@@ -336,26 +338,41 @@ public sealed class QueueDrainerTests : IDisposable
         string symlinkFile = Path.Combine(queueDir, "1700000001-sym-000.json");
         File.CreateSymbolicLink(symlinkFile, target);
 
+        string brokenSymlinkFile = Path.Combine(queueDir, "1700000002-broken-000.json");
+        File.CreateSymbolicLink(brokenSymlinkFile, Path.Combine(tempDir, "missing-target.json"));
+
+        QueueStore store = new(dataDir);
+        store.EnqueueAtomic(1700000003, "good", 0, Encoding.UTF8.GetBytes("{\"id\":3}"));
+
         DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1700003000);
         FakeHubPoster poster = new();
-        QueueStore store = new(dataDir);
+        poster.EnqueueResponse(new HttpPostResult(200, "ok", null));
         QueueDrainer drainer = new(store, poster, StoreEndpoint, () => now, homeDir: homeRoot);
 
         DrainResult fileSymResult = await drainer.DrainOnceAsync(CancellationToken.None);
-        Assert.Equal(0, fileSymResult.SentCount);
-        Assert.Equal(0, fileSymResult.RefusedCount);
-        Assert.True(fileSymResult.BackoffTriggered);
-        Assert.Contains("symbolic link", fileSymResult.LastError, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(now.AddSeconds(5), drainer.NextAllowedAttemptAt);
-        Assert.Empty(poster.CapturedCalls);
+        Assert.Equal(1, fileSymResult.SentCount);
+        Assert.Equal(2, fileSymResult.RefusedCount);
+        Assert.False(fileSymResult.BackoffTriggered);
+        Assert.Null(fileSymResult.LastError);
+        Assert.Equal(0, store.PendingCount());
+        Assert.Equal(2, store.RefusedCount());
+        Assert.Single(poster.CapturedCalls);
+        Assert.Equal("{\"id\":3}", Encoding.UTF8.GetString(poster.CapturedCalls[0].Body));
+
+        string symWhyPath = Path.Combine(dataDir, "refused", "1700000001-sym-000.json.why.json");
+        using (JsonDocument why = JsonDocument.Parse(await File.ReadAllTextAsync(symWhyPath, CancellationToken.None)))
+        {
+            Assert.Equal(400, why.RootElement.GetProperty("status_code").GetInt32());
+            Assert.Contains("symbolic link", why.RootElement.GetProperty("reason").GetString(), StringComparison.OrdinalIgnoreCase);
+        }
 
         // Replace queue/ itself with a symlink to a real directory under tempDir; homeDir boundary must catch it.
         Directory.Delete(queueDir, recursive: true);
         string realQueueDir = Path.Combine(tempDir, "real-queue");
         Directory.CreateDirectory(realQueueDir);
         await File.WriteAllTextAsync(
-            Path.Combine(realQueueDir, "1700000002-good-000.json"),
-            "{\"id\":2}",
+            Path.Combine(realQueueDir, "1700000004-good-000.json"),
+            "{\"id\":4}",
             CancellationToken.None);
         Directory.CreateSymbolicLink(queueDir, realQueueDir);
 
@@ -365,7 +382,41 @@ public sealed class QueueDrainerTests : IDisposable
         Assert.Equal(0, dirSymResult.RefusedCount);
         Assert.True(dirSymResult.BackoffTriggered);
         Assert.Contains("symbolic link", dirSymResult.LastError, StringComparison.OrdinalIgnoreCase);
-        Assert.Empty(poster.CapturedCalls);
+        Assert.Single(poster.CapturedCalls);
+    }
+
+    [Fact]
+    public async Task DrainOnceAsync_BacksOffOnTransientSharingViolationWithoutQuarantining()
+    {
+        QueueStore store = new(tempDir);
+        string queuedPath = store.EnqueueAtomic(1700000001, "locked", 0, Encoding.UTF8.GetBytes("{\"id\":1}"));
+
+        DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1700004000);
+        FakeHubPoster poster = new();
+        QueueDrainer drainer = new(store, poster, StoreEndpoint, () => now, homeDir: tempDir);
+
+        using (FileStream exclusiveLock = new(queuedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            DrainResult lockedResult = await drainer.DrainOnceAsync(CancellationToken.None);
+            Assert.Equal(0, lockedResult.SentCount);
+            Assert.Equal(0, lockedResult.RefusedCount);
+            Assert.True(lockedResult.BackoffTriggered);
+            Assert.NotNull(lockedResult.LastError);
+            Assert.Equal(1, store.PendingCount());
+            Assert.Equal(0, store.RefusedCount());
+            Assert.Empty(poster.CapturedCalls);
+        }
+
+        // Once the transient file lock clears and backoff elapses, the queued file delivers normally.
+        now = now.AddSeconds(10);
+        poster.EnqueueResponse(new HttpPostResult(200, "ok", null));
+        DrainResult unlockedResult = await drainer.DrainOnceAsync(CancellationToken.None);
+        Assert.Equal(1, unlockedResult.SentCount);
+        Assert.Equal(0, unlockedResult.RefusedCount);
+        Assert.False(unlockedResult.BackoffTriggered);
+        Assert.Equal(0, store.PendingCount());
+        Assert.Equal(0, store.RefusedCount());
+        Assert.Single(poster.CapturedCalls);
     }
 
     private sealed record CapturedCall(Uri Endpoint, byte[] Body, TimeSpan Timeout);

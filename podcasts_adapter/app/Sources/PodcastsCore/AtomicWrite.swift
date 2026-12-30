@@ -7,21 +7,96 @@ import Foundation
 #endif
 
 /// Internal helper for durable, atomic POSIX file replacement (`O_EXCL` temp file, `fsync`,
-/// `rename`) shared by `QueueStore`, `StatusStore`, and `WatermarkStore`.
+/// `renameat`) shared by `QueueStore`, `StatusStore`, `WatermarkStore`, and `InstanceLock`.
 enum AtomicWrite {
   private static let privateFileMode: mode_t = 0o600
-  private static let privateFolderMode: Int = 0o700
+  private static let privateFolderMode: mode_t = 0o700
+  private static let groupOrOtherMask: mode_t = 0o077
 
-  /// Creates `directory` (and any missing parents) with owner-only (`0700`) permissions.
-  static func ensureDirectory(_ directory: URL) throws {
-    try FileManager.default.createDirectory(
-      at: directory,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: privateFolderMode]
+  /// Creates `directory` (and any missing parents) without following symlinks at or below
+  /// `owned` (defaulting to `directory`), verifying owner-only (`0700`) permissions.
+  static func ensureDirectory(_ directory: URL, owning owned: URL? = nil) throws {
+    let dirFD = try openPrivateDirectory(
+      directory,
+      owning: owned,
+      makeError: { _, code in NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
     )
+    _ = close(dirFD)
   }
 
-  /// Writes `data` atomically to `destination` using a sibling temp file with `tempPrefix`.
+  /// Opens `directory` (creating missing components via `mkdirat` + `openat` with `O_NOFOLLOW`),
+  /// verifying that the resulting directory is owned by the current user and has no group/other
+  /// permission bits set.
+  static func openPrivateDirectory<E: Error>(
+    _ directory: URL,
+    owning owned: URL? = nil,
+    makeError: (_ call: String, _ code: Int32) -> E
+  ) throws -> Int32 {
+    let target = directory.standardizedFileURL
+    let root = (owned ?? directory).standardizedFileURL
+    let (base, names) = try missingLevels(of: target, owning: root, makeError: makeError)
+    var descriptor = open(base.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard descriptor >= 0 else {
+      throw makeError("open folder", errno)
+    }
+    for name in names {
+      let parent = descriptor
+      defer { _ = close(parent) }
+      descriptor = try openLevel(name, in: parent, makeError: makeError)
+    }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0,
+      info.st_uid == getuid(),
+      (info.st_mode & groupOrOtherMask) == 0
+    else {
+      _ = close(descriptor)
+      throw makeError("folder check", EPERM)
+    }
+    return descriptor
+  }
+
+  private static func openLevel<E: Error>(
+    _ name: String,
+    in parent: Int32,
+    makeError: (_ call: String, _ code: Int32) -> E
+  ) throws -> Int32 {
+    let made = mkdirat(parent, name, privateFolderMode) == 0
+    guard made || errno == EEXIST else {
+      throw makeError("mkdir", errno)
+    }
+    let flags = O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC
+    let descriptor = openat(parent, name, flags)
+    guard descriptor >= 0 else {
+      throw makeError("open folder", errno)
+    }
+    if made {
+      _ = fchmod(descriptor, privateFolderMode)
+    }
+    return descriptor
+  }
+
+  private static func missingLevels<E: Error>(
+    of folder: URL,
+    owning owned: URL,
+    makeError: (_ call: String, _ code: Int32) -> E
+  ) throws -> (URL, [String]) {
+    let parts = folder.pathComponents
+    let floor = owned.pathComponents.count - 1
+    guard floor > 0, parts.starts(with: owned.pathComponents), !parts.contains("..") else {
+      throw makeError("folder path", EINVAL)
+    }
+    var base = folder.deletingLastPathComponent()
+    var names = [folder.lastPathComponent]
+    var info = stat()
+    while base.pathComponents.count > floor || lstat(base.path, &info) != 0 {
+      names.insert(base.lastPathComponent, at: 0)
+      base = base.deletingLastPathComponent()
+    }
+    return (base, names)
+  }
+
+  /// Writes `data` atomically to `destination` using a sibling temp file with `tempPrefix`,
+  /// anchored on the verified parent directory descriptor (`openat`/`unlinkat`/`renameat`/`fsync`).
   ///
   /// Any POSIX failure is mapped via `makeError(call, errno)` so each store preserves its
   /// typed public error enum.
@@ -32,11 +107,12 @@ enum AtomicWrite {
     makeError: (_ call: String, _ code: Int32) -> E
   ) throws {
     let directory = destination.deletingLastPathComponent()
-    try ensureDirectory(directory)
+    let dirFD = try openPrivateDirectory(directory, makeError: makeError)
+    defer { _ = close(dirFD) }
 
-    let tempURL = directory.appendingPathComponent(tempPrefix + UUID().uuidString)
-    let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
-    let fileDescriptor = open(tempURL.path, flags, privateFileMode)
+    let tempName = tempPrefix + UUID().uuidString
+    let flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
+    let fileDescriptor = openat(dirFD, tempName, flags, privateFileMode)
     guard fileDescriptor >= 0 else {
       throw makeError("open", errno)
     }
@@ -44,7 +120,7 @@ enum AtomicWrite {
     var renamed = false
     defer {
       if !renamed {
-        _ = unlink(tempURL.path)
+        _ = unlinkat(dirFD, tempName, 0)
       }
     }
 
@@ -56,10 +132,25 @@ enum AtomicWrite {
       }
     }
 
-    if rename(tempURL.path, destination.path) != 0 {
+    if renameat(dirFD, tempName, dirFD, destination.lastPathComponent) != 0 {
       throw makeError("rename", errno)
     }
     renamed = true
+    if fsync(dirFD) != 0 {  // coverage: ignore: disk fsync error on directory
+      throw makeError("fsync", errno)
+    }
+  }
+
+  /// Flushes `directory` metadata to disk so a preceding rename survives a power loss.
+  static func syncDirectory<E: Error>(
+    _ directory: URL,
+    makeError: (_ call: String, _ code: Int32) -> E
+  ) throws {
+    let dirFD = try openPrivateDirectory(directory, makeError: makeError)
+    defer { _ = close(dirFD) }
+    if fsync(dirFD) != 0 {  // coverage: ignore: disk fsync error on directory
+      throw makeError("fsync", errno)
+    }
   }
 
   private static func writeAll<E: Error>(

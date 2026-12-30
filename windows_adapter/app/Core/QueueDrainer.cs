@@ -28,6 +28,8 @@ internal sealed record DrainResult(
 internal sealed class QueueDrainer
 {
     private const int MaxQueueFileBytes = 64 * 1024;
+    private const int HResultSharingViolation = unchecked((int)0x80070020);
+    private const int HResultLockViolation = unchecked((int)0x80070021);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10.0);
     private static readonly int[] BackoffScheduleSeconds = [5, 15, 60, 300];
 
@@ -105,11 +107,15 @@ internal sealed class QueueDrainer
 
             PayloadReadResult readResult = await TryReadBoundedPayloadAsync(filePath, homeDir, cancellationToken)
                 .ConfigureAwait(false);
-            if (readResult.IsOversized)
+            if (readResult.PermanentRefusalStatusCode.HasValue)
             {
                 try
                 {
-                    store.MoveToRefused(filePath, 413, readResult.Error!, clock());
+                    store.MoveToRefused(
+                        filePath,
+                        readResult.PermanentRefusalStatusCode.Value,
+                        readResult.Error!,
+                        clock());
                     refusedCount++;
                     continue;
                 }
@@ -191,8 +197,21 @@ internal sealed class QueueDrainer
     {
         try
         {
-            PathSafety.ThrowIfLinkedPath(filePath, "Queue", homeDir);
             string fullPath = Path.GetFullPath(filePath);
+            string? parentDir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parentDir))
+            {
+                // Directory-level symlink checks remain a retryable environment error rather than per-file refusal.
+                PathSafety.ThrowIfLinkedPath(parentDir, "Queue parent directory", homeDir);
+            }
+
+            if (PathSafety.IsReparsePointOrLink(fullPath, isDirectory: false))
+            {
+                return new PayloadReadResult(
+                    Payload: null,
+                    PermanentRefusalStatusCode: 400,
+                    Error: "Queue file must not be a symbolic link or reparse point.");
+            }
 
             using FileStream stream = new(
                 fullPath,
@@ -220,18 +239,34 @@ internal sealed class QueueDrainer
             {
                 return new PayloadReadResult(
                     Payload: null,
-                    IsOversized: true,
+                    PermanentRefusalStatusCode: 413,
                     Error: $"Queue file exceeds the {MaxQueueFileBytes}-byte limit.");
             }
 
             byte[] result = new byte[totalRead];
             Buffer.BlockCopy(buffer, 0, result, 0, totalRead);
-            return new PayloadReadResult(result, IsOversized: false, Error: null);
+            return new PayloadReadResult(result, PermanentRefusalStatusCode: null, Error: null);
         }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        catch (InvalidDataException ex)
         {
-            return new PayloadReadResult(Payload: null, IsOversized: false, Error: ex.Message);
+            return new PayloadReadResult(Payload: null, PermanentRefusalStatusCode: null, Error: ex.Message);
         }
+        catch (Exception ex) when (IsTransientReadException(ex))
+        {
+            return new PayloadReadResult(Payload: null, PermanentRefusalStatusCode: null, Error: ex.Message);
+        }
+        catch (IOException ex)
+        {
+            // Quarantine corrupt/unopenable queue entries when movable; if MoveToRefused also fails with I/O,
+            // the caller falls back to retry backoff.
+            return new PayloadReadResult(Payload: null, PermanentRefusalStatusCode: 400, Error: ex.Message);
+        }
+    }
+
+    private static bool IsTransientReadException(Exception ex)
+    {
+        return ex is UnauthorizedAccessException
+            || (ex is IOException && ex.HResult is HResultSharingViolation or HResultLockViolation);
     }
 
     private static string FormatRefusalReason(HttpPostResult response, int statusCode)
@@ -272,5 +307,5 @@ internal sealed class QueueDrainer
         NextAllowedAttemptAt = now.AddSeconds(delaySeconds);
     }
 
-    private readonly record struct PayloadReadResult(byte[]? Payload, bool IsOversized, string? Error);
+    private readonly record struct PayloadReadResult(byte[]? Payload, int? PermanentRefusalStatusCode, string? Error);
 }

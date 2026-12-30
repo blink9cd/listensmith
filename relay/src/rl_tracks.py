@@ -193,7 +193,7 @@ class Tracks:
         """An empty table confining files to `roots` and reading linernotes at `ln_paths`.
 
         `hide` drops the credit lines it matches from every file's lyrics (item 48).
-        `offsets` holds the saved lyrics nudges (item 46); with none, a table in memory.
+        `offsets` holds the saved lyrics nudges; with none, a table in memory.
         `clock` is the monotonic clock a held track's notes read is stamped by.
         """
         self.offsets = rl_offsets.OffsetTable(None) if offsets is None else offsets

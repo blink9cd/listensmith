@@ -15,6 +15,7 @@ struct ServicesTab: View {
   @State private var linernotesDraft = LinernotesServiceDraft()
   @State private var relayDraft = RelayServiceDraft()
   @State private var monitorDraft = MonitorServiceDraft()
+  @State private var appleMusicDraft = AppleMusicServiceDraft()
   @State private var spotifyDraft = SpotifyServiceDraft()
   @State private var podcastsDraft = PodcastsServiceDraft()
   @State private var running = false
@@ -37,23 +38,25 @@ struct ServicesTab: View {
       }
       .formStyle(.grouped)
 
-      HStack {
-        Button("Uninstall", role: .destructive) {
-          confirmUninstall = true
-        }
-        .disabled(running || state.controller.currentSettings == nil)
+      if selectedRole.isManagedService {
+        HStack {
+          Button("Uninstall", role: .destructive) {
+            confirmUninstall = true
+          }
+          .disabled(running || state.controller.currentSettings == nil)
 
-        Spacer()
+          Spacer()
 
-        if running {
-          ProgressView().controlSize(.small)
-        }
+          if running {
+            ProgressView().controlSize(.small)
+          }
 
-        Button("Install / Update") {
-          runInstall()
+          Button("Install / Update") {
+            runInstall()
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(running || state.controller.currentSettings == nil)
         }
-        .buttonStyle(.borderedProminent)
-        .disabled(running || state.controller.currentSettings == nil)
       }
 
       if let statusMessage {
@@ -132,6 +135,32 @@ struct ServicesTab: View {
         .font(.caption)
         .foregroundStyle(.secondary)
 
+    case .appleMusic:
+      TextField(
+        "Store port (optional)", text: $appleMusicDraft.storePortText,
+        prompt: Text("47831 (1–65535)")
+      )
+      .textFieldStyle(.roundedBorder)
+      TextField(
+        "Relay port (optional)", text: $appleMusicDraft.relayPortText,
+        prompt: Text("47832 (1–65535)")
+      )
+      .textFieldStyle(.roundedBorder)
+      HStack(spacing: 8) {
+        Button("Open Automation Settings") {
+          SystemActions.openAutomationSettings()
+        }
+        Button("Reveal App in Finder") {
+          SystemActions.revealInFinder(state.appleMusicAppBundle)
+        }
+        .disabled(!FileManager.default.fileExists(atPath: state.appleMusicAppBundle.path))
+      }
+      Text(
+        "Apple Music adapter install builds and signs Listensmith Apple Music.app and loads its user agent."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+
     case .spotify:
       TextField(
         "Store port (optional)", text: $spotifyDraft.storePortText,
@@ -174,6 +203,28 @@ struct ServicesTab: View {
       )
       .font(.caption)
       .foregroundStyle(.secondary)
+
+    case .youtubeMusic:
+      Text("Chrome / Chromium Extension Setup")
+        .font(.headline)
+      Text(
+        "1. Open chrome://extensions and enable Developer mode.\n"
+          + "2. Click Load unpacked and select ytm_adapter/extension.\n"
+          + "3. Open extension Options, paste your store token, and click Test connection."
+      )
+      .font(.callout)
+      .foregroundStyle(.secondary)
+      if let extensionURL = state.controller.currentSettings.map(
+        ServiceCommands.youtubeMusicExtensionURL
+      ) {
+        Button("Reveal Extension Folder in Finder") {
+          SystemActions.revealInFinder(extensionURL)
+        }
+        .disabled(!FileManager.default.fileExists(atPath: extensionURL.path))
+      } else {
+        Button("Reveal Extension Folder in Finder") {}
+          .disabled(true)
+      }
     }
   }
 
@@ -239,16 +290,7 @@ extension ServicesTab {
       statusMessage = "Save Monitor settings first before managing services."
       return
     }
-    let built: Result<Command, ServiceCommandError> =
-      switch selectedRole {
-      case .store: ServiceCommands.storeInstall(settings: settings, draft: storeDraft)
-      case .linernotes:
-        ServiceCommands.linernotesInstall(settings: settings, draft: linernotesDraft)
-      case .relay: ServiceCommands.relayInstall(settings: settings, draft: relayDraft)
-      case .monitor: ServiceCommands.monitorInstall(settings: settings, draft: monitorDraft)
-      case .spotify: ServiceCommands.spotifyInstall(settings: settings, draft: spotifyDraft)
-      case .podcasts: ServiceCommands.podcastsInstall(settings: settings, draft: podcastsDraft)
-      }
+    guard let built = installCommand(settings: settings) else { return }
     switch built {
     case .failure(let error):
       statusIsError = true
@@ -258,21 +300,39 @@ extension ServicesTab {
     }
   }
 
+  private func installCommand(settings: MonitorSettings) -> Result<Command, ServiceCommandError>? {
+    switch selectedRole {
+    case .store: ServiceCommands.storeInstall(settings: settings, draft: storeDraft)
+    case .linernotes:
+      ServiceCommands.linernotesInstall(settings: settings, draft: linernotesDraft)
+    case .relay: ServiceCommands.relayInstall(settings: settings, draft: relayDraft)
+    case .monitor: ServiceCommands.monitorInstall(settings: settings, draft: monitorDraft)
+    case .appleMusic:
+      ServiceCommands.appleMusicInstall(settings: settings, draft: appleMusicDraft)
+    case .spotify: ServiceCommands.spotifyInstall(settings: settings, draft: spotifyDraft)
+    case .podcasts: ServiceCommands.podcastsInstall(settings: settings, draft: podcastsDraft)
+    case .youtubeMusic: nil
+    }
+  }
+
   private func runUninstall() {
     guard let settings = state.controller.currentSettings else {
       statusIsError = true
       statusMessage = "Save Monitor settings first before managing services."
       return
     }
-    let command: Command =
+    let command: Command? =
       switch selectedRole {
       case .store: ServiceCommands.storeUninstall(settings: settings)
       case .linernotes: ServiceCommands.linernotesUninstall(settings: settings)
       case .relay: ServiceCommands.relayUninstall(settings: settings)
       case .monitor: ServiceCommands.monitorUninstall(settings: settings)
+      case .appleMusic: ServiceCommands.appleMusicUninstall(settings: settings)
       case .spotify: ServiceCommands.spotifyUninstall(settings: settings)
       case .podcasts: ServiceCommands.podcastsUninstall(settings: settings)
+      case .youtubeMusic: nil
       }
+    guard let command else { return }
     execute(command, label: "\(selectedRole.displayName) uninstall")
   }
 

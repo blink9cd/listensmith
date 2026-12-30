@@ -235,7 +235,7 @@ Each check adds a row and, when something is wrong, a reason;
 | Check | Wrong means |
 | --- | --- |
 | Server plist present | absent: cannot judge, "not installed" (exit `2`), and nothing else is checked; present: a row naming it, the home folder as `$HOME` |
-| Config | refused: cannot judge, naming the rule, and nothing else is checked; git ran out of time: cannot judge, late |
+| Config | refused (invalid TOML, port, schedule, or relative/non-UTF-8 path): cannot judge, naming the rule, and nothing else is checked; read-only status does not run git (install and export enforce the work-tree check) |
 | Server agent state | not loaded: needs attention; launchctl ran out of time: not checked, cannot judge, late |
 | Token file passes `read_token` | refused: needs attention, naming the rule; the server is then not asked |
 | Server answers `GET /1/validate-token` on `127.0.0.1:<port>` within one of the waits `PROBE_TIMEOUTS_S` names (2, 4, then 8 s, the next tried only after a late answer, and a refused connection never retried), sent `PROBE_TOKEN`, never the real token | refused, or failed any other way: needs attention at once; late at every wait: cannot judge, late; a 503: needs attention, read as the store being busy (every one of its `MAX_HANDLERS` slots taken), though the check cannot tell that from another program answering 503; any other answer that is not the store's refusal (a JSON object with `valid` false): needs attention, as something else holds the port |
@@ -243,7 +243,7 @@ Each check adds a row and, when something is wrong, a reason;
 | Export agent state | as the server agent's |
 | Last successful export | none, unreadable (a time no calendar holds included), or `EXPORT_STALE_HOURS` old or more: needs attention |
 | `conflicts` rows | any: needs attention, with the count |
-| Newest listen, listen and play counts, baselines held | rows only: an empty store is healthy, since no client may have written yet; a newest listen no calendar holds reads "out of range" |
+| Newest listen, clients seen, listen and play counts, baselines held | rows only: an empty store is healthy, since no client may have written yet; a newest listen no calendar holds reads "out of range"; `clients` lists distinct `submission_client` values by most recent listen time ("none" when empty) |
 
 The probe sends a throwaway token because whatever holds the port receives what it is
 sent, so status never judges which token the server holds; the token file is still
@@ -262,27 +262,25 @@ run as each session starts. It prints nothing when the server plist is absent or
 healthy, and otherwise one line per reason,
 `listensmith store: needs attention -- <text>; details: python listensmith.py store status`,
 with the home folder shown as `$HOME`. A failure of the check itself is one line,
-`listensmith store: session check failed -- unexpected <Type>`, never a traceback. Every
-launchctl and git call, the server probe, and the database's wait for a lock are clamped
+`listensmith store: session check failed -- unexpected <Type>`, never a traceback. Every launchctl call, the server probe, and the database's wait for a lock are clamped
 to what remains of `SESSION_BUDGET_S` (in `src/store_report.py`), so a hook that runs it
 should give it a `timeout` above that budget.
 A launchctl call also gets launchd_agent's shorter `SESSION_CALL_TIMEOUT_S`, so one that hangs
 leaves time to ask the next, and an agent it gave no answer about reads `was not checked`.
 The server is always really asked, for at least `FIRST_TRY_FLOOR_S` even on a spent budget, so
-a dead one is never taken for a slow one. When git is too slow to check the config, that reads
-`was not checked` too, and the checks after it go on with the values the file states.
+a dead one is never taken for a slow one.
 The database read itself, once the database is open, is not bounded: its queries over a
 large store could outlast the budget, and the hook's own timeout is then what stops it.
 
 **The JSON form.** `status --json` prints the same report as exactly one JSON object on
 one line, for a program (the Listensmith Monitor) rather than a person, and exits with
 the text form's code. `report_json` in `src/store_report.py` builds it for every
-listensmith role, so the relay and linernotes print the same shape. Its launchctl and git
+listensmith role, so the relay and linernotes print the same shape. Its launchctl
 calls, server probe, and database wait share one budget, `JSON_BUDGET_S` in
 `src/store_report.py`, under the Monitor's 60-second limit on a status command. No call may
 starve a later one: each launchctl call takes at most `BUDGETED_CALL_TIMEOUT_S`, and with every
-call at its limit (two git calls of 5 s, two launchctl calls of 10 s, the probe's 2, 4, and
-8 s, and 2 s for the database) the sum is 46 s of the 48:
+call at its limit (two launchctl calls of 10 s, the probe's 2, 4, and
+8 s, and 2 s for the database) the sum is 36 s of the 48:
 
 ```json
 {"format": 1, "tool": "store", "exit_code": 1, "verdict": "needs attention",

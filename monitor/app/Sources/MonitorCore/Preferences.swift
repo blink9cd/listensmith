@@ -6,7 +6,7 @@ public struct MonitorPreferences: Equatable, Sendable {
   /// controls in the menu, and global hotkeys enabled.
   public static let defaults = MonitorPreferences(
     showBarLine: false, showMenuLyrics: true, showLyricsTiming: true, globalHotkeys: true,
-    showFloatingStrip: false)
+    showFloatingStrip: false, keepInDock: true)
 
   /// Whether the current lyric line shows in the menu bar.
   public var showBarLine: Bool
@@ -18,17 +18,20 @@ public struct MonitorPreferences: Equatable, Sendable {
   public var globalHotkeys: Bool
   /// Whether the floating desktop lyrics strip shows while a song with timed lyrics plays.
   public var showFloatingStrip: Bool
+  /// Whether Monitor stays visible in the macOS Dock when all windows are closed.
+  public var keepInDock: Bool
 
-  /// Preferences from their five switches.
+  /// Preferences from their six switches.
   public init(
     showBarLine: Bool, showMenuLyrics: Bool, showLyricsTiming: Bool = true,
-    globalHotkeys: Bool = true, showFloatingStrip: Bool = false
+    globalHotkeys: Bool = true, showFloatingStrip: Bool = false, keepInDock: Bool = true
   ) {
     self.showBarLine = showBarLine
     self.showMenuLyrics = showMenuLyrics
     self.showLyricsTiming = showLyricsTiming
     self.globalHotkeys = globalHotkeys
     self.showFloatingStrip = showFloatingStrip
+    self.keepInDock = keepInDock
   }
 }
 
@@ -42,8 +45,10 @@ public enum PreferencesText {
   public static let showLyricsTiming = "Show lyrics timing controls"
   /// The switch for system-wide keyboard shortcuts.
   public static let globalHotkeys = "Global hotkeys"
-  /// The switch for the floating desktop lyrics strip (item 49).
+  /// The switch for the floating desktop lyrics strip.
   public static let showFloatingStrip = "Show floating lyrics strip"
+  /// The switch for keeping Monitor visible in the Dock when all windows are closed.
+  public static let keepInDock = "Keep in Dock"
 }
 
 /// Where the preferences are kept: UserDefaults in the live layer, a dictionary in tests.
@@ -68,6 +73,8 @@ public enum PreferenceKey {
   public static let globalHotkeys = "globalHotkeysEnabled"
   /// The key of the floating desktop lyrics strip switch.
   public static let showFloatingStrip = "showFloatingLyricsStrip"
+  /// The key of the Keep in Dock switch.
+  public static let keepInDock = "keepInDock"
 }
 
 /// The preferences as read from a store, kept current as the switches are flipped.
@@ -93,7 +100,8 @@ public final class PreferencesBook {
       globalHotkeys: store.bool(forKey: PreferenceKey.globalHotkeys)
         ?? defaults.globalHotkeys,
       showFloatingStrip: store.bool(forKey: PreferenceKey.showFloatingStrip)
-        ?? defaults.showFloatingStrip)
+        ?? defaults.showFloatingStrip,
+      keepInDock: store.bool(forKey: PreferenceKey.keepInDock) ?? defaults.keepInDock)
   }
 
   /// Turn the menu-bar lyric line on or off.
@@ -119,6 +127,11 @@ public final class PreferencesBook {
   /// Turn the floating desktop lyrics strip on or off.
   public func setShowFloatingStrip(_ value: Bool) {
     update(\.showFloatingStrip, to: value, key: PreferenceKey.showFloatingStrip)
+  }
+
+  /// Turn Keep in Dock on or off.
+  public func setKeepInDock(_ value: Bool) {
+    update(\.keepInDock, to: value, key: PreferenceKey.keepInDock)
   }
 
   /// Write `value` to `key` and the switch at `path`, telling the listener; a value equal to

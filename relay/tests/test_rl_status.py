@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from collections.abc import Sequence
+from datetime import datetime
 from unittest import mock
 
 import _rl_fixtures  # noqa: F401 - the tripwire, and src/ on sys.path
@@ -49,6 +50,11 @@ class StatusTestCase(unittest.TestCase):
         plist.write_bytes(rl_agents.plist_bytes(self.kit.host))
         self.kit.launchd.loaded.add(rl_agents.LABEL)
         rl_app.install_app(self.kit.host)
+        fetch_patch = mock.patch.object(
+            rl_status, "fetch_now", return_value=(rl_status.Answer.SILENT, None)
+        )
+        fetch_patch.start()
+        self.addCleanup(fetch_patch.stop)
 
     def gather(self) -> rl_status.StatusReport:
         return rl_status.gather(self.kit.host)
@@ -96,12 +102,12 @@ class ExitCodeTest(StatusTestCase):
         report = self.gather()
         self.assertEqual(report.exit_code, 1)
         self.assertIn("1 of 1 music roots is missing", report.reasons[0].text)
-        self.assertIn(("$HOME/Music/Albums", "missing"), report.rows)
+        self.assertIn(("music root", "$HOME/Music/Albums (missing)"), report.rows)
 
     def test_a_root_row_writes_the_home_as_home(self) -> None:
-        rows = dict(self.gather().rows)
-        self.assertEqual(rows["$HOME/Music/Albums"], "present")
-        self.assertNotIn(str(self.home), "".join(rows))
+        rows = self.gather().rows
+        self.assertIn(("music root", "$HOME/Music/Albums (present)"), rows)
+        self.assertNotIn(str(self.home), "".join(value for _label, value in rows))
 
     def test_an_unreadable_token_is_1_with_the_home_redacted(self) -> None:
         store_token.token_path(self.home).chmod(0o644)
@@ -367,8 +373,8 @@ class FrameTest(StatusTestCase):
 
     def test_the_home_is_written_as_the_shared_token(self) -> None:
         with mock.patch.object(store_report, "HOME_TOKEN", "~"):
-            rows = dict(self.gather().rows)
-        self.assertEqual(rows["~/Music/Albums"], "present")
+            rows = self.gather().rows
+        self.assertIn(("music root", "~/Music/Albums (present)"), rows)
 
     def test_the_budget_is_the_shared_one(self) -> None:
         real = store_report.budgeted
@@ -378,6 +384,59 @@ class FrameTest(StatusTestCase):
 
     def test_the_report_is_the_shared_kind(self) -> None:
         self.assertIsInstance(self.gather(), store_report.StatusReport)
+
+
+class ClientsRowTest(StatusTestCase):
+    """The optional `clients` row from probing the live loopback relay."""
+
+    def test_reachable_relay_with_empty_clients_shows_none_yet(self) -> None:
+        with mock.patch.object(
+            rl_status,
+            "fetch_now",
+            return_value=(
+                rl_status.Answer.RELAY,
+                {"state": "idle", "clients_seen": {}},
+            ),
+        ):
+            rows = dict(self.gather().rows)
+        self.assertEqual(rows["clients"], "none yet")
+
+    def test_reachable_relay_with_clients_formats_them_newest_first(self) -> None:
+        with mock.patch.object(
+            rl_status,
+            "fetch_now",
+            return_value=(
+                rl_status.Answer.RELAY,
+                {
+                    "state": "playing",
+                    "clients_seen": {
+                        "listensmith-ytm-chrome": 1793000200,
+                        "scrobbler": 1793000100,
+                    },
+                },
+            ),
+        ):
+            rows = dict(self.gather().rows)
+        self.assertTrue(rows["clients"].startswith("listensmith-ytm-chrome (20"))
+        self.assertIn(", scrobbler (20", rows["clients"])
+
+    def test_reachable_relay_without_clients_seen_omits_clients_row(self) -> None:
+        with mock.patch.object(
+            rl_status,
+            "fetch_now",
+            return_value=(rl_status.Answer.RELAY, {"state": "idle"}),
+        ):
+            rows = dict(self.gather().rows)
+        self.assertNotIn("clients", rows)
+
+    def test_spent_budget_omits_clients_row_without_probing(self) -> None:
+        spent = store_report.Budget(lambda: 100.0, 0.0)
+        with mock.patch.object(rl_status, "fetch_now") as fetch_now:
+            result = rl_status.clients_row(
+                self.port, spent, datetime.now().astimezone()
+            )
+        self.assertIsNone(result)
+        fetch_now.assert_not_called()
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's direct entry point

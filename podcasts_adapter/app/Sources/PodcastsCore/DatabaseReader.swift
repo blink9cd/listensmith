@@ -67,29 +67,19 @@ extension PodcastsDatabaseReading {
 /// handle), falls back to copying `MTLibrary.sqlite*` into a private temporary directory, reading
 /// from the copy, and removing the temporary directory immediately.
 public struct SQLitePodcastsReader: PodcastsDatabaseReading {
-  private static let privateFolderMode: Int = 0o700
-  private static let permissionDeniedErrors: Set<Int32> = [EACCES, EPERM]
+  /// Default cumulative size cap (512 MiB) when copying `MTLibrary.sqlite` and its companions
+  /// into a private temporary directory for missing-`-shm` WAL recovery.
+  public static let defaultMaxTempCopyBytes: Int64 = 512 * 1024 * 1024
+  private static let privateFileMode: mode_t = 0o600
+  private static let copyChunkBytes = 64 * 1024
+  internal static let permissionDeniedErrors: Set<Int32> = [EACCES, EPERM]
   private static let pinnedQuery = """
     SELECT
-      e.ZUUID,
-      e.ZSTORETRACKID,
-      e.ZGUID,
-      e.ZTITLE,
-      p.ZTITLE,
-      p.ZAUTHOR,
-      m.ZDURATION,
-      e.ZPLAYHEAD,
-      e.ZPLAYSTATE,
-      e.ZPLAYCOUNT,
-      e.ZPLAYSTATEMANUALLYSET,
-      e.ZLASTDATEPLAYED,
-      e.ZARTWORKTEMPLATEURL,
-      p.ZIMAGEURL,
-      d.ZPLAINTEXT,
-      d.ZTEXT,
-      p.ZITEMDESCRIPTION,
-      m.ZTRANSCRIPTIDENTIFIER,
-      s.ZPLAYBACKRATE
+      e.ZUUID, e.ZSTORETRACKID, e.ZGUID, e.ZTITLE,
+      p.ZTITLE, p.ZAUTHOR, m.ZDURATION, e.ZPLAYHEAD,
+      e.ZPLAYSTATE, e.ZPLAYCOUNT, e.ZPLAYSTATEMANUALLYSET, e.ZLASTDATEPLAYED,
+      e.ZARTWORKTEMPLATEURL, p.ZIMAGEURL, d.ZPLAINTEXT, d.ZTEXT,
+      p.ZITEMDESCRIPTION, m.ZTRANSCRIPTIDENTIFIER, s.ZPLAYBACKRATE
     FROM ZMTEPISODE e
     LEFT JOIN ZMTPODCAST p ON e.ZPODCAST = p.Z_PK
     LEFT JOIN ZMTMEDIAENCLOSURE m ON e.ZCURRENTMEDIAENCLOSURE = m.Z_PK
@@ -102,15 +92,18 @@ public struct SQLitePodcastsReader: PodcastsDatabaseReading {
   public let databaseURL: URL
   public let busyTimeoutMs: Int32
   public let tempRoot: URL
+  public let maxTempCopyBytes: Int64
 
   public init(
     databaseURL: URL,
     busyTimeoutMs: Int32 = 1000,
-    tempRoot: URL = FileManager.default.temporaryDirectory
+    tempRoot: URL = FileManager.default.temporaryDirectory,
+    maxTempCopyBytes: Int64 = SQLitePodcastsReader.defaultMaxTempCopyBytes
   ) {
     self.databaseURL = databaseURL
     self.busyTimeoutMs = busyTimeoutMs
     self.tempRoot = tempRoot
+    self.maxTempCopyBytes = maxTempCopyBytes
   }
 
   /// Probes the database and `-wal` files with `stat()` for cheap change detection.
@@ -174,26 +167,31 @@ public struct SQLitePodcastsReader: PodcastsDatabaseReading {
 
   private func readViaTempCopy() throws -> EpisodeReadResult {
     let tempDir = tempRoot.appendingPathComponent(
-      "podcasts-wal-fallback-\(UUID().uuidString)",
-      isDirectory: true
+      "podcasts-wal-fallback-\(UUID().uuidString)", isDirectory: true)
+    let tempDirFD = try AtomicWrite.openPrivateDirectory(
+      tempDir,
+      makeError: { _, code in
+        DatabaseAccessError.sqliteError(code, String(cString: strerror(code)))
+      }
     )
-    try FileManager.default.createDirectory(
-      at: tempDir,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: Self.privateFolderMode]
-    )
-    defer { try? FileManager.default.removeItem(at: tempDir) }
+    defer {
+      _ = close(tempDirFD)
+      try? FileManager.default.removeItem(at: tempDir)
+    }
 
     let baseName = databaseURL.lastPathComponent
     let copiedDB = tempDir.appendingPathComponent(baseName)
-    try FileManager.default.copyItem(at: databaseURL, to: copiedDB)
+    var remainingBudget = maxTempCopyBytes
+    try Self.copyRegularFileBounded(
+      fromPath: databaseURL.path, intoDirFD: tempDirFD,
+      destName: baseName, required: true, remainingBudget: &remainingBudget
+    )
 
     for suffix in ["-wal", "-shm"] {
-      let companionSrc = URL(fileURLWithPath: databaseURL.path + suffix)
-      if FileManager.default.fileExists(atPath: companionSrc.path) {
-        let companionDst = tempDir.appendingPathComponent(baseName + suffix)
-        try FileManager.default.copyItem(at: companionSrc, to: companionDst)
-      }
+      try Self.copyRegularFileBounded(
+        fromPath: databaseURL.path + suffix, intoDirFD: tempDirFD,
+        destName: baseName + suffix, required: false, remainingBudget: &remainingBudget
+      )
     }
 
     // Open the private copy read-write so SQLite can create -shm and read uncommitted -wal frames.
@@ -207,7 +205,106 @@ public struct SQLitePodcastsReader: PodcastsDatabaseReading {
       throw DatabaseAccessError.sqliteError(openRC, message)
     }
     sqlite3_busy_timeout(handle, busyTimeoutMs)
+    try Self.verifyQuickCheck(on: handle)
     return try Self.executePinnedQuery(on: handle)
+  }
+
+  private static func copyRegularFileBounded(
+    fromPath srcPath: String, intoDirFD dirFD: Int32, destName: String,
+    required: Bool, remainingBudget: inout Int64
+  ) throws {
+    let srcFD = open(srcPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    if srcFD < 0 {
+      let err = errno
+      if err == ENOENT {
+        guard !required
+        else {  // coverage: ignore: TOCTOU race after statSignature
+          throw DatabaseAccessError.notFound
+        }
+        return
+      }
+      guard !permissionDeniedErrors.contains(err)
+      else {  // coverage: ignore: TOCTOU race after isPermissionDenied
+        throw DatabaseAccessError.permissionDenied
+      }
+      throw DatabaseAccessError.sqliteError(err, String(cString: strerror(err)))
+    }
+    defer { _ = close(srcFD) }
+
+    var info = stat()
+    guard fstat(srcFD, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+      throw DatabaseAccessError.sqliteError(EINVAL, "database file is not a regular file")
+    }
+
+    let dstFlags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
+    let dstFD = openat(dirFD, destName, dstFlags, privateFileMode)
+    guard dstFD >= 0 else {  // coverage: ignore: temp file creation failure
+      throw DatabaseAccessError.sqliteError(errno, String(cString: strerror(errno)))
+    }
+    defer { _ = close(dstFD) }
+
+    try copyBoundedChunks(from: srcFD, to: dstFD, remainingBudget: &remainingBudget)
+  }
+
+  private static func copyBoundedChunks(
+    from srcFD: Int32, to dstFD: Int32, remainingBudget: inout Int64
+  ) throws {
+    var buffer = [UInt8](repeating: 0, count: copyChunkBytes)
+    while true {
+      let count = read(srcFD, &buffer, buffer.count)
+      guard count >= 0
+      else {  // coverage: ignore: OS read failure unreachable without fault injection
+        guard errno != EINTR
+        else {  // coverage: ignore: EINTR retry unreachable without syscall injection
+          continue
+        }  // coverage: ignore: OS read failure unreachable without fault injection
+        throw DatabaseAccessError.sqliteError(errno, String(cString: strerror(errno)))
+      }
+      if count == 0 { break }
+      if Int64(count) > remainingBudget {
+        throw DatabaseAccessError.sqliteError(EFBIG, "database exceeds temp copy size cap")
+      }
+      remainingBudget -= Int64(count)
+      var offset = 0
+      while offset < count {
+        let written = buffer.withUnsafeBytes { raw in
+          write(dstFD, raw.baseAddress!.advanced(by: offset), count - offset)
+        }
+        guard written >= 0
+        else {  // coverage: ignore: OS write failure unreachable without fault injection
+          guard errno != EINTR
+          else {  // coverage: ignore: EINTR retry unreachable without syscall injection
+            continue
+          }  // coverage: ignore: OS write failure unreachable without fault injection
+          throw DatabaseAccessError.sqliteError(errno, String(cString: strerror(errno)))
+        }
+        offset += written
+      }
+    }
+  }
+
+  internal static func verifyQuickCheck(on database: OpaquePointer) throws {
+    var stmt: OpaquePointer?
+    let prepareRC = sqlite3_prepare_v2(database, "PRAGMA quick_check(1);", -1, &stmt, nil)
+    guard prepareRC == SQLITE_OK, let statement = stmt else {
+      let message = String(cString: sqlite3_errmsg(database))
+      throw DatabaseAccessError.sqliteError(prepareRC, message)
+    }
+    defer { sqlite3_finalize(statement) }
+
+    let stepRC = sqlite3_step(statement)
+    guard stepRC == SQLITE_ROW, let result = optionalText(statement, index: 0), result == "ok"
+    else {
+      let detail: String
+      if stepRC == SQLITE_ROW {
+        detail =
+          optionalText(statement, index: 0)
+          ?? "corrupt"  // coverage: ignore: PRAGMA quick_check text row is non-null
+      } else {
+        detail = String(cString: sqlite3_errmsg(database))
+      }
+      throw DatabaseAccessError.sqliteError(SQLITE_CORRUPT, "integrity check failed: \(detail)")
+    }
   }
 
   private static func executePinnedQuery(on database: OpaquePointer) throws -> EpisodeReadResult {
@@ -290,107 +387,5 @@ extension SQLitePodcastsReader {
       transcriptIdentifier: transcriptIdentifier,
       playbackRate: playbackRate
     )
-  }
-
-  fileprivate static func optionalText(_ stmt: OpaquePointer, index: Int32) -> String? {
-    guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
-      let cString = sqlite3_column_text(stmt, index)
-    else {
-      return nil
-    }
-    return String(cString: cString)
-  }
-
-  fileprivate static func nonEmptyText(_ stmt: OpaquePointer, index: Int32) -> String? {
-    guard let text = optionalText(stmt, index: index), !text.isEmpty else {
-      return nil
-    }
-    return text
-  }
-
-  fileprivate static func optionalInt64(_ stmt: OpaquePointer, index: Int32) -> Int64? {
-    guard sqlite3_column_type(stmt, index) != SQLITE_NULL else {
-      return nil
-    }
-    return sqlite3_column_int64(stmt, index)
-  }
-
-  fileprivate static func optionalDouble(_ stmt: OpaquePointer, index: Int32) -> Double? {
-    let colType = sqlite3_column_type(stmt, index)
-    guard colType == SQLITE_FLOAT || colType == SQLITE_INTEGER else { return nil }
-    let value = sqlite3_column_double(stmt, index)
-    return (value.isFinite && abs(value) <= 1e15) ? value : nil
-  }
-
-  fileprivate static func sqliteReadOnlyURI(for path: String) -> String {
-    let encoded =
-      path
-      .replacingOccurrences(of: "%", with: "%25")
-      .replacingOccurrences(of: "?", with: "%3F")
-      .replacingOccurrences(of: "#", with: "%23")
-    return "file:\(encoded)?mode=ro"
-  }
-
-  fileprivate static func needsMissingShmFallback(for dbURL: URL) -> Bool {
-    let fileManager = FileManager.default
-    let walExists = fileManager.fileExists(atPath: dbURL.path + "-wal")
-    let shmExists = fileManager.fileExists(atPath: dbURL.path + "-shm")
-    return walExists && !shmExists
-  }
-
-  /// Returns true when a SQLite error code signals OS or TCC authorization denial.
-  internal static func isAuthorizationError(code: Int32) -> Bool {
-    let primary = code & 0xFF
-    return primary == SQLITE_AUTH || primary == SQLITE_PERM
-  }
-
-  fileprivate static func canOpenReadOnly(at path: String) -> Int32? {
-    let fileDescriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-    if fileDescriptor >= 0 {
-      close(fileDescriptor)
-      return nil
-    }
-    return errno
-  }
-
-  fileprivate static func isPermissionDenied(at path: String) -> Bool {
-    if let err = canOpenReadOnly(at: path) {
-      return permissionDeniedErrors.contains(err)
-    }
-    let walPath = path + "-wal"
-    if access(walPath, F_OK) == 0, let walErr = canOpenReadOnly(at: walPath) {
-      return permissionDeniedErrors.contains(walErr)
-    }
-    return false
-  }
-
-  fileprivate static func statFile(at path: String, required: Bool) throws -> FileStat? {
-    var info = stat()
-    if stat(path, &info) == 0 {
-      #if canImport(Darwin)
-        let mtimeSec = Int64(info.st_mtimespec.tv_sec)
-        let mtimeNsec = Int64(info.st_mtimespec.tv_nsec)
-      #else
-        let mtimeSec = Int64(info.st_mtim.tv_sec)
-        let mtimeNsec = Int64(info.st_mtim.tv_nsec)
-      #endif
-      return FileStat(
-        size: Int64(info.st_size),
-        mtimeSeconds: mtimeSec,
-        mtimeNanoseconds: mtimeNsec
-      )
-    }
-
-    let err = errno
-    if err == EACCES || err == EPERM {
-      throw DatabaseAccessError.permissionDenied
-    }
-    if err == ENOENT || err == ENOTDIR {
-      if required {
-        throw DatabaseAccessError.notFound
-      }
-      return nil
-    }
-    throw DatabaseAccessError.sqliteError(err, String(cString: strerror(err)))
   }
 }

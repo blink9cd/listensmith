@@ -25,6 +25,6 @@ python smoke/smoke_chromium.py
 
 ### Exit Codes
 
-- `0`: smoke test passed and all captured `playing_now` and `single` records validated against `contract/contract.py`.
+- `0`: smoke test passed and all captured `playing_now` and `single` records validated against the ListenSmith contract validator (`../contract/contract.py`).
 - `1`: an extension behavior or contract validation assertion failed.
 - `2`: missing prerequisites (Playwright/Chromium or extension directory) or invalid arguments.

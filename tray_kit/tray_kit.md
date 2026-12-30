@@ -52,6 +52,12 @@ file, so a tool joins the tray by writing those files rather than by shipping tr
   one, which passes `--settings <path>`, and accepts only a full path on a drive.
 - `DisplayTextSanitizer`: strips C0, DEL, C1, and Unicode bidirectional control characters and
   bounds display string lengths for WPF menus, tooltips, and flyout banners.
+- `PageAppSecretParser`, `PageAppSecretFormat`, `PageAppSecretSpec`, and `TomlKeyUpdater`:
+  strict parsing and atomic rendering for standalone PageApp `secrets` in `raw`, `env`, and
+  `toml_key` (section + key, preserving unrelated sections and comments) formats.
+- `PageAppDropPaths` and `PageAppSingleInstance`: pure validation of drag-and-drop local
+  file/folder paths and user-scoped named-pipe protocol helpers for single-instance
+  `--focus-job` activation.
 
 `TrayKit.Shell` (`net10.0-windows`, `UseWPF`, `EnableWindowsTargeting`) is the thin WPF tray
 shell that delegates all decisions to `TrayKit.Core`:
@@ -62,7 +68,9 @@ shell that delegates all decisions to `TrayKit.Core`:
   When the Start menu starts it, with `--open <path>`, it opens the tray through its scheduled
   task and exits (`tray_contract.md`, *Opening the tray from the Start menu*). Launching with
   `--page-app <page-app.json> <web_root>` opens `PageAppWindow` standalone without starting a
-  tray icon.
+  tray icon; passing `--focus-job <job_id>` forwards activation to an already-running instance
+  via `PageAppInstanceServer` (a user-scoped named pipe) or opens a fresh window focused on
+  that job.
 - `MenuText.cs`: builds the menu items whose words come from a tool. Long text wraps, and an
   underscore is shown, not taken as an access key.
 - `SettingsFile.cs`: reads `settings.json` through `NativeFileOpener` and `SettingsReader`.
@@ -95,6 +103,12 @@ shell that delegates all decisions to `TrayKit.Core`:
 - `CommandRunner.cs`: runs a configured executable and argument list out of process with
   `UseShellExecute = false`, `CreateNoWindow = true`, a safe `WorkingDirectory`, and a per-call
   timeout.
+- `PageAppNativeHandler.cs`, `PageAppSecretActions.cs`, `PageAppBridgeEvents.cs`, and
+  `PageAppInstanceServer.cs`: native WebView2 bridge for standalone `PageAppWindow` apps,
+  supporting `choose-file` (with optional `multiple` multi-select returning `paths` and
+  `initial_dir`), `toml_key` secret status/update/removal via `TomlKeyUpdater`,
+  `postDroppedFiles` emitting `file-dropped` and `drop-rejected` host events for WPF
+  drag-and-drop, and single-instance `--focus-job` forwarding into `focus-job` UI events.
 
 ### Pinned NuGet packages
 

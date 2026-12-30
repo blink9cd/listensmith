@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
@@ -19,19 +20,23 @@ public static class PageAppSettingsReader
     private const int MaxOpenFileExtensions = 16;
     private const int MinExtensionLength = 2;
     private const int MaxExtensionLength = 17;
-    private const int MaxSecrets = 16;
-    private const int MaxSecretIdLength = 32;
-    private const int MaxSecretLabelLength = 80;
-    private const int MaxSecretHelpLength = 400;
-    private const int MaxSecretEnvKeyLength = 64;
-    private const int SecretModeReadWrite = 384;
-    private const int SecretModeReadOnly = 256;
     private const string PythonPlaceholder = "{python}";
     private const string RequestPlaceholder = "{request}";
 
     private static readonly FrozenSet<string> BlockedExtensions = FrozenSet.ToFrozenSet(
         [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".com", ".scr", ".py", ".sh", ".jar"],
         StringComparer.Ordinal);
+
+    private static readonly SearchValues<char> ReservedDisplayNameChars =
+        SearchValues.Create("<>:\"/\\|?*");
+
+    private static readonly FrozenSet<string> ReservedWindowsDevices = FrozenSet.ToFrozenSet(
+        [
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ],
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads and validates a <c>page-app.json</c> payload from <paramref name="stream"/>.
@@ -104,7 +109,7 @@ public static class PageAppSettingsReader
             return Fail("Page app doctor_action must be null or a configured action key.");
         }
 
-        if (!TryParseOptionalSecrets(root, out List<PageAppSecretSpec> secrets))
+        if (!PageAppSecretParser.TryParseOptionalSecrets(root, out List<PageAppSecretSpec> secrets))
         {
             return Fail("Page app secrets must be an array of up to 16 valid secret specifications.");
         }
@@ -273,145 +278,6 @@ public static class PageAppSettingsReader
         return true;
     }
 
-    private static bool TryParseOptionalSecrets(JsonElement root, out List<PageAppSecretSpec> secrets)
-    {
-        secrets = new List<PageAppSecretSpec>();
-        if (!root.TryGetProperty("secrets", out JsonElement secretsElement))
-        {
-            return true;
-        }
-
-        if (secretsElement.ValueKind != JsonValueKind.Array)
-        {
-            return false;
-        }
-
-        HashSet<string> seenIds = new HashSet<string>(StringComparer.Ordinal);
-        HashSet<string> seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (JsonElement item in secretsElement.EnumerateArray())
-        {
-            if (secrets.Count == MaxSecrets
-                || !TryParseSecretSpec(item, out PageAppSecretSpec? spec)
-                || !seenIds.Add(spec!.Id)
-                || !seenTargets.Add(spec.Target))
-            {
-                return false;
-            }
-
-            secrets.Add(spec);
-        }
-
-        return true;
-    }
-
-    private static bool TryParseSecretSpec(JsonElement element, out PageAppSecretSpec? spec)
-    {
-        spec = null;
-        if (element.ValueKind != JsonValueKind.Object
-            || !StreamJsonHelper.TryGetRequiredString(element, "id", out string id)
-            || !IsValidSecretId(id)
-            || !StreamJsonHelper.TryGetRequiredString(element, "label", out string label)
-            || !IsValidSecretLabel(label)
-            || !TryParseOptionalSecretHelp(element, out string help)
-            || !StreamJsonHelper.TryGetRequiredString(element, "target", out string target)
-            || !PageAppSecretPath.TryParseTargetSegments(target, out _)
-            || !TryParseOptionalEnvKey(element, out string? envKey)
-            || !TryParseOptionalSecretMode(element, out int mode))
-        {
-            return false;
-        }
-
-        spec = new PageAppSecretSpec(id, label, help, target, envKey, mode);
-        return true;
-    }
-
-    private static bool TryParseOptionalSecretHelp(JsonElement element, out string help)
-    {
-        help = string.Empty;
-        if (!element.TryGetProperty("help", out JsonElement helpElement))
-        {
-            return true;
-        }
-
-        if (helpElement.ValueKind != JsonValueKind.String)
-        {
-            return false;
-        }
-
-        string candidate = helpElement.GetString()!;
-        if (candidate.Length > MaxSecretHelpLength
-            || DisplayTextSanitizer.ContainsUnsafeControl(candidate.Replace("\n", string.Empty, StringComparison.Ordinal)))
-        {
-            return false;
-        }
-
-        help = candidate;
-        return true;
-    }
-
-    private static bool TryParseOptionalEnvKey(JsonElement element, out string? envKey)
-    {
-        envKey = null;
-        if (!element.TryGetProperty("env_key", out JsonElement envKeyElement)
-            || envKeyElement.ValueKind == JsonValueKind.Null)
-        {
-            return true;
-        }
-
-        if (envKeyElement.ValueKind != JsonValueKind.String)
-        {
-            return false;
-        }
-
-        string candidate = envKeyElement.GetString()!;
-        if (!IsValidEnvKey(candidate))
-        {
-            return false;
-        }
-
-        envKey = candidate;
-        return true;
-    }
-
-    private static bool TryParseOptionalSecretMode(JsonElement element, out int mode)
-    {
-        mode = SecretModeReadWrite;
-        if (!element.TryGetProperty("mode", out JsonElement modeElement))
-        {
-            return true;
-        }
-
-        return StreamJsonHelper.TryGetStrictInt32(modeElement, out mode)
-            && (mode == SecretModeReadWrite || mode == SecretModeReadOnly);
-    }
-
-    private static bool IsValidSecretId(string value) =>
-        value.Length > 0 && value.Length <= MaxSecretIdLength && IsLowerSlugBody(value);
-
-    private static bool IsValidSecretLabel(string value) =>
-        !string.IsNullOrWhiteSpace(value)
-        && value.Length <= MaxSecretLabelLength
-        && !DisplayTextSanitizer.ContainsUnsafeControl(value);
-
-    private static bool IsValidEnvKey(string value)
-    {
-        if (value.Length == 0 || value.Length > MaxSecretEnvKeyLength || !char.IsAsciiLetterUpper(value[0]))
-        {
-            return false;
-        }
-
-        for (int i = 1; i < value.Length; i++)
-        {
-            char ch = value[i];
-            if (!char.IsAsciiLetterUpper(ch) && !char.IsAsciiDigit(ch) && ch != '_')
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     private static bool IsValidAppName(string value)
     {
         if (value.Length < MinNameLength || value.Length > MaxSlugLength)
@@ -453,11 +319,19 @@ public static class PageAppSettingsReader
 
     private static bool IsValidDisplayName(string value)
     {
-        return !string.IsNullOrWhiteSpace(value)
-            && value.Length <= MaxDisplayNameLength
-            && value[0] != '.'
-            && !value.Contains('/', StringComparison.Ordinal)
-            && !DisplayTextSanitizer.ContainsUnsafeControl(value);
+        if (string.IsNullOrWhiteSpace(value)
+            || value.Length > MaxDisplayNameLength
+            || value[0] == '.'
+            || value[^1] is '.' or ' '
+            || value.AsSpan().IndexOfAny(ReservedDisplayNameChars) >= 0
+            || DisplayTextSanitizer.ContainsUnsafeControl(value))
+        {
+            return false;
+        }
+
+        int dotIndex = value.IndexOf('.', StringComparison.Ordinal);
+        string stem = dotIndex >= 0 ? value[..dotIndex] : value;
+        return !ReservedWindowsDevices.Contains(stem);
     }
 
     private static bool IsValidSafeExtension(string value)

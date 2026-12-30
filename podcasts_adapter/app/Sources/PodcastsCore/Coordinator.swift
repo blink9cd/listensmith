@@ -52,6 +52,7 @@ public final class PodcastsCoordinator {
   internal var lastAlignmentResult: TranscriptAlignmentResult?
   private var databaseError: String?
   private var persistenceError: String?
+  private var watermarkCorrupt = false
 
   /// Whether the coordinator is running.
   public private(set) var running = false
@@ -102,8 +103,15 @@ public final class PodcastsCoordinator {
     if let engine {
       self.engine = engine
     } else {
-      let loaded = try? watermarkStore.load()
-      self.engine = Engine(watermark: loaded)
+      do {
+        let loaded = try watermarkStore.load()
+        self.engine = Engine(watermark: loaded)
+      } catch {
+        self.engine = Engine(watermark: nil)
+        self.watermarkCorrupt = true
+        self.persistenceError = "watermark corrupt or unreadable"
+        onLog?("failed to load watermark.json; refusing to overwrite: \(error)")
+      }
     }
   }
 
@@ -121,6 +129,11 @@ public final class PodcastsCoordinator {
   public func tick(now: Date = Date()) -> Bool {
     running = true
 
+    if watermarkCorrupt {
+      persistStatus(at: now)
+      return false
+    }
+
     let signature: FileSignature
     do {
       signature = try reader.statSignature()
@@ -134,19 +147,7 @@ public final class PodcastsCoordinator {
     databaseError = nil
 
     if let previous = lastSignature, previous == signature, engine.hasBaseline {
-      let priorEngine = engine
-      let output = engine.checkTimers(at: now)
-      let applied = apply(output)
-      if applied {
-        pollWidgetPauseIfNeeded(at: now)
-        if engine.activeSession != nil {
-          applyTranscriptModeChangeIfNeeded()
-        }
-      } else {
-        engine = priorEngine
-      }
-      persistStatus(at: now)
-      return applied && !output.closedPlays.isEmpty
+      return tickUnchangedSignature(at: now)
     }
 
     let readResult: EpisodeReadResult
@@ -170,6 +171,22 @@ public final class PodcastsCoordinator {
       }
     } else {
       // Restore full engine state (watermark, activeSession, lastPollAt) so next tick retries.
+      engine = priorEngine
+    }
+    persistStatus(at: now)
+    return applied && !output.closedPlays.isEmpty
+  }
+
+  private func tickUnchangedSignature(at now: Date) -> Bool {
+    let priorEngine = engine
+    let output = engine.checkTimers(at: now)
+    let applied = apply(output)
+    if applied {
+      pollWidgetPauseIfNeeded(at: now)
+      if engine.activeSession != nil {
+        applyTranscriptModeChangeIfNeeded()
+      }
+    } else {
       engine = priorEngine
     }
     persistStatus(at: now)

@@ -21,8 +21,19 @@ export const DISPLAY_KEY = "listensmith.live.display";
  */
 
 /**
+ * Media filter mode for live display and recent history.
+ * @typedef {"both" | "music" | "podcasts"} MediaFilter
+ */
+
+/**
+ * Valid media filter values, in panel order.
+ * @type {readonly MediaFilter[]}
+ */
+export const MEDIA_FILTERS = Object.freeze(["both", "music", "podcasts"]);
+
+/**
  * Per-device visual display preferences.
- * @typedef {{ adaptiveColor: boolean, ambientBackdrop: boolean, vinylSleeve: boolean, karaokeFill: boolean, focusLyrics: boolean, visualStats: boolean }} DisplayPrefs
+ * @typedef {{ adaptiveColor: boolean, ambientBackdrop: boolean, vinylSleeve: boolean, karaokeFill: boolean, focusLyrics: boolean, visualStats: boolean, mediaFilter: MediaFilter }} DisplayPrefs
  */
 
 /**
@@ -36,6 +47,7 @@ export const DEFAULT_DISPLAY_PREFS = Object.freeze({
   karaokeFill: false,
   focusLyrics: false,
   visualStats: true,
+  mediaFilter: "both",
 });
 
 /**
@@ -136,6 +148,12 @@ export function readDisplayPrefs(storage) {
         typeof parsed.visualStats === "boolean"
           ? parsed.visualStats
           : DEFAULT_DISPLAY_PREFS.visualStats,
+      mediaFilter:
+        parsed.mediaFilter === "both" ||
+        parsed.mediaFilter === "music" ||
+        parsed.mediaFilter === "podcasts"
+          ? parsed.mediaFilter
+          : DEFAULT_DISPLAY_PREFS.mediaFilter,
     };
   } catch {
     // Refused or garbled: the defaults stand.
@@ -160,6 +178,7 @@ export function writeDisplayPrefs(storage, prefs) {
         karaokeFill: prefs.karaokeFill,
         focusLyrics: prefs.focusLyrics,
         visualStats: prefs.visualStats,
+        mediaFilter: prefs.mediaFilter,
       }),
     );
     return storage !== null;

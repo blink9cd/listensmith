@@ -227,12 +227,47 @@ internal sealed class PageAppBackendRunner
 
     private static async Task<string?> ReadStderrTailAsync(StreamReader reader)
     {
+        const int chunkSize = 1024;
+        const int maxBufferedChars = 4096;
+        char[] chunk = new char[chunkSize];
+        StringBuilder currentLine = new StringBuilder();
         string? lastLine = null;
-        while (await reader.ReadLineAsync().ConfigureAwait(false) is string line)
+
+        int read;
+        while ((read = await reader.ReadAsync(chunk, 0, chunk.Length).ConfigureAwait(false)) > 0)
         {
-            if (!string.IsNullOrWhiteSpace(line))
+            for (int i = 0; i < read; i++)
             {
-                lastLine = line;
+                char ch = chunk[i];
+                if (ch is '\r' or '\n')
+                {
+                    if (currentLine.Length > 0)
+                    {
+                        string candidate = currentLine.ToString();
+                        if (!string.IsNullOrWhiteSpace(candidate))
+                        {
+                            lastLine = candidate;
+                        }
+
+                        currentLine.Clear();
+                    }
+
+                    continue;
+                }
+
+                if (currentLine.Length < maxBufferedChars)
+                {
+                    currentLine.Append(ch);
+                }
+            }
+        }
+
+        if (currentLine.Length > 0)
+        {
+            string trailing = currentLine.ToString();
+            if (!string.IsNullOrWhiteSpace(trailing))
+            {
+                lastLine = trailing;
             }
         }
 
@@ -408,9 +443,18 @@ internal sealed class PageAppBackendRunner
 
         Directory.CreateDirectory(requestsDirectory);
         string filePath = Path.Combine(requestsDirectory, Guid.NewGuid().ToString("N") + ".json");
-        using FileStream stream = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        byte[] bytes = Encoding.UTF8.GetBytes(requestJson);
-        stream.Write(bytes, 0, bytes.Length);
+        try
+        {
+            using FileStream stream = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            byte[] bytes = Encoding.UTF8.GetBytes(requestJson);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+        catch
+        {
+            TryDeleteFile(filePath);
+            throw;
+        }
+
         return filePath;
     }
 

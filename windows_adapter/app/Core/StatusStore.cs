@@ -62,7 +62,7 @@ internal static class StatusStore
         }
         catch
         {
-            File.Delete(tempPath);
+            PathSafety.TryDeleteFile(tempPath);
             throw;
         }
     }

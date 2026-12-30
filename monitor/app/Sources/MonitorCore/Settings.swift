@@ -85,13 +85,26 @@ public struct MonitorSettings: Equatable, Sendable {
     return data
   }
 
+  /// `text` as an http or https base address whose path ends in a slash, or nil.
+  /// Rejects query, fragment, and userinfo components so relative routes always resolve cleanly.
+  public static func normalizeRelayURL(_ text: String) -> URL? {
+    guard var components = URLComponents(string: text),
+      let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+      let host = components.host, !host.isEmpty,
+      components.port != 0,
+      components.query == nil, components.fragment == nil,
+      components.user == nil, components.password == nil
+    else { return nil }
+    components.scheme = scheme
+    if !components.path.hasSuffix("/") {
+      components.path += "/"
+    }
+    return components.url
+  }
+
   /// `text` as an http or https base address ending in a slash, or nil.
   private static func relayBase(_ text: String) -> URL? {
-    guard let components = URLComponents(string: text),
-      ["http", "https"].contains(components.scheme), components.host?.isEmpty == false
-    else { return nil }
-    let slashed = text.hasSuffix("/") ? text : text + "/"
-    return URL(string: slashed)
+    normalizeRelayURL(text)
   }
 
   /// The live page's address as the Mac reaches it, to open: `relay_url`. A tablet's copy

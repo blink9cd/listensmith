@@ -4,7 +4,7 @@
 role. The roles and tools below ship hand checks -- some run through this dispatcher
 (`store`, `monitor`, `import`, `insights`, `lastfm`, `compare`, and `studio`), and
 others run standalone sample scripts or commands (`linernotes`, `relay`, `contract`,
-`recap`, `tray`, `ytm_adapter`, and `icons`):
+`recap`, `apple_music_adapter`, `tray`, `ytm_adapter`, and `icons`):
 
 - the store: [`../store/samples/README.md`](../store/samples/README.md), which imports
   the contract's invented sample records with a temporary `HOME` and compares the
@@ -37,6 +37,9 @@ others run standalone sample scripts or commands (`linernotes`, `relay`, `contra
   and Discover in a browser;
 - recap: [`../recap/samples/README.md`](../recap/samples/README.md), which builds an
   invented sample store and renders Markdown, JSON, and offline HTML recaps;
+- Apple Music adapter:
+  [`../apple_music_adapter/samples/README.md`](../apple_music_adapter/samples/README.md),
+  which replays an invented trace through the adapter core and checks its expected output;
 - tray: [`../tray/samples/README.md`](../tray/samples/README.md), which ships invented
   `settings.json`, `tray.json`, and `page-app.json` contract samples and validates
   `settings.json` against `tray_kit`;

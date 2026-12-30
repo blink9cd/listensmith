@@ -219,9 +219,22 @@ private let relayRows = """
     model.content == .unconfigured("The settings could not be read: format 3 is not supported"))
 }
 
-@Test(arguments: [(0.0, "0:00"), (59.9, "0:59"), (60, "1:00"), (3600, "1:00:00"), (-5, "0:00")])
+@Test(arguments: [
+  (0.0, "0:00"),
+  (59.9, "0:59"),
+  (60, "1:00"),
+  (3600, "1:00:00"),
+  (-5, "0:00"),
+  (Double.nan, "0:00"),
+  (Double.infinity, "0:00"),
+  (-Double.infinity, "0:00"),
+])
 func clockTextReadsAsMinutesAndSeconds(seconds: Double, text: String) {
   #expect(TimeText.format(seconds) == text)
+}
+
+@Test func clockTextClampsHugeFiniteSecondsWithoutOverflow() {
+  #expect(!TimeText.format(1e30).isEmpty)
 }
 
 /// The whole model for `view`, arrived at 0.

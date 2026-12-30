@@ -29,7 +29,7 @@ extension TimedTranscript {
 
       var shiftedWords: [TranscriptWord] = []
       shiftedWords.reserveCapacity(line.words.count)
-      var lastWordMs = 0
+      var lastWordMs = lineMs
       for word in line.words {
         let wordMs = Self.clampTimestamp(word.ms, offsetMs: offsetMs, minMs: lastWordMs)
         lastWordMs = wordMs
@@ -79,6 +79,10 @@ extension TimedTranscript {
   }
 
   private static func clampTimestamp(_ value: Int, offsetMs: Int, minMs: Int) -> Int {
-    min(TTMLParser.maxTimestampMs, max(minMs, value + offsetMs))
+    let (sum, overflow) = value.addingReportingOverflow(offsetMs)
+    if overflow {
+      return offsetMs >= 0 ? TTMLParser.maxTimestampMs : minMs
+    }
+    return min(TTMLParser.maxTimestampMs, max(minMs, sum))
   }
 }

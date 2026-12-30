@@ -112,3 +112,36 @@ import Testing
   #expect(!terminable.terminateOnce())
   #expect(!terminable.forceKillOnce())
 }
+
+@Test func studioHealthPayloadValidationRequiresStudioMarkerFields() {
+  let valid = Data(#"{"ok":true,"version":"1.0.1","store_exists":true,"play_count":42}"#.utf8)
+  #expect(StudioWindowController.isValidHealthPayload(valid))
+
+  let invalidPayloads = [
+    Data(#"{"ok":false,"version":"1.0.1","store_exists":true,"play_count":0}"#.utf8),
+    Data(#"{"ok":true,"version":"","store_exists":true,"play_count":0}"#.utf8),
+    Data(#"{"ok":true,"version":"1.0.1","store_exists":true,"play_count":-1}"#.utf8),
+    Data(#"{"ok":true}"#.utf8),
+    Data("not-json".utf8),
+  ]
+  for payload in invalidPayloads {
+    #expect(!StudioWindowController.isValidHealthPayload(payload))
+  }
+}
+
+@Test func sharedLoopbackConfigurationDisablesProxiesAndCaches() throws {
+  let bounded = BoundedRead.makeLoopbackConfiguration(requestTimeout: 1.5, resourceTimeout: 4.0)
+  #expect(bounded.timeoutIntervalForRequest == 1.5)
+  #expect(bounded.timeoutIntervalForResource == 4.0)
+  #expect(bounded.urlCache == nil)
+  #expect(bounded.httpCookieStorage == nil)
+  #expect(bounded.httpShouldSetCookies == false)
+  #expect(bounded.urlCredentialStorage == nil)
+  #expect(bounded.waitsForConnectivity == false)
+  let proxies = try #require(bounded.connectionProxyDictionary)
+  #expect((proxies[kCFNetworkProxiesHTTPEnable as String] as? Bool) == false)
+
+  let stream = BoundedRead.makeLoopbackConfiguration(requestTimeout: 45, resourceTimeout: nil)
+  #expect(stream.timeoutIntervalForRequest == 45)
+  #expect(stream.timeoutIntervalForResource > 45)
+}

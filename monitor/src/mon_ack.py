@@ -5,7 +5,7 @@ in format 1:
 
     {"format": 1, "acks": {"<tool>": ["<cause>", ...]}}
 
-where `<tool>` is one of `scrobbler`, `spotify`, `podcasts`, `relay`, `store`,
+where `<tool>` is one of `scrobbler`, `apple-music`, `spotify`, `podcasts`, `relay`, `store`,
 `linernotes` (matching Swift `MonitorCore`'s `Tool` raw values) and each value is the sorted list of deduplicated
 causes extracted from the tool's `status --json` report using the same rules as Swift
 `HealthProblems.of` and `MenubarKitCore`'s `Cause.steady`. Legacy string-valued entries
@@ -34,9 +34,10 @@ import mon_spotify
 import mon_status
 import store_config
 
-#: The six watched tools, matching Swift `MonitorCore`'s `Tool.allCases` order.
+#: The seven watched tools, matching Swift `MonitorCore`'s `Tool.allCases` order.
 TOOLS: Final[tuple[str, ...]] = (
     "scrobbler",
+    "apple-music",
     "spotify",
     "podcasts",
     "relay",
@@ -253,10 +254,7 @@ def save_acks(path: Path, acks: dict[str, list[str]]) -> None:
             raise AckError(f"acks.json contains unknown tool {key!r}")
         normalized[key] = _parse_stored_causes(key, acks[key])
     store_config.make_private_folder(path.parent, keep_existing=True)
-    document = {
-        "format": ACKS_FORMAT,
-        "acks": normalized,
-    }
+    document = {"format": ACKS_FORMAT, "acks": normalized}
     payload = (json.dumps(document, indent=2) + "\n").encode("utf-8")
     replaced = atomic_write.replace_bytes(
         path,
@@ -272,6 +270,7 @@ def status_command(
     settings: mon_layout.Settings,
     tool: str,
     *,
+    apple_music_installed: bool = True,
     spotify_installed: bool = True,
     podcasts_installed: bool = True,
 ) -> list[str] | None:
@@ -280,9 +279,12 @@ def status_command(
         if settings.scrobbler is None:
             return None
         return [str(settings.python), str(settings.scrobbler), "status", "--json"]
-    if tool == "spotify" and not spotify_installed:
-        return None
-    if tool == "podcasts" and not podcasts_installed:
+    optional = {
+        "apple-music": apple_music_installed,
+        "spotify": spotify_installed,
+        "podcasts": podcasts_installed,
+    }
+    if not optional.get(tool, True):
         return None
     return [str(settings.python), str(settings.listensmith), tool, "status", "--json"]
 
@@ -338,15 +340,8 @@ def _query_tool_causes(
 def _print_ack_list(acks: dict[str, list[str]], *, as_json: bool, out: IO[str]) -> None:
     """Write the current acknowledgments to `out` in JSON or text form."""
     if as_json:
-        print(
-            json.dumps(
-                {
-                    "format": ACKS_FORMAT,
-                    "acks": {key: acks[key] for key in sorted(acks)},
-                }
-            ),
-            file=out,
-        )
+        body = {"format": ACKS_FORMAT, "acks": {k: acks[k] for k in sorted(acks)}}
+        print(json.dumps(body), file=out)
         return
     if not acks:
         print("no acknowledged problems", file=out)
@@ -394,14 +389,23 @@ def run_ack(
         print(f"ERROR: {error}", file=err)
         return 2
 
+    has_apple_music = mon_layout.apple_music_installed(home, resolved)
     has_spotify = mon_layout.spotify_installed(home, resolved)
     has_podcasts = mon_layout.podcasts_installed(home, resolved)
-    optional = {"spotify": has_spotify, "podcasts": has_podcasts}
+    optional = {
+        "apple-music": has_apple_music,
+        "spotify": has_spotify,
+        "podcasts": has_podcasts,
+    }
     active = [
         t
         for t in TOOLS
         if status_command(
-            settings, t, spotify_installed=has_spotify, podcasts_installed=has_podcasts
+            settings,
+            t,
+            apple_music_installed=has_apple_music,
+            spotify_installed=has_spotify,
+            podcasts_installed=has_podcasts,
         )
         is not None
     ]
@@ -439,16 +443,12 @@ def run_ack(
             return 2
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "format": ACKS_FORMAT,
-                    "acknowledged": acknowledged,
-                    "skipped": skipped,
-                }
-            ),
-            file=out,
-        )
+        out_doc = {
+            "format": ACKS_FORMAT,
+            "acknowledged": acknowledged,
+            "skipped": skipped,
+        }
+        print(json.dumps(out_doc), file=out)
     else:
         for tool, causes in acknowledged.items():
             print(f"acknowledged {tool}: {SIGNATURE_SEPARATOR.join(causes)}", file=out)

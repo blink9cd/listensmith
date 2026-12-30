@@ -1,4 +1,4 @@
-"""Tests for rl_control and the `POST /1/player-control` HTTP route (item 47)."""
+"""Tests for rl_control and the `POST /1/player-control` HTTP route."""
 
 from __future__ import annotations
 

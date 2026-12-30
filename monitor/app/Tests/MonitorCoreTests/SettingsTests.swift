@@ -81,7 +81,15 @@ private func withTemporaryFolder(_ body: (URL) throws -> Void) throws {
   }
 }
 
-@Test(arguments: ["ftp://127.0.0.1/", "not a url", "http:///no-host"])
+@Test(arguments: [
+  "ftp://127.0.0.1/",
+  "not a url",
+  "http:///no-host",
+  "http://127.0.0.1:0/",
+  "http://127.0.0.1:47832/?x=1",
+  "http://127.0.0.1:47832/#frag",
+  "http://user@127.0.0.1:47832/",
+])
 func anAddressThatIsNotHTTPIsRefused(relay: String) {
   #expect(throws: SettingsError.badRelayURL) {
     try MonitorSettings.decode(settingsJSON(relay: relay))

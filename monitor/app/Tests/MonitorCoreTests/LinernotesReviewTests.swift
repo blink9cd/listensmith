@@ -269,3 +269,80 @@ private let sampleReviewJSON = Data(
     LinernotesCommandParser.message(for: .couldNotStart("missing"))
       == .error("Could not start: missing"))
 }
+
+@Test func formatsReviewReasonsAndBuildsMusicBrainzURLs() {
+  #expect(!LinernotesReviewDisplay.queueExplanation.isEmpty)
+  #expect(
+    LinernotesReviewDisplay.formatReason("0 candidates, 0 matched an album", candidateCount: 0)
+      == "no matches found")
+  #expect(
+    LinernotesReviewDisplay.formatReason("1 candidates, 0 matched an album", candidateCount: 1)
+      == "1 possible match · couldn't confirm by album")
+  #expect(
+    LinernotesReviewDisplay.formatReason("1 candidate, 0 matched an album", candidateCount: 1)
+      == "1 possible match · couldn't confirm by album")
+  #expect(
+    LinernotesReviewDisplay.formatReason("3 candidates, 0 matched an album", candidateCount: 3)
+      == "3 possible matches · couldn't confirm by album")
+  #expect(
+    LinernotesReviewDisplay.formatReason("2 candidates, 2 matched an album", candidateCount: 2)
+      == "2 possible matches · 2 matched an album")
+  #expect(LinernotesReviewDisplay.formatReason("", candidateCount: 0) == "no matches found")
+  #expect(LinernotesReviewDisplay.formatReason("", candidateCount: 1) == "1 possible match")
+  #expect(LinernotesReviewDisplay.formatReason("", candidateCount: 4) == "4 possible matches")
+  #expect(
+    LinernotesReviewDisplay.formatReason("1 candidates match", candidateCount: 1)
+      == "1 candidate match")
+  #expect(
+    LinernotesReviewDisplay.formatReason("2 release groups match", candidateCount: 2)
+      == "2 release groups match")
+  #expect(
+    LinernotesReviewDisplay.formatReason("bad, x matched an album", candidateCount: 1)
+      == "bad, x matched an album")
+  #expect(
+    LinernotesReviewDisplay.formatReason("x candidates, 0 matched an album", candidateCount: 1)
+      == "x candidates, 0 matched an album")
+
+  let mbid = "00000000-0000-4000-8000-000000000001"
+  #expect(
+    LinernotesReviewDisplay.musicBrainzURL(kind: .artist, mbid: mbid)?.absoluteString
+      == "https://musicbrainz.org/artist/\(mbid)")
+  #expect(
+    LinernotesReviewDisplay.musicBrainzURL(kind: .releaseGroup, mbid: mbid)?.absoluteString
+      == "https://musicbrainz.org/release-group/\(mbid)")
+  #expect(
+    LinernotesReviewDisplay.musicBrainzURL(kind: .recording, mbid: mbid)?.absoluteString
+      == "https://musicbrainz.org/recording/\(mbid)")
+  #expect(LinernotesReviewDisplay.musicBrainzURL(kind: .artist, mbid: "   ") == nil)
+  #expect(LinernotesReviewDisplay.musicBrainzURL(kind: .artist, mbid: "../bad") == nil)
+}
+
+@Test func filtersReviewSnapshotAcrossAllCategories() throws {
+  let snapshot = try LinernotesReviewSnapshot.decode(sampleReviewJSON)
+  #expect(snapshot.filtered(by: "   ") == snapshot)
+  #expect(snapshot.filtered(by: "no-such-match").isEmpty)
+  #expect(snapshot.filtered(by: "us indie").artists.count == 1)
+  #expect(snapshot.filtered(by: "2 candidates").artists.count == 1)
+  #expect(snapshot.filtered(by: "catalog-1700000001").covers.count == 1)
+  #expect(snapshot.filtered(by: "no cover found").covers.count == 1)
+  #expect(snapshot.filtered(by: "2021").albums.count == 1)
+  #expect(snapshot.filtered(by: "2 release groups").albums.count == 1)
+  #expect(snapshot.filtered(by: "low water").songs.count == 1)
+  #expect(snapshot.filtered(by: "3:12").songs.count == 1)
+  #expect(snapshot.filtered(by: "2 recordings").songs.count == 1)
+
+  let nilFields = try LinernotesReviewSnapshot.decode(
+    Data(
+      """
+      {
+        "format": 1,
+        "artists": [],
+        "covers": [{"key": "album-0123456789abcdef", "reason": "missing"}],
+        "albums": [],
+        "songs": [{"key": "song-1", "artist": "Band", "title": "Track", "reason": "tied", "candidates": []}]
+      }
+      """.utf8))
+  #expect(nilFields.filtered(by: "missing").covers.count == 1)
+  #expect(nilFields.filtered(by: "tied").songs.count == 1)
+  #expect(nilFields.filtered(by: "nope").isEmpty)
+}

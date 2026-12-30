@@ -182,6 +182,43 @@ class RefreshTest(RecentCase):
             },
         )
 
+    def test_non_music_media_type_is_emitted_on_albums_last_and_tracks(self) -> None:
+        pod_album = album(0, media_type="podcast")
+        music_album = album(1, media_type="music")
+        pod_track = rl_recent.RecentTrack(
+            title="Episode 1",
+            artist="Host",
+            album="Show",
+            listened_at=int(_rl_fixtures.CLOCK_START) - AGO_S,
+            media_type="podcast",
+        )
+        music_track = rl_recent.RecentTrack(
+            title="Song 1",
+            artist=ARTIST,
+            album=ALBUM,
+            listened_at=int(_rl_fixtures.CLOCK_START) - AGO_S - 10,
+            media_type="music",
+        )
+        table = rl_recent.RecentTable(
+            read=lambda _limit: (pod_album, music_album),
+            read_tracks=lambda _limit: (pod_track, music_track),
+            roots=[self.root],
+            ln_paths=self.paths,
+            clock=self.clock,
+            mint=self.mint,
+        )
+        body = table.refresh()
+        self.assertEqual(
+            body["albums"],
+            [
+                {"key": "k_0000000000000002", "media_type": "podcast"},
+                {"key": "k_0000000000000001"},
+            ],
+        )
+        self.assertEqual(body["last"]["media_type"], "podcast")
+        self.assertEqual(body["tracks"][0]["media_type"], "podcast")
+        self.assertNotIn("media_type", body["tracks"][1])
+
     def test_the_read_asks_for_recent_max(self) -> None:
         self.keys()
         self.assertEqual(self.limits, [rl_recent.RECENT_MAX])

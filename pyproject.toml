@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "listensmith"
-version = "1.0.0"
+version = "1.0.1"
 description = "A local listen log, a now-playing relay, and a synced-lyrics display, built on one published record contract."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -136,6 +136,7 @@ mypy_path = [
   "$MYPY_CONFIG_FILE_DIR/menubar_kit",
   "$MYPY_CONFIG_FILE_DIR/menubar_kit/src",
   "$MYPY_CONFIG_FILE_DIR/status_report",
+  "$MYPY_CONFIG_FILE_DIR/scratch_layout",
   "$MYPY_CONFIG_FILE_DIR/menubar_kit/tests",
   "$MYPY_CONFIG_FILE_DIR/schtasks_agent",
   "$MYPY_CONFIG_FILE_DIR/schtasks_agent/src",
@@ -179,6 +180,8 @@ mypy_path = [
   "$MYPY_CONFIG_FILE_DIR/compare",
   "$MYPY_CONFIG_FILE_DIR/studio/src",
   "$MYPY_CONFIG_FILE_DIR/studio",
+  "$MYPY_CONFIG_FILE_DIR/apple_music_adapter/src",
+  "$MYPY_CONFIG_FILE_DIR/apple_music_adapter",
   "$MYPY_CONFIG_FILE_DIR/spotify_adapter/src",
   "$MYPY_CONFIG_FILE_DIR/spotify_adapter",
   "$MYPY_CONFIG_FILE_DIR/podcasts_adapter/src",
@@ -197,24 +200,28 @@ mypy_path = [
 module = ["jsonschema", "jsonschema.*"]
 ignore_missing_imports = true
 
-# The four Swift packages — the Monitor's, the menu-bar kit's, the Spotify adapter's, and
-# the Podcasts adapter's — are gated by swift_gate, which ships here: run
-# python swift_gate/swift_gate.py --path <package> for each of monitor/app,
-# menubar_kit/swift, spotify_adapter/app, and podcasts_adapter/app on macOS. Each run
-# reads this table from the nearest pyproject.toml, this one.
+# The five Swift packages — the Monitor's, the menu-bar kit's, the Apple Music adapter's,
+# the Spotify adapter's, and the Podcasts adapter's — are gated by swift_gate, which ships
+# here: run python swift_gate/swift_gate.py --path <package> for each of monitor/app,
+# menubar_kit/swift, apple_music_adapter/app, spotify_adapter/app, and
+# podcasts_adapter/app on macOS. Each run reads this table from the nearest
+# pyproject.toml, this one.
 [tool.swift_gate]
-# The one macOS deployment floor all four packages declare, exactly.
+# The one macOS deployment floor all five packages declare, exactly.
 macos_floor = "14"
 # The real-host seams: the Monitor's live layer (the event stream, and SwiftUI and
 # AppKit) and its executable, the kit's views (its process runner, file watch, clock,
-# and SwiftUI rows), and the Spotify and Podcasts adapter executables. They hold no logic
-# a test could reach, and MonitorLiveTests and the kit's MenubarKitViewsSmokeTests
-# smoke-test the Monitor and kit seams instead, so they stay out of the region-coverage
-# bar. Relative to this file's directory.
+# and SwiftUI rows), the Apple Music adapter's live layer and executable, and the Spotify
+# and Podcasts adapter executables. They hold no logic a test could reach, and
+# MonitorLiveTests and the kit's MenubarKitViewsSmokeTests smoke-test the Monitor and kit
+# seams instead, so they stay out of the region-coverage bar. Relative to this file's
+# directory.
 exclude = [
   "monitor/app/Sources/MonitorLive",
   "monitor/app/Sources/listensmith-monitor",
   "menubar_kit/swift/Sources/MenubarKitViews",
+  "apple_music_adapter/app/Sources/ScrobblerLive",
+  "apple_music_adapter/app/Sources/apple-music-adapter",
   "spotify_adapter/app/Sources/SpotifyApp",
   "podcasts_adapter/app/Sources/PodcastsApp",
 ]

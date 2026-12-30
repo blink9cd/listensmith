@@ -1,4 +1,4 @@
-// Borderless floating desktop lyrics strip (item 49).
+// Borderless floating desktop lyrics strip.
 //
 // Excluded from coverage as a real-host seam: AppKit panel lifecycle, pointer hover,
 // screen-sharing exclusion, and SwiftUI rendering. Visibility, 2-line selection, word/line
@@ -214,7 +214,7 @@ private final class StripModelBox: ObservableObject {
   @Published var model: FloatingStripModel?
 }
 
-/// Two-line frosted glass lyrics strip matching the approved item 49 mockup.
+/// Two-line frosted glass lyrics strip.
 private struct FloatingStripView: View {
   @ObservedObject var box: StripModelBox
 
@@ -314,20 +314,20 @@ private struct CurrentLineView: View {
       .frame(height: 28)
     } else if case .mark(let mark) = model.current, mark == .start || mark == .gap {
       let count = mark == .gap ? LyricMark.gapNotes : 1
-      TimelineView(.periodic(from: .now, by: 0.35)) { context in
-        let step = Int(context.date.timeIntervalSinceReferenceDate / 0.35) % (count + 1)
+      TimelineView(.periodic(from: .now, by: LyricWave.frameIntervalSeconds)) { context in
         HStack(spacing: 10) {
           ForEach(0..<count, id: \.self) { idx in
-            let lit = idx == step
-            Text("♪")
-              .font(.system(size: 22, weight: .bold))
-              .foregroundStyle(
-                lit
-                  ? Color(red: 0.99, green: 0.65, blue: 0.35)
-                  : Color.white.opacity(0.38)
-              )
-              .offset(y: lit ? -2 : 0)
-              .animation(.easeInOut(duration: 0.2), value: lit)
+            let level = LyricWave.intensity(at: context.date, noteIndex: idx)
+            ZStack {
+              Text("♪")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.38))
+              Text("♪")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(Color(red: 0.99, green: 0.65, blue: 0.35))
+                .opacity(level)
+            }
+            .offset(y: -2.2 * level)
           }
         }
       }

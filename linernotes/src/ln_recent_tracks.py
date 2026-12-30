@@ -31,7 +31,7 @@ DEFAULT_TIMEOUT_S: Final = 2.0
 
 _NEWEST_FIRST: Final = (
     "SELECT submission_id, payload_index, submission_client, play_id, listened_at, "
-    "artist_name, track_name, release_name FROM listens "
+    "artist_name, track_name, release_name, media_type FROM listens "
     "ORDER BY listened_at DESC, id DESC"
 )
 
@@ -47,6 +47,7 @@ class RecentTrack:
     catalog_id: str | None = None
     file_path: str | None = None
     catalog_provider: str | None = None
+    media_type: str = "music"
 
 
 def _open_store(store_db_path: Path, timeout_s: float) -> sqlite3.Connection | None:
@@ -115,6 +116,11 @@ def _collect_recent_tracks(conn: sqlite3.Connection, limit: int) -> list[RecentT
                 catalog_id=ln_store_read._text(info.get("ls_catalog_id")),
                 file_path=ln_store_read._text(info.get("ls_file_path")),
                 catalog_provider=ln_store_read._text(info.get("ls_catalog_provider")),
+                media_type=(
+                    ln_store_read._text(info.get("ls_media_type"))
+                    or ln_store_read._text(row["media_type"])
+                    or "music"
+                ),
             )
         )
         if len(tracks) >= limit:

@@ -7,8 +7,7 @@ SMTC host (``WindowsAdapter.Host.exe``), inspecting its runtime health snapshot
 ``~/.config/listensmith/windows.json``.
 
 All shared libraries (``stdio_utf8``, ``help_formatter``, and ``atomic_write``) are
-located at runtime via ``projects/listensmith/store/src/store_libs.py`` so no absolute
-paths are hardcoded.
+located at runtime via ``store_libs.py`` so no absolute paths are hardcoded.
 
 Entry point assumptions: run as a script, or imported for ``main`` by ``listensmith.py``.
 """
@@ -168,7 +167,7 @@ def _subparser(
     """Register one subcommand with the shared epilog and help formatter."""
     parser: argparse.ArgumentParser = commands.add_parser(
         name,
-        help=summary,
+        help=summary.replace("%", "%%"),
         description=summary,
         epilog=_EPILOG,
         formatter_class=help_formatter.ReqAwareDefaultsFormatter,
@@ -271,7 +270,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     install = _subparser(
         commands,
         "install",
-        "publish WinExe host, swap into %%LOCALAPPDATA%%, and register Task Scheduler job",
+        "publish WinExe host, swap into %LOCALAPPDATA%, and register Task Scheduler job",
         run_install,
     )
     _add_config_option(install)

@@ -260,17 +260,19 @@ public enum LinernotesActionCommands {
   /// Timeout for read-only cache listing and inspection.
   public static let browseTimeoutSeconds: Double = 20
 
-  /// Build `linernotes bulk [--albums=DIR] [--retry-failed]`.
+  /// Validate inputs and build `linernotes bulk [--albums=DIR] [--retry-failed]`.
   public static func bulkCommand(
     settings: MonitorSettings, albums: String?, retryFailed: Bool
-  ) -> Command {
+  ) -> Result<Command, LinernotesActionError> {
     var args = [settings.listensmith, "linernotes", "bulk"]
     if let albums {
+      if albums.contains("\0") { return .failure(.containsNUL("albums")) }
       let trimmed = albums.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty { args.append("--albums=\(trimmed)") }
     }
     if retryFailed { args.append("--retry-failed") }
-    return Command(executable: settings.python, arguments: args, timeoutSeconds: bulkTimeoutSeconds)
+    return .success(
+      Command(executable: settings.python, arguments: args, timeoutSeconds: bulkTimeoutSeconds))
   }
 
   /// Build `linernotes watch --once`.
@@ -296,6 +298,7 @@ public enum LinernotesActionCommands {
       if !cleanAlbum.isEmpty { args.append("--album=\(cleanAlbum)") }
     }
     if let mbid {
+      if mbid.contains("\0") { return .failure(.containsNUL("mbid")) }
       let trimmed = mbid.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty {
         guard let cleanMBID = LinernotesOverrideCommands.normalizedUUID(trimmed) else {
@@ -308,14 +311,16 @@ public enum LinernotesActionCommands {
       Command(executable: settings.python, arguments: args, timeoutSeconds: fetchTimeoutSeconds))
   }
 
-  /// Build `linernotes list --kind=<kind> --state=<state> [--query=TEXT] [--limit=N] --json`.
+  /// Validate inputs and build
+  /// `linernotes list --kind=<kind> --state=<state> [--query=TEXT] [--limit=N] --json`.
   public static func listCommand(
     settings: MonitorSettings,
     kind: LinernotesBrowseKind,
     state: LinernotesBrowseState,
     query: String,
     limit: Int
-  ) -> Command {
+  ) -> Result<Command, LinernotesActionError> {
+    if query.contains("\0") { return .failure(.containsNUL("query")) }
     var args = [
       settings.listensmith, "linernotes", "list",
       "--kind=\(kind.rawValue)",
@@ -325,67 +330,32 @@ public enum LinernotesActionCommands {
     if !cleanQuery.isEmpty { args.append("--query=\(cleanQuery)") }
     if limit > 0 { args.append("--limit=\(limit)") }
     args.append("--json")
-    return Command(
-      executable: settings.python, arguments: args, timeoutSeconds: browseTimeoutSeconds)
+    return .success(
+      Command(
+        executable: settings.python, arguments: args, timeoutSeconds: browseTimeoutSeconds))
   }
 
-  /// Build `linernotes show --artist=NAME [--album=TITLE] [--title=SONG] --json`.
+  /// Validate inputs and build
+  /// `linernotes show --artist=NAME [--album=TITLE] [--title=SONG] --json`.
   public static func showCommand(
     settings: MonitorSettings, artist: String, album: String?, title: String?
-  ) -> Command {
+  ) -> Result<Command, LinernotesActionError> {
+    if artist.contains("\0") { return .failure(.containsNUL("artist")) }
     let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
     var args = [settings.listensmith, "linernotes", "show", "--artist=\(cleanArtist)"]
     if let album {
+      if album.contains("\0") { return .failure(.containsNUL("album")) }
       let cleanAlbum = album.trimmingCharacters(in: .whitespacesAndNewlines)
       if !cleanAlbum.isEmpty { args.append("--album=\(cleanAlbum)") }
     }
     if let title {
+      if title.contains("\0") { return .failure(.containsNUL("title")) }
       let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
       if !cleanTitle.isEmpty { args.append("--title=\(cleanTitle)") }
     }
     args.append("--json")
-    return Command(
-      executable: settings.python, arguments: args, timeoutSeconds: browseTimeoutSeconds)
-  }
-
-  /// Format a concise `(message, isError)` status banner from a command `outcome`.
-  public static func outcomeMessage(label: String, outcome: CommandOutcome) -> (String, Bool) {
-    switch outcome {
-    case .exited(0, let output, _):
-      let text = (String(bytes: output, encoding: .utf8) ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      if let lastLine = text.split(whereSeparator: \.isNewline).last {
-        return ("\(label): \(lastLine)", false)
-      }
-      return ("\(label) completed.", false)
-    case .exited(let code, _, let errorTail):
-      let trimmed = errorTail.trimmingCharacters(in: .whitespacesAndNewlines)
-      let detail = trimmed.isEmpty ? " (exit \(code))" : ": \(trimmed)"
-      return ("\(label) failed\(detail)", true)
-    case .timedOut:
-      return ("\(label) timed out.", true)
-    case .couldNotStart(let reason):
-      return ("\(label) could not start: \(reason)", true)
-    }
-  }
-
-  /// Format full stdout/stderr text for the output log box.
-  public static func formatOutputLog(outcome: CommandOutcome) -> String {
-    switch outcome {
-    case .exited(let code, let output, let errorTail):
-      let stdout = (String(bytes: output, encoding: .utf8) ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let stderr = errorTail.trimmingCharacters(in: .whitespacesAndNewlines)
-      switch (stdout.isEmpty, stderr.isEmpty) {
-      case (false, false): return "\(stdout)\n\nstderr:\n\(stderr)"
-      case (false, true): return stdout
-      case (true, false): return "stderr:\n\(stderr)"
-      case (true, true): return "(exit \(code), no output)"
-      }
-    case .timedOut:
-      return "Command timed out."
-    case .couldNotStart(let reason):
-      return "Could not start: \(reason)"
-    }
+    return .success(
+      Command(
+        executable: settings.python, arguments: args, timeoutSeconds: browseTimeoutSeconds))
   }
 }

@@ -9,7 +9,7 @@ import Foundation
 /// Bounded file reader that rejects directories and files exceeding a caller-specified byte cap.
 public enum BoundedFileReader {
   /// Reads up to `maxBytes` from a regular file at `url`, returning `nil` if the file is missing,
-  /// is not a regular file (e.g., a directory), or exceeds `maxBytes`.
+  /// is a symlink or non-regular file (e.g., a directory or FIFO), or exceeds `maxBytes`.
   public static func readData(at url: URL, maxBytes: Int) -> Data? {
     readDataWithMtime(at: url, maxBytes: maxBytes)?.data
   }
@@ -24,7 +24,7 @@ public enum BoundedFileReader {
     guard maxBytes >= 0 else {
       return nil
     }
-    let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+    let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     guard descriptor >= 0 else {
       return nil
     }

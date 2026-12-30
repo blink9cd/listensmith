@@ -147,9 +147,16 @@ def _commit_page_app(
     """Write ``page-app.json`` and the Start-menu shortcut; return error text or None."""
     page_app_file = paths.data_dir / PAGE_APP_FILE
     lnk = shortcut_path(host.app_data, layout.display_name)
+    prev_bytes: bytes | None = None
     try:
         _refuse_linked_paths(host, paths, page_app_file, lnk)
         paths.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            prev_bytes = atomic_write.read_bytes_nofollow(
+                page_app_file, max_bytes=1 << 20
+            ).data
+        except FileNotFoundError:
+            prev_bytes = None
         atomic_write.replace_text(page_app_file, payload, mode=SETTINGS_MODE)
     except (LayoutError, OSError) as error:
         return f"could not write {PAGE_APP_FILE}: {error}"
@@ -169,6 +176,15 @@ def _commit_page_app(
             icon_path=icon_path,
         )
     except (LayoutError, ShortcutError, OSError) as error:
+        try:
+            if prev_bytes is not None:
+                atomic_write.replace_bytes(
+                    page_app_file, prev_bytes, mode=SETTINGS_MODE
+                )
+            else:
+                page_app_file.unlink(missing_ok=True)
+        except OSError:  # pragma: no cover - best-effort rollback
+            pass
         return f"could not write Start-menu shortcut: {error}"
     return None
 
@@ -198,7 +214,7 @@ def install_page_app(
             icon_small=icon_small,
             icon_large=icon_large,
         )
-    except (LayoutError, TypeError, ValueError) as error:
+    except (LayoutError, OSError, TypeError, ValueError) as error:
         return _error(host, error)
 
     try:

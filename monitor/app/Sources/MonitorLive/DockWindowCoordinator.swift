@@ -22,9 +22,23 @@ final class DockWindowCoordinator: NSObject, NSWindowDelegate {
   }
 
   private var openWindows: [(id: ObjectIdentifier, ref: WeakWindow)] = []
+  private var keepInDock = true
 
   private override init() {
     super.init()
+  }
+
+  /// Update whether Monitor stays in the Dock after all windows close.
+  func setKeepInDock(_ keep: Bool) {
+    keepInDock = keep
+    openWindows.removeAll { $0.ref.window == nil }
+    if keep {
+      if NSApp.activationPolicy() != .regular {
+        NSApp.setActivationPolicy(.regular)
+      }
+    } else if openWindows.isEmpty && NSApp.activationPolicy() != .accessory {
+      NSApp.setActivationPolicy(.accessory)
+    }
   }
 
   /// Register `window`, promote Monitor into the Dock, deminiaturize if needed, and front it.
@@ -55,7 +69,7 @@ final class DockWindowCoordinator: NSObject, NSWindowDelegate {
     guard let closing = notification.object as? NSWindow else { return }
     let id = ObjectIdentifier(closing)
     openWindows.removeAll { $0.id == id || $0.ref.window == nil }
-    if openWindows.isEmpty && NSApp.activationPolicy() != .accessory {
+    if !keepInDock && openWindows.isEmpty && NSApp.activationPolicy() != .accessory {
       NSApp.setActivationPolicy(.accessory)
     }
   }

@@ -1,5 +1,5 @@
 {
-  "//": "Type-checking config for tsc --noEmit. The extension's modules ship verbatim with no build step, so checkJs verifies the types their JSDoc claims. strict is ON with noImplicitAny OFF, matching live/. include names only extension code; the .mjs suites import node builtins.",
+  "//": "Type-checking config for checkJs validation of extension modules. The extension's modules ship verbatim with no build step, so checkJs verifies the types their JSDoc claims. strict is ON with noImplicitAny OFF. include names only extension code; the .mjs suites import node builtins.",
   "compilerOptions": {
     "allowJs": true,
     "checkJs": true,

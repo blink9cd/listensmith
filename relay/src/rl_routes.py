@@ -13,9 +13,9 @@ from __future__ import annotations
 from typing import Final
 
 SUBMIT_PATH: Final = "/1/submit-listens"
-#: The Monitor's lyrics nudge (item 46), the relay's other write.
+#: The Monitor's lyrics nudge, the relay's other write.
 LYRICS_OFFSET_PATH: Final = "/1/lyrics-offset"
-#: Player controls from the live page or Monitor (item 47).
+#: Player controls from the live page or Monitor.
 PLAYER_CONTROL_PATH: Final = "/1/player-control"
 #: Opt-in online lookup preferences read/written by Monitor (items 37, 51).
 LOOKUP_PREFS_PATH: Final = "/1/lookup-prefs"

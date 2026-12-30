@@ -62,7 +62,7 @@ internal static class AcknowledgmentFile
             return;
         }
 
-        string temporaryPath = recordPath + TemporarySuffix;
+        string temporaryPath = $"{recordPath}.{Guid.NewGuid():N}{TemporarySuffix}";
         bool moved = false;
         try
         {
@@ -85,9 +85,9 @@ internal static class AcknowledgmentFile
 
     private static void WriteNewFile(string path, string text)
     {
-        File.Delete(path);
         using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(Encoding.UTF8.GetBytes(text));
+        stream.Flush(flushToDisk: true);
     }
 
     private static void TryDelete(string path)

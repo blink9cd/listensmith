@@ -134,19 +134,42 @@ class SlowStoreTests(StatusCase):
         self.rewrite(dataclasses.replace(self.config, port=kits.free_user_port()))
         self.assertEqual(self.report().exit_code, 1)
 
-    def test_a_late_git_leaves_the_config_unjudged_not_refused(self) -> None:
+    def test_status_does_not_call_git_when_git_hangs(self) -> None:
         self.kit.host = dataclasses.replace(self.kit.host, run=hung)
-        self.assert_only_late("the config was not checked: could not ask git")
-        self.assertEqual(dict(self.report().rows)["config"], "not checked")
+        self.assertEqual(self.report().exit_code, store_report.EXIT_HEALTHY)
 
-    def test_a_git_that_cannot_run_is_a_real_failure(self) -> None:
+    def test_status_does_not_call_git_when_git_is_missing(self) -> None:
         def missing(
             _argv: Sequence[str], _timeout: float
         ) -> subprocess.CompletedProcess[str]:
-            raise FileNotFoundError("git")
+            raise FileNotFoundError("git")  # pragma: no cover - status never calls git
 
         self.kit.host = dataclasses.replace(self.kit.host, run=missing)
-        self.assertEqual(self.report().exit_code, 2)
+        self.assertEqual(self.report().exit_code, store_report.EXIT_HEALTHY)
+
+    def test_status_validates_config_without_calling_git(self) -> None:
+        # Regression: a GUI caller without macOS iCloud Drive permission gets git
+        # exit 128 on export_destination, which must not abort read-only status.
+        self.kit.git.calls.clear()
+        self.kit.git.tree_err = "fatal: Operation not permitted"
+        report = self.report()
+        self.assertEqual(report.exit_code, store_report.EXIT_HEALTHY)
+        self.assertEqual(self.kit.git.calls, [])
+
+        # Non-git config rules (port, export_time, absolute path) are still enforced.
+        for bad, expected in (
+            (dataclasses.replace(self.config, port=1), "store_port"),
+            (dataclasses.replace(self.config, export_time="99:99"), "HH:MM"),
+            (
+                dataclasses.replace(self.config, export_destination=Path("relative")),
+                "absolute path",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                self.rewrite(bad)
+                bad_report = self.report()
+                self.assertEqual(bad_report.exit_code, store_report.EXIT_CANNOT_JUDGE)
+                self.assertIn(expected, bad_report.reasons[0].text)
 
     def test_a_database_locked_past_the_wait_is_late(self) -> None:
         store_db.open_store(self.database).close()

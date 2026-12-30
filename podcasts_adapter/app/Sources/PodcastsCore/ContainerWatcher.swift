@@ -31,7 +31,7 @@
 
     private let onChange: @MainActor () -> Void
     private nonisolated(unsafe) var watchedEntries: [WatchedEntry] = []
-    private nonisolated(unsafe) var debounceTimer: Timer?
+    private nonisolated(unsafe) var debounceTimer: (any DispatchSourceTimer)?
 
     /// Number of file descriptors currently attached to active `kqueue` sources.
     public var activeWatcherCount: Int {
@@ -51,7 +51,7 @@
     }
 
     deinit {
-      debounceTimer?.invalidate()
+      debounceTimer?.cancel()
       for entry in watchedEntries {
         entry.source.cancel()
       }
@@ -117,7 +117,7 @@
 
     /// Cancels all active `kqueue` sources and any pending debounce timer.
     public func stop() {
-      debounceTimer?.invalidate()
+      debounceTimer?.cancel()
       debounceTimer = nil
       for entry in watchedEntries {
         entry.source.cancel()
@@ -148,18 +148,19 @@
 
     private func handleFilesystemEvent() {
       guard debounceTimer == nil else { return }
-      let timer = Timer.scheduledTimer(
-        withTimeInterval: debounceInterval,
-        repeats: false
-      ) { [weak self] _ in
+      let timer = DispatchSource.makeTimerSource(queue: .main)
+      timer.schedule(deadline: .now() + debounceInterval)
+      timer.setEventHandler { [weak self] in
         MainActor.assumeIsolated {
           self?.fireDebounce()
         }
       }
       debounceTimer = timer
+      timer.resume()
     }
 
     private func fireDebounce() {
+      debounceTimer?.cancel()
       debounceTimer = nil
       onChange()
     }

@@ -119,6 +119,17 @@ class SpotifyStatusEvaluationTest(unittest.TestCase):
     def test_healthy_payload_has_no_problems(self) -> None:
         self.assertEqual(mon_spotify.evaluate_status(_healthy_payload()), [])
 
+    def test_treats_non_true_running_as_not_running(self) -> None:
+        for bad_running in (False, None, "true", 1):
+            with self.subTest(running=bad_running):
+                problems = mon_spotify.evaluate_status(
+                    _healthy_payload(running=bad_running)
+                )
+                self.assertEqual(
+                    problems,
+                    [("Spotify adapter is not running", "not running")],
+                )
+
     def test_surfaces_all_problem_classes(self) -> None:
         problems = mon_spotify.evaluate_status(
             _healthy_payload(

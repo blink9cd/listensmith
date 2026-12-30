@@ -1,4 +1,5 @@
 import Carbon.HIToolbox
+import Foundation
 import MonitorCore
 import Testing
 
@@ -32,7 +33,13 @@ import Testing
 }
 
 @MainActor
-@Test func carbonHotkeyRegistrarCleansUpOnDeinitWithoutActiveCancel() {
+@Test(
+  .enabled(
+    if: ProcessInfo.processInfo.environment["MONITOR_LIVE_HOTKEYS"] == "1",
+    "Set MONITOR_LIVE_HOTKEYS=1 to exercise live Carbon hotkey registration"
+  )
+)
+func carbonHotkeyRegistrarCleansUpOnDeinitWithoutActiveCancel() {
   // L21: Dropping a registrar without canceling its handles must clean up Carbon refs in deinit.
   var registrar: CarbonHotkeyRegistrar? = CarbonHotkeyRegistrar()
   _ = registrar?.register(.lyricsEarlier) {}

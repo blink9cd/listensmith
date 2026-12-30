@@ -201,7 +201,11 @@ class StatusCommandTest(unittest.TestCase):
                 / "state"
                 / "status.json"
             )
-            for field, value in (("refused_count", 2), ("last_error", "store offline")):
+            for field, value in (
+                ("refused_count", 2),
+                ("refused_count", False),
+                ("last_error", "store offline"),
+            ):
                 with self.subTest(field=field):
                     payload = _healthy_status(pid=100)
                     payload[field] = value
@@ -227,6 +231,24 @@ class StatusCommandTest(unittest.TestCase):
             )
             self.assertEqual(code, wa_ops.EXIT_OK)
             self.assertTrue(json.loads(out.getvalue())["running"])
+
+            # Tilde paths in data_dir expand against host.home.
+            _write_json(cfg_path, {"data_dir": "~/tilde_data"})
+            _write_json(
+                home / "tilde_data" / "state" / "status.json", _healthy_status(pid=78)
+            )
+            host_t, out_t, _err_t = _make_host(home, root / "adapter")
+            self.assertEqual(
+                windows_adapter.main(
+                    ["status", "--config", str(cfg_path), "--json"],
+                    host=host_t,
+                    ops=_fake_ops(alive_pid=78),
+                ),
+                wa_ops.EXIT_OK,
+            )
+            self.assertTrue(json.loads(out_t.getvalue())["running"])
+            _write_json(cfg_path, {"data_dir": "~"})
+            self.assertEqual(wa_ops.resolve_data_dir(cfg_path, home), home)
 
     def test_status_corrupt_or_non_object_json_exits_1(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -293,6 +315,19 @@ class StatusCommandTest(unittest.TestCase):
             self.assertEqual(code, wa_ops.EXIT_FAILED)
             self.assertIn("ERROR:", err.getvalue())
 
+            host_bj, out_bj, err_bj = _make_host(home, root / "adapter")
+            code_bj = windows_adapter.main(
+                ["status", "--config", str(bad_cfg), "--json"],
+                host=host_bj,
+                ops=_fake_ops(),
+            )
+            self.assertEqual(code_bj, wa_ops.EXIT_FAILED)
+            self.assertEqual(err_bj.getvalue(), "")
+            parsed_bj = json.loads(out_bj.getvalue())
+            self.assertFalse(parsed_bj["status_file_present"])
+            self.assertIn("configuration is unreadable", parsed_bj["error"])
+            self.assertEqual(parsed_bj["task_state"], "absent")
+
             status_dir = (
                 home
                 / ".local"
@@ -326,6 +361,8 @@ class StatusCommandTest(unittest.TestCase):
             payload["unknown_players"] = [
                 "MysteryApp.exe",
                 {"app_id": "Another.exe"},
+                {"app_id": "Bad\x1b[31mPlayer.exe"},
+                {"app_id": "My Player.exe"},
                 {"app_id": "   "},
                 42,
             ]
@@ -335,8 +372,46 @@ class StatusCommandTest(unittest.TestCase):
             ops = _fake_ops(alive=True)
             code = windows_adapter.main(["status"], host=host, ops=ops)
             self.assertEqual(code, wa_ops.EXIT_OK)
-            self.assertIn("allow --player MysteryApp.exe", out.getvalue())
-            self.assertIn("allow --player Another.exe", out.getvalue())
+            text = out.getvalue()
+            self.assertIn("allow --player MysteryApp.exe", text)
+            self.assertIn("allow --player Another.exe", text)
+            self.assertNotIn("\x1b", text)
+            self.assertIn(r"\x1b", text)
+            self.assertIn("allow --player 'My Player.exe'", text)
+
+    def test_status_rejects_out_of_range_pid_without_probing_os(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            status_path = (
+                home
+                / ".local"
+                / "share"
+                / "listensmith"
+                / "windows"
+                / "state"
+                / "status.json"
+            )
+            probed: list[int] = []
+
+            def _probe(pid: int) -> bool:
+                probed.append(pid)
+                return True
+
+            ops = wa_ops.AdapterOps(
+                is_pid_alive=_probe,
+                read_task_state=lambda _h: "running",
+            )
+            for bad_pid in (0, -5, wa_ops.MAX_PID + 1):
+                with self.subTest(pid=bad_pid):
+                    _write_json(status_path, _healthy_status(pid=bad_pid))
+                    host, out, _err = _make_host(home, root / "adapter")
+                    code = windows_adapter.main(
+                        ["status", "--json"], host=host, ops=ops
+                    )
+                    self.assertEqual(code, wa_ops.EXIT_FAILED)
+                    self.assertFalse(json.loads(out.getvalue())["running"])
+            self.assertEqual(probed, [])
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

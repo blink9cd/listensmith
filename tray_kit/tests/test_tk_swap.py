@@ -127,6 +127,61 @@ class HeldFolderTest(unittest.TestCase):
                 self.install_dir, err, clock=self.time.clock, sleep=self.time.sleep
             )
 
+    def test_snapshot_and_restore_file(self) -> None:
+        target = self.install_dir.parent / "cfg.json"
+        self.assertIsNone(tk_swap.snapshot_file(target))
+        target.write_bytes(b"old")
+        snap = tk_swap.snapshot_file(target)
+        self.assertEqual(snap, b"old")
+        target.write_bytes(b"new")
+        tk_swap.restore_file(target, snap, mode=0o600)
+        self.assertEqual(target.read_bytes(), b"old")
+        tk_swap.restore_file(target, None, mode=0o600)
+        self.assertFalse(target.exists())
+
+    def test_rmtree_no_junctions_uses_rmdir_for_win32_dir_links_and_unlink_otherwise(
+        self,
+    ) -> None:
+        fake_dir_junction = mock.Mock(
+            st_mode=0o040777,
+            st_file_attributes=0x0400 | 0x0010,
+        )
+        fake_file_link = mock.Mock(
+            st_mode=0o120777,
+            st_file_attributes=0x0400,
+        )
+        target = self.install_dir / "link_entry"
+
+        with (
+            mock.patch.object(tk_swap.sys, "platform", "win32"),
+            mock.patch.object(Path, "lstat", return_value=fake_dir_junction),
+            mock.patch.object(Path, "rmdir") as m_rmdir,
+            mock.patch.object(Path, "unlink") as m_unlink,
+        ):
+            tk_swap.rmtree_no_junctions(target)
+        m_rmdir.assert_called_once()
+        m_unlink.assert_not_called()
+
+        with (
+            mock.patch.object(tk_swap.sys, "platform", "win32"),
+            mock.patch.object(Path, "lstat", return_value=fake_file_link),
+            mock.patch.object(Path, "rmdir") as m_rmdir,
+            mock.patch.object(Path, "unlink") as m_unlink,
+        ):
+            tk_swap.rmtree_no_junctions(target)
+        m_unlink.assert_called_once()
+        m_rmdir.assert_not_called()
+
+        with (
+            mock.patch.object(tk_swap.sys, "platform", "linux"),
+            mock.patch.object(Path, "lstat", return_value=fake_file_link),
+            mock.patch.object(Path, "rmdir") as m_rmdir,
+            mock.patch.object(Path, "unlink") as m_unlink,
+        ):
+            tk_swap.rmtree_no_junctions(target)
+        m_unlink.assert_called_once()
+        m_rmdir.assert_not_called()
+
 
 if __name__ == "__main__":  # pragma: no cover - CLI entry point
     unittest.main()

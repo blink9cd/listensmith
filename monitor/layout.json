@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "bundle_id": "local.listensmith.monitor",
   "launchd_label": "local.listensmith.monitor",
   "display_name": "Listensmith Monitor",
@@ -11,6 +11,8 @@
   "signing_config": ".config/swift_gate/signing.toml",
   "launch_agents_dir": "Library/LaunchAgents",
   "token_file": ".config/listensmith/token",
+  "apple_music_plist": "Library/LaunchAgents/local.listensmith.apple-music.plist",
+  "apple_music_app": "Applications/Listensmith Apple Music.app",
   "spotify_plist": "Library/LaunchAgents/local.listensmith.spotify.plist",
   "spotify_status_file": "Library/Application Support/listensmith/spotify/state/status.json",
   "podcasts_plist": "Library/LaunchAgents/local.listensmith.podcasts.plist",

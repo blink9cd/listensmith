@@ -66,7 +66,7 @@ public struct RelayView: Equatable, Sendable, Decodable {
   /// by the relay from the player alone and never from the lyrics.
   /// An older relay sends none, which reads as false.
   public let ended: Bool
-  /// The track's saved lyrics nudge in milliseconds (item 46); an older relay sends none,
+  /// The track's saved lyrics nudge in milliseconds; an older relay sends none,
   /// which reads as 0. Shown only: the relay's lyrics already carry it.
   public let lyricsOffsetMs: Int
   /// Whether the track's lyrics came from the relay's auto-fetch cache (`lyricsmith`),

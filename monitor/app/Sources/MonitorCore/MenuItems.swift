@@ -20,7 +20,7 @@ public enum MenuItemKind: CaseIterable, Sendable {
   case fullStatus
   /// Opens the in-app Setup & Doctor window.
   case setupDoctor
-  /// Opens the Settings switches in place, under the item.
+  /// Opens the Settings window.
   case settings
   /// Quits the app.
   case quit
@@ -71,9 +71,9 @@ public enum MenuItemKind: CaseIterable, Sendable {
     }
   }
 
-  /// Whether the item opens its content in place under itself, as the kit's Settings
-  /// disclosure does, keeping the menu open; every other item closes the menu first.
-  public var opensInPlace: Bool { self == .settings }
+  /// Whether the item opens its content in place under itself, keeping the menu open; every
+  /// item currently closes the menu first before acting or presenting a window.
+  public var opensInPlace: Bool { false }
 
   /// The Command-key shortcut, when the item has one.
   public var shortcut: Character? {

@@ -207,4 +207,78 @@ final class EngineEdgeTests: XCTestCase {
     XCTAssertEqual(futureOut.nowPlaying?.positionSeconds ?? 0, 52.5, accuracy: 0.001)
     XCTAssertEqual(futureOut.nowPlaying?.measuredAt, futurePollTime.timeIntervalSince1970)
   }
+
+  func testPieceRollsOverAtMaxPieceOnLongPause() {
+    let seq = EdgeSequenceIds([
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    ])
+    let baseTime = Date(timeIntervalSince1970: 1_750_000_000)
+
+    let initialEntry = EpisodeWatermark(
+      playCount: 0,
+      playheadSeconds: 10.0,
+      lastDatePlayedUnix: baseTime.timeIntervalSince1970 - 60,
+      playId: "11111111-1111-4111-8111-111111111111",
+      nextPiece: Engine.maxPiece
+    )
+    var engine = Engine(
+      watermark: WatermarkState(episodes: ["ep-1": initialEntry]),
+      playIdGenerator: { seq.next() }
+    )
+    let liveTime = baseTime.addingTimeInterval(5)
+    let liveRow = makeEdgeEpisode(
+      uuid: "ep-1",
+      durationSeconds: 3600.0,
+      playheadSeconds: 20.0,
+      playState: 1,
+      lastDatePlayedUnix: liveTime.timeIntervalSince1970
+    )
+    _ = engine.processSnapshot([liveRow], at: liveTime)
+    let pauseOut = engine.checkTimers(at: liveTime.addingTimeInterval(Engine.longPauseSeconds + 1))
+    XCTAssertEqual(pauseOut.closedPlays.count, 1)
+    XCTAssertEqual(pauseOut.closedPlays[0].playId, "11111111-1111-4111-8111-111111111111")
+    XCTAssertEqual(pauseOut.closedPlays[0].piece, 999)
+    XCTAssertEqual(
+      engine.watermark?.episodes["ep-1"]?.playId,
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    )
+    XCTAssertEqual(engine.watermark?.episodes["ep-1"]?.nextPiece, 1)
+  }
+
+  func testPieceRollsOverAtMaxPieceOnSyncedPartialJump() {
+    let seq = EdgeSequenceIds([
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    ])
+    let baseTime = Date(timeIntervalSince1970: 1_750_000_000)
+
+    let syncEntry = EpisodeWatermark(
+      playCount: 0,
+      playheadSeconds: 20.0,
+      lastDatePlayedUnix: baseTime.timeIntervalSince1970,
+      playId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      nextPiece: Engine.maxPiece
+    )
+    var syncEngine = Engine(
+      watermark: WatermarkState(episodes: ["ep-2": syncEntry]),
+      playIdGenerator: { seq.next() }
+    )
+    let syncTime = baseTime.addingTimeInterval(300)
+    let syncedRow = makeEdgeEpisode(
+      uuid: "ep-2",
+      durationSeconds: 3600.0,
+      playheadSeconds: 80.0,
+      playState: 1,
+      lastDatePlayedUnix: syncTime.timeIntervalSince1970 - 120
+    )
+    let syncOut = syncEngine.processSnapshot([syncedRow], at: syncTime)
+    XCTAssertEqual(syncOut.closedPlays.count, 1)
+    XCTAssertEqual(syncOut.closedPlays[0].piece, 999)
+    XCTAssertEqual(
+      syncEngine.watermark?.episodes["ep-2"]?.playId,
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    )
+    XCTAssertEqual(syncEngine.watermark?.episodes["ep-2"]?.nextPiece, 1)
+  }
 }

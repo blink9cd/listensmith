@@ -263,3 +263,21 @@ private func sequentialPlayIds() -> @Sendable () -> String {
   #expect(idleQuit.closedPlays.isEmpty)
   #expect(idleQuit.nowPlaying == nil)
 }
+
+@Test func longPauseBelowEmitFloorResetsPieceWithoutAdvancingNumber() {
+  var engine = Engine(newPlayId: sequentialPlayIds())
+
+  _ = engine.ingest(makeSnapshot(positionSeconds: 0.0), at: t(0))
+  _ = engine.ingest(makeSnapshot(positionSeconds: 1.5), at: t(1.5))
+  _ = engine.ingest(makeSnapshot(positionSeconds: 1.5, state: .paused), at: t(1.5))
+
+  let resumeAt = 1.5 + Engine.pauseSplit
+  let resumed = engine.ingest(
+    makeSnapshot(positionSeconds: 1.5, state: .playing),
+    at: t(resumeAt)
+  )
+  #expect(resumed.closedPlays.isEmpty)
+  #expect(engine.openPlay?.piece == 1)
+  #expect(engine.openPlay?.heardSeconds == 0.0)
+  #expect(engine.openPlay?.startedAt == t(resumeAt).timeIntervalSince1970)
+}

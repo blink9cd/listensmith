@@ -171,16 +171,38 @@ public sealed class RecordBuilderTests
     }
 
     [Fact]
-    public void BuildMethods_ThrowInvalidDataExceptionWhenSerializedPayloadExceedsMaxRecordBytes()
+    public void BuildMethods_EnforceMaxListenBytesOnPayloadZeroObject()
     {
         AdapterConfig config = MakeConfig();
-        string hugeTitle = new('A', RecordBuilder.MaxRecordBytes);
+        string hugeTitle = new('A', RecordBuilder.MaxListenBytes);
         SmtcSnapshot hugeTrack = MakeTrack(title: hugeTitle);
-        ClosedPlay play = new("Spotify", "11111111-2222-3333-4444-555555555555", 1, 1735689600, 60, hugeTrack);
-        NowPlayingEvent evt = new("Spotify", "11111111-2222-3333-4444-555555555555", PlaybackState.Playing, 10.0, 1.0, 1735689600, hugeTrack);
+        ClosedPlay hugePlay = new("Spotify", "11111111-2222-3333-4444-555555555555", 1, 1735689600, 60, hugeTrack);
+        NowPlayingEvent hugeEvt = new("Spotify", "11111111-2222-3333-4444-555555555555", PlaybackState.Playing, 10.0, 1.0, 1735689600, hugeTrack);
 
-        Assert.Throws<InvalidDataException>(() => RecordBuilder.BuildSingleListenJson(play, config));
-        Assert.Throws<InvalidDataException>(() => RecordBuilder.BuildNowPlayingJson(evt, config));
+        Assert.Throws<InvalidDataException>(() => RecordBuilder.BuildSingleListenJson(hugePlay, config));
+        Assert.Throws<InvalidDataException>(() => RecordBuilder.BuildNowPlayingJson(hugeEvt, config));
+
+        // Exact boundary on payload[0]: 10,240 bytes succeeds; 10,241 bytes throws even though envelope < 14,336.
+        SmtcSnapshot baseTrack = MakeTrack(title: "X");
+        ClosedPlay basePlay = new("Spotify", "11111111-2222-3333-4444-555555555555", 1, 1735689600, 60, baseTrack);
+        byte[] baseJson = RecordBuilder.BuildSingleListenJson(basePlay, config);
+        int baseListenBytes;
+        using (JsonDocument doc = JsonDocument.Parse(baseJson))
+        {
+            baseListenBytes = Encoding.UTF8.GetByteCount(doc.RootElement.GetProperty("payload")[0].GetRawText());
+        }
+
+        int padToExactLimit = RecordBuilder.MaxListenBytes - baseListenBytes + 1;
+        ClosedPlay exactPlay = basePlay with { Track = MakeTrack(title: new string('B', padToExactLimit)) };
+        byte[] exactJson = RecordBuilder.BuildSingleListenJson(exactPlay, config);
+        using (JsonDocument exactDoc = JsonDocument.Parse(exactJson))
+        {
+            int actualBytes = Encoding.UTF8.GetByteCount(exactDoc.RootElement.GetProperty("payload")[0].GetRawText());
+            Assert.Equal(RecordBuilder.MaxListenBytes, actualBytes);
+        }
+
+        ClosedPlay oneByteOverPlay = basePlay with { Track = MakeTrack(title: new string('B', padToExactLimit + 1)) };
+        Assert.Throws<InvalidDataException>(() => RecordBuilder.BuildSingleListenJson(oneByteOverPlay, config));
     }
 
     private static AdapterConfig MakeConfig(string? device = null, string? deviceType = null)

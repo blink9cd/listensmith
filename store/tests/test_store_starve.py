@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_store_status import StatusCase  # noqa: E402 - its healthy installed store
 import _store_host_fixtures as kits  # noqa: E402
-import store_config  # noqa: E402 - on sys.path once the fixtures are imported
 import store_report  # noqa: E402 - on sys.path once the fixtures are imported
 import store_status  # noqa: E402 - on sys.path once the fixtures are imported
 
@@ -86,7 +85,7 @@ class DeadServerTests(SpendingCase):
         self.hang_git()
         report = self.gathered()
         self.assert_dead(report)
-        self.assertIn("the config was not checked", report.reasons[0].text)
+        self.assertEqual(self.limits, [])
 
     def test_a_dead_server_beside_both_exits_1_in_a_session_check_too(self) -> None:
         self.refuse_the_port()
@@ -123,13 +122,12 @@ class SumTests(SpendingCase):
     """Every call at its limit fits the budget, and the budget fits its readers' limit."""
 
     def test_every_limit_adds_up_inside_the_json_budget(self) -> None:
-        git = 2 * store_config.GIT_TIMEOUT_S  # the data folder and the destination
         agents = (
             2 * store_report.BUDGETED_CALL_TIMEOUT_S
         )  # the server's and the export's
         probe = sum(store_status.PROBE_TIMEOUTS_S)
         database = store_status.PROBE_TIMEOUT_S
-        total = git + agents + probe + database
+        total = agents + probe + database
         self.assertLessEqual(total, store_report.JSON_BUDGET_S)
         # Room for the interpreter's start and the database's queries, which are unbounded.
         self.assertLessEqual(store_report.JSON_BUDGET_S, READER_LIMIT_S - 10)

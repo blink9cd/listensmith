@@ -1,4 +1,4 @@
-"""Tests for rl_lrc's `[offset:]` tag reader (item 46): which lines are a tag, and its value."""
+"""Tests for rl_lrc's `[offset:]` tag reader: which lines are a tag, and its value."""
 
 from __future__ import annotations
 

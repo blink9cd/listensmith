@@ -126,7 +126,7 @@ func makeEdgeSnapshot(
   #expect(engine.heartbeat(at: base.addingTimeInterval(2_230))?.positionSeconds == 40.0)
 }
 
-@Test func loopbackHTTPClientRefusesNonLoopbackAndHandlesResponses() async {
+@Test func loopbackHTTPClientRefusesNonLoopbackAndHandlesResponses() async throws {
   let client = LoopbackHTTPClient()
   let nonLoopback = await client.post(
     url: URL(string: "https://example.com/1/submit-listens")!,
@@ -136,40 +136,38 @@ func makeEdgeSnapshot(
   )
   #expect(nonLoopback == .failed(reason: "non-loopback host refused"))
 
+  #expect(
+    LoopbackHTTPClient.sanitizedReason(for: URLError(.timedOut))
+      == "URL error \(URLError.timedOut.rawValue)"
+  )
+  #expect(LoopbackHTTPClient.sanitizedReason(for: StubEdgeError.boom) == "transport error")
+
   let url = URL(string: "http://127.0.0.1:47831/1/submit-listens")!
   #expect(
-    LoopbackHTTPClient.handleDataTaskResponse(
-      data: nil, response: nil, error: URLError(.timedOut)
-    ) == .failed(reason: "URL error \(URLError.timedOut.rawValue)")
-  )
-  #expect(
-    LoopbackHTTPClient.handleDataTaskResponse(
-      data: nil, response: nil, error: StubEdgeError.boom
-    ) == .failed(reason: "transport error")
-  )
-  #expect(
-    LoopbackHTTPClient.handleDataTaskResponse(
-      data: nil,
-      response: URLResponse(
-        url: url, mimeType: nil, expectedContentLength: 0, textEncodingName: nil
-      ),
-      error: nil
+    LoopbackHTTPClient.handleResponse(
+      URLResponse(url: url, mimeType: nil, expectedContentLength: 0, textEncodingName: nil),
+      body: Data()
     ) == .failed(reason: "not an HTTP response")
   )
 
-  let okResponse = HTTPURLResponse(
-    url: url, statusCode: 200, httpVersion: nil, headerFields: nil
+  let okResponse = try #require(
+    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
   )
   #expect(
-    LoopbackHTTPClient.handleDataTaskResponse(data: nil, response: okResponse, error: nil)
+    LoopbackHTTPClient.handleResponse(okResponse, body: Data())
       == .response(status: 200, body: Data())
   )
-  let huge = Data(repeating: 0x61, count: LoopbackHTTPClient.maxBodyBytes + 32)
-  let capped = LoopbackHTTPClient.handleDataTaskResponse(
-    data: huge, response: okResponse, error: nil
+
+  let hugeStream = AsyncStream<UInt8> { continuation in
+    for _ in 0..<(LoopbackHTTPClient.maxBodyBytes + 32) { continuation.yield(0x61) }
+    continuation.finish()
+  }
+  let collected = try await LoopbackHTTPClient.collect(
+    hugeStream,
+    limit: LoopbackHTTPClient.maxBodyBytes
   )
-  #expect(
-    capped == .response(status: 200, body: Data(huge.prefix(LoopbackHTTPClient.maxBodyBytes))))
+  #expect(collected == Data(repeating: 0x61, count: LoopbackHTTPClient.maxBodyBytes))
+  #expect(try await LoopbackHTTPClient.collect(hugeStream, limit: 0) == Data())
 }
 
 @Test @MainActor func nowPlayingSinkHandlesPreparationAndTransportFailures() async {

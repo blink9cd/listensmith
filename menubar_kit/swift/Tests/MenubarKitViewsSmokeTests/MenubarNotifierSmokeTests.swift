@@ -167,4 +167,23 @@ struct MenubarNotifierSmokeTests {
     #expect(try posixPermissions(of: file.path) == 0o600)
     #expect(try Data(contentsOf: file) == expected)
   }
+
+  @MainActor
+  @Test("MenubarNotifier.reconfigure rebinds permission and notice paths to a new directory")
+  func reconfigureRebindsStateDirectory() async throws {
+    let first = try Scratch()
+    let second = try Scratch()
+    let notifier = MenubarNotifier(bundleID: "local.test.notifier")
+    notifier.configure(stateDirectory: first.root.path)
+    await notifier.syncPermission()
+    #expect(
+      FileManager.default.fileExists(
+        atPath: first.root.appendingPathComponent(NotificationsPermissionFile.fileName).path))
+
+    notifier.reconfigure(stateDirectory: second.root.path)
+    await notifier.syncPermission()
+    let secondFile = second.root.appendingPathComponent(NotificationsPermissionFile.fileName)
+    #expect(FileManager.default.fileExists(atPath: secondFile.path))
+    #expect(try Data(contentsOf: secondFile) == NotificationsPermissionFile.encode(allowed: false))
+  }
 }

@@ -1,4 +1,4 @@
-// Player controls on the live page (item 47): Prev / Play-Pause / Next buttons
+// Player controls on the live page: Prev / Play-Pause / Next buttons
 // under any song progress bar (.time-header), click/drag-to-seek on .time-bar, and
 // double-click on a timed lyric line (.line[data-seek-ms]) to seek Music.app.
 import { element } from "./panes.js";

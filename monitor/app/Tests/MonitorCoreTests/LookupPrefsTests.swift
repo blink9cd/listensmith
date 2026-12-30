@@ -100,6 +100,22 @@ import Testing
   client.update(autoFetchLyrics: false)
   client.stop()
   #expect(poster.requests.last?.handle.canceled == true)
+  // Late callbacks from canceled POST or GET requests must not mutate state.
+  poster.answer(
+    .fetched(
+      Data(
+        #"{"auto_fetch_lyrics":true,"online_lookup_notes":true,"lyricsmith_available":true}"#.utf8
+      )))
+  #expect(client.current == .defaults)
+
+  client.refresh()
+  client.stop()
+  fetcher.answer(
+    .fetched(
+      Data(
+        #"{"auto_fetch_lyrics":true,"online_lookup_notes":true,"lyricsmith_available":true}"#.utf8
+      )))
+  #expect(client.current == .defaults)
 
   tokens.answer = .refused("no")
   client.update(autoFetchLyrics: true)

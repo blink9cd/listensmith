@@ -25,7 +25,7 @@ public enum MenuText {
   public static let untimedNote = "Lyrics not synced · scroll to read"
   /// The note when the relay has no lyrics for the track.
   public static let noLyricsNote = "No lyrics found"
-  /// The label of the row nudging timed lyrics sooner or later (item 46).
+  /// The label of the row nudging timed lyrics sooner or later.
   public static let lyricsTiming = "Lyrics timing"
   /// The Lyrics timing row's button showing lyrics sooner.
   public static let nudgeEarlier = "Earlier"
@@ -49,9 +49,8 @@ public enum MenuText {
   public static let listensmithHeader = "LISTENSMITH"
   /// The switch for the app's own login agent.
   public static let startAtLogin = "Start at login"
-  /// The item opening the Settings switches in place: no ellipsis, since it opens no
-  /// window, as the other trays' Settings reads.
-  public static let preferencesItem = "Settings"
+  /// The item opening the Settings window: carries an ellipsis as every window-opening item does.
+  public static let preferencesItem = "Settings…"
   /// A switch command ran past its timeout.
   public static let timedOut = "timed out"
 
@@ -104,7 +103,7 @@ public enum LyricsSection: Equatable, Sendable {
     return false
   }
 
-  /// What the section shows when empty (the owner's E3, 2026-12-01): its note, `Nothing
+  /// What the section shows when empty: its note, `Nothing
   /// playing`, which the kit draws as a `MessageLine` under the heading. With content it is
   /// never read, and names `MenuText.nothingPlaying`, the line it shows without a track.
   public var whenEmpty: WhenEmpty {
@@ -117,7 +116,9 @@ public enum LyricsSection: Equatable, Sendable {
 public enum TimeText {
   /// `seconds` as `m:ss`, or `h:mm:ss` from an hour on; whole seconds, never negative.
   public static func format(_ seconds: Double) -> String {
-    let whole = Int(max(seconds, 0).rounded(.down))
+    guard seconds.isFinite, seconds > 0 else { return "0:00" }
+    let capped = min(seconds.rounded(.down), Double(Int.max / 2))
+    let whole = Int(capped)
     let (hours, minutes, secs) = (whole / 3600, whole / 60 % 60, whole % 60)
     let tail = String(format: "%02d", secs)
     return hours > 0
@@ -163,7 +164,7 @@ public enum NowPlayingLine: Equatable, Sendable {
     return false
   }
 
-  /// What SONG shows when empty (the owner's E3, 2026-12-01): its line, which the kit draws
+  /// What SONG shows when empty: its line, which the kit draws
   /// as a `MessageLine` under the heading. With a track it is never read, and names
   /// `MenuText.nothingPlaying`, the line it shows when the relay is idle.
   public var whenEmpty: WhenEmpty {
@@ -174,7 +175,7 @@ public enum NowPlayingLine: Equatable, Sendable {
 
 /// The menu of a configured Monitor: the track, the health rows, and the page's address.
 public struct ReadyMenu: Equatable, Sendable {
-  /// HEALTH with no rows is left out (the owner's E3, 2026-12-01): an empty HEALTH heading
+  /// HEALTH with no rows is left out: an empty HEALTH heading
   /// would say nothing a row would not.
   public static let healthWhenEmpty = WhenEmpty.hide
 
@@ -332,7 +333,7 @@ public struct MenuModel: Equatable, Sendable {
       favorited: track.favorited ?? false, paused: view.state != .playing,
       elapsedText: TimeText.format(elapsed), durationText: duration.map(TimeText.format),
       durationSeconds: duration,
-      progress: duration.flatMap { $0 > 0 ? elapsed / $0 : nil },
+      progress: duration.flatMap { $0.isFinite && $0 > 0 && elapsed.isFinite ? elapsed / $0 : nil },
       coverURL: coverURL(view, settings: settings))
   }
 

@@ -137,10 +137,14 @@ internal sealed class PlayerClassifier
             return basename.Length > 0 ? basename : trimmed;
         }
 
-        int underscoreIndex = trimmed.IndexOf('_', StringComparison.Ordinal);
-        if (underscoreIndex > 0)
+        int bangIndex = trimmed.IndexOf('!', StringComparison.Ordinal);
+        if (bangIndex > 0 && !trimmed.EndsWith(ExeSuffix, StringComparison.OrdinalIgnoreCase))
         {
-            return trimmed[..underscoreIndex];
+            int underscoreIndex = trimmed.LastIndexOf('_', bangIndex - 1);
+            if (underscoreIndex > 0)
+            {
+                return trimmed[..underscoreIndex];
+            }
         }
 
         return trimmed;

@@ -1,7 +1,7 @@
 """Contract-golden validation suite for Windows SMTC adapter JSON records.
 
 Discovers any committed C#-built golden JSON fixtures under ``tests/golden/`` and
-validates them against ``projects/listensmith/contract`` (zero findings). Also tests
+validates them against the listensmith ``contract`` module (zero findings). Also tests
 the discovery and validation helpers directly on inline fixtures so coverage and
 contract checks stay green both before and after golden fixtures are committed.
 

@@ -11,7 +11,7 @@ import Testing
   let json =
     try JSONSerialization.jsonObject(with: Data(contentsOf: layoutURL)) as? [String: String]
   let layout = try #require(json)
-  #expect(layout.count == 17)
+  #expect(layout.count == 19)
   #expect(layout["version"] == Layout.version)
   #expect(layout["bundle_id"] == Layout.bundleID)
   #expect(layout["launchd_label"] == Layout.launchdLabel)
@@ -24,6 +24,8 @@ import Testing
   #expect(layout["signing_config"] == Layout.signingConfig)
   #expect(layout["launch_agents_dir"] == Layout.launchAgentsDir)
   #expect(layout["token_file"] == Layout.tokenFile)
+  #expect(layout["apple_music_plist"] == Layout.appleMusicPlist)
+  #expect(layout["apple_music_app"] == Layout.appleMusicApp)
   #expect(layout["spotify_plist"] == Layout.spotifyPlist)
   #expect(layout["spotify_status_file"] == Layout.spotifyStatusFile)
   #expect(layout["podcasts_plist"] == Layout.podcastsPlist)
@@ -44,6 +46,12 @@ import Testing
   #expect(
     paths.launchAgentPlist.path
       == "/home-for-test/Library/LaunchAgents/local.listensmith.monitor.plist")
+  #expect(
+    paths.appleMusicPlist.path
+      == "/home-for-test/Library/LaunchAgents/local.listensmith.apple-music.plist")
+  #expect(
+    paths.appleMusicApp.path
+      == "/home-for-test/Applications/Listensmith Apple Music.app")
   #expect(
     paths.spotifyPlist.path
       == "/home-for-test/Library/LaunchAgents/local.listensmith.spotify.plist")

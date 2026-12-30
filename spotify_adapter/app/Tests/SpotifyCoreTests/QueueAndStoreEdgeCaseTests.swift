@@ -88,7 +88,16 @@ private func makeEdgePlay(
     try? FileManager.default.removeItem(at: root)
   }
 
-  try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(
+    at: root,
+    withIntermediateDirectories: true,
+    attributes: [.posixPermissions: 0o700]
+  )
+  try FileManager.default.createDirectory(
+    at: readOnlyDir,
+    withIntermediateDirectories: true,
+    attributes: [.posixPermissions: 0o700]
+  )
   try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: readOnlyDir.path)
 
   let validPlay = makeEdgePlay()

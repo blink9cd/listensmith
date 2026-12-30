@@ -40,7 +40,9 @@ public enum EnqueuedResult: Equatable, Sendable {
 /// sort order matches chronological listen order. Refused items are moved to `refusedDir`
 /// alongside `<filename>.why.json`.
 public struct QueueStore: Sendable {
-  /// Maximum encoded record size in bytes (10 KiB store limit + 4 KiB envelope margin).
+  /// Maximum serialized `payload[0]` entry size in bytes (10 KiB store contract limit).
+  public static let maxEntryBytes = 10_240
+  /// Maximum on-disk queued record envelope size in bytes (10 KiB entry + 4 KiB envelope margin).
   public static let maxRecordBytes = 14_336
 
   private static let recordSuffix = ".json"
@@ -51,8 +53,6 @@ public struct QueueStore: Sendable {
   private static let minUnixSeconds = 1_033_430_400
   private static let maxUnixSeconds = 253_402_300_799
   private static let pieceRange = 1...999
-  private static let privateFileMode: mode_t = 0o600
-  private static let privateFolderMode: Int = 0o700
 
   /// Directory containing pending listen JSON files.
   public let queueDir: URL
@@ -71,8 +71,9 @@ public struct QueueStore: Sendable {
 
   /// Serializes `play` via `RecordBuilder.single` and writes it atomically.
   ///
-  /// Records exceeding `maxRecordBytes` are written directly into `refusedDir` alongside a
-  /// `.why.json` sidecar so they never block delivery.
+  /// Records whose payload entry exceeds `maxEntryBytes` or whose envelope exceeds
+  /// `maxRecordBytes` are written directly into `refusedDir` alongside a `.why.json` sidecar so
+  /// they never block delivery.
   @discardableResult
   public func enqueue(
     _ play: ClosedPlay,
@@ -88,20 +89,36 @@ public struct QueueStore: Sendable {
       deviceType: deviceType
     )
     let data = try RecordBuilder.jsonData(record)
+    let entryBytes = try Self.payloadEntryByteCount(record)
 
-    guard data.count <= Self.maxRecordBytes else {
+    guard entryBytes <= Self.maxEntryBytes, data.count <= Self.maxRecordBytes else {
       let target = refusedDir.appendingPathComponent(filename)
       let sidecarData = Self.makeSidecarData(
         status: 413,
-        body: Data(#"{"findings":["record larger than maxRecordBytes"]}"#.utf8)
+        body: Data(#"{"findings":["record larger than maxEntryBytes"]}"#.utf8)
       )
-      try Self.writeAtomically(sidecarData, to: Self.sidecarURL(for: target, in: refusedDir))
-      try Self.writeAtomically(data, to: target)
+      try AtomicWrite.write(
+        sidecarData,
+        to: Self.sidecarURL(for: target, in: refusedDir),
+        tempPrefix: Self.tempPrefix,
+        makeError: QueueStoreError.posixError
+      )
+      try AtomicWrite.write(
+        data,
+        to: target,
+        tempPrefix: Self.tempPrefix,
+        makeError: QueueStoreError.posixError
+      )
       return .refused(target)
     }
 
     let target = queueDir.appendingPathComponent(filename)
-    try Self.writeAtomically(data, to: target)
+    try AtomicWrite.write(
+      data,
+      to: target,
+      tempPrefix: Self.tempPrefix,
+      makeError: QueueStoreError.posixError
+    )
     return .queued(target)
   }
 
@@ -113,54 +130,12 @@ public struct QueueStore: Sendable {
   /// Reads a queued record file without following symlinks, rejecting files larger than
   /// `maxRecordBytes`.
   public func read(_ file: URL) throws -> Data {
-    try Self.readBounded(
+    try AtomicWrite.readBounded(
       from: file,
       maxBytes: Self.maxRecordBytes,
       makeError: QueueStoreError.posixError,
       tooLargeError: QueueStoreError.recordTooLarge
     )
-  }
-
-  /// Reads up to `maxBytes` from a regular file at `url` without following symlinks.
-  static func readBounded<E: Error>(
-    from url: URL,
-    maxBytes: Int,
-    makeError: (_ call: String, _ code: Int32) -> E,
-    tooLargeError: E
-  ) throws -> Data {
-    let fileDescriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-    guard fileDescriptor >= 0 else {
-      throw makeError("open", errno)
-    }
-    defer { _ = close(fileDescriptor) }
-
-    var info = stat()
-    guard fstat(fileDescriptor, &info) == 0 else {  // coverage: ignore: fstat on valid open fd
-      throw makeError("fstat", errno)
-    }
-    guard (info.st_mode & S_IFMT) == S_IFREG else {
-      throw makeError("fstat", EINVAL)
-    }
-
-    var data = Data()
-    var buffer = [UInt8](repeating: 0, count: 4096)
-    let limit = maxBytes + 1
-    while data.count < limit {
-      let remaining = min(buffer.count, limit - data.count)
-      let count = posixRead(fileDescriptor, &buffer, remaining)
-      if count < 0 {  // coverage: ignore: OS read failure or EINTR on open regular file
-        if errno == EINTR { continue }  // coverage: ignore: EINTR retry
-        throw makeError("read", errno)
-      }
-      if count == 0 {
-        break
-      }
-      data.append(buffer, count: count)
-    }
-    guard data.count <= maxBytes else {
-      throw tooLargeError
-    }
-    return data
   }
 
   /// Deletes a delivered record file. Missing files (`ENOENT`) are treated as already removed.
@@ -175,13 +150,19 @@ public struct QueueStore: Sendable {
   /// Writing the sidecar before renaming guarantees no refused record is ever left without
   /// an explanation if the rename fails.
   public func refuse(_ file: URL, status: Int, body: Data) throws {
-    try Self.ensureDirectory(refusedDir)
+    try AtomicWrite.ensureDirectory(refusedDir)
     let target = refusedDir.appendingPathComponent(file.lastPathComponent)
     let sidecar = Self.sidecarURL(for: target, in: refusedDir)
-    try Self.writeAtomically(Self.makeSidecarData(status: status, body: body), to: sidecar)
+    try AtomicWrite.write(
+      Self.makeSidecarData(status: status, body: body),
+      to: sidecar,
+      tempPrefix: Self.tempPrefix,
+      makeError: QueueStoreError.posixError
+    )
     if rename(file.path, target.path) != 0 {
       throw QueueStoreError.posixError(call: "rename", code: errno)
     }
+    try AtomicWrite.syncDirectory(refusedDir, makeError: QueueStoreError.posixError)
   }
 
   /// Number of pending records in `queueDir`.
@@ -192,6 +173,15 @@ public struct QueueStore: Sendable {
   /// Number of refused records in `refusedDir` (excluding `.why.json` sidecars).
   public func refusedCount() throws -> Int {
     try Self.recordFiles(in: refusedDir).count
+  }
+
+  private static func payloadEntryByteCount(_ record: [String: Any]) throws -> Int {
+    guard let payload = record["payload"] as? [[String: Any]],
+      let entry = payload.first
+    else {  // coverage: ignore: single always sets payload[0]
+      return Int.max
+    }
+    return try RecordBuilder.jsonData(entry).count
   }
 
   private static func fileName(for play: ClosedPlay) throws -> String {
@@ -221,10 +211,8 @@ public struct QueueStore: Sendable {
   }
 
   private static func recordFiles(in directory: URL) throws -> [URL] {
-    var isDir: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDir),
-      isDir.boolValue
-    else {
+    var info = stat()
+    guard lstat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
       return []
     }
     let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -257,68 +245,4 @@ public struct QueueStore: Sendable {
     }
     return encoded
   }
-
-  private static func ensureDirectory(_ directory: URL) throws {
-    try FileManager.default.createDirectory(
-      at: directory,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: privateFolderMode]
-    )
-  }
-
-  /// Writes `data` to a private temp file in the same directory, flushes it, and atomically renames.
-  private static func writeAtomically(_ data: Data, to destination: URL) throws {
-    let directory = destination.deletingLastPathComponent()
-    try ensureDirectory(directory)
-
-    let tempURL = directory.appendingPathComponent(tempPrefix + UUID().uuidString)
-    let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
-    let fileDescriptor = open(tempURL.path, flags, privateFileMode)
-    guard fileDescriptor >= 0 else {
-      throw QueueStoreError.posixError(call: "open", code: errno)
-    }
-
-    var renamed = false
-    defer {
-      if !renamed {
-        _ = unlink(tempURL.path)
-      }
-    }
-
-    do {
-      defer { _ = close(fileDescriptor) }
-      try writeAll(data, to: fileDescriptor)
-      if fsync(fileDescriptor) != 0 {  // coverage: ignore: disk fsync error
-        throw QueueStoreError.posixError(call: "fsync", code: errno)
-      }
-    }
-
-    if rename(tempURL.path, destination.path) != 0 {
-      throw QueueStoreError.posixError(call: "rename", code: errno)
-    }
-    renamed = true
-  }
-
-  private static func writeAll(_ data: Data, to fileDescriptor: Int32) throws {
-    try data.withUnsafeBytes { raw in
-      var offset = 0
-      while offset < raw.count {
-        guard let base = raw.baseAddress else {  // coverage: ignore: non-empty Data
-          break
-        }
-        let written = write(fileDescriptor, base.advanced(by: offset), raw.count - offset)
-        if written < 0 {  // coverage: ignore: disk write error or EINTR
-          if errno == EINTR { continue }  // coverage: ignore: EINTR retry
-          throw QueueStoreError.posixError(call: "write", code: errno)
-        }
-        offset += written
-      }
-    }
-  }
-}
-
-private func posixRead(
-  _ fileDescriptor: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int
-) -> Int {
-  read(fileDescriptor, buffer, count)
 }

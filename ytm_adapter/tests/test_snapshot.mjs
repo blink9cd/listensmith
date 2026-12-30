@@ -11,10 +11,10 @@ import {
 test("extractVideoId extracts 11-char ID from pageUrl or falls back to linkHref", () => {
   assert.equal(
     extractVideoId(
-      "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD",
+      "https://music.youtube.com/watch?v=VidSample01&list=RD",
       null,
     ),
-    "dQw4w9WgXcQ",
+    "VidSample01",
   );
   assert.equal(
     extractVideoId(
@@ -26,6 +26,28 @@ test("extractVideoId extracts 11-char ID from pageUrl or falls back to linkHref"
   assert.equal(
     extractVideoId("https://music.youtube.com/", "/watch?v=xyz12345678"),
     "xyz12345678",
+  );
+});
+
+test("extractVideoId rejects non-YTM origins and protocol-relative URLs", () => {
+  assert.equal(
+    extractVideoId("https://evil.example/watch?v=VidSample01", null),
+    null,
+  );
+  assert.equal(
+    extractVideoId("http://music.youtube.com/watch?v=VidSample01", null),
+    null,
+  );
+  assert.equal(
+    extractVideoId(
+      "https://music.youtube.com.evil.example/watch?v=VidSample01",
+      null,
+    ),
+    null,
+  );
+  assert.equal(
+    extractVideoId(null, "//evil.example/watch?v=VidSample01"),
+    null,
   );
 });
 
@@ -126,7 +148,7 @@ test("normalizeSnapshot returns null for malformed snapshots or blank title/arti
   }
 });
 
-test("normalizeSnapshot trims fields and normalizes finite position and duration", () => {
+test("normalizeSnapshot trims fields and normalizes finite position, duration, and playbackRate", () => {
   assert.deepEqual(
     normalizeSnapshot({
       isAd: false,
@@ -136,11 +158,12 @@ test("normalizeSnapshot trims fields and normalizes finite position and duration
       title: "  Harbor Lights  ",
       artist: "  The Paper Lanterns  ",
       album: "  Noon Tides  ",
-      pageUrl: "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+      pageUrl: "https://music.youtube.com/watch?v=VidSample01",
       linkHref: null,
       artwork: [{ src: "https://example.com/art.jpg", sizes: "544x544" }],
       position: 42.5,
       duration: 213.4,
+      playbackRate: 1.5,
     }),
     {
       isAd: false,
@@ -150,15 +173,16 @@ test("normalizeSnapshot trims fields and normalizes finite position and duration
       title: "Harbor Lights",
       artist: "The Paper Lanterns",
       album: "Noon Tides",
-      videoId: "dQw4w9WgXcQ",
+      videoId: "VidSample01",
       artworkUrl: "https://example.com/art.jpg",
       position: 42.5,
       duration: 213.4,
+      playbackRate: 1.5,
     },
   );
 });
 
-test("normalizeSnapshot normalizes missing album, negative position, and non-positive duration", () => {
+test("normalizeSnapshot normalizes missing album, negative position, non-positive duration, and playbackRate bounds", () => {
   assert.deepEqual(
     normalizeSnapshot({
       tabId: 4,
@@ -172,6 +196,7 @@ test("normalizeSnapshot normalizes missing album, negative position, and non-pos
       artwork: [],
       position: -5,
       duration: 0,
+      playbackRate: 0,
     }),
     {
       isAd: false,
@@ -185,6 +210,17 @@ test("normalizeSnapshot normalizes missing album, negative position, and non-pos
       artworkUrl: null,
       position: 0,
       duration: null,
+      playbackRate: 1.0,
     },
   );
+
+  const clamped = normalizeSnapshot({
+    tabId: 4,
+    now: 1700000201,
+    state: "playing",
+    title: "Track",
+    artist: "Artist",
+    playbackRate: 32,
+  });
+  assert.equal(clamped?.playbackRate, 16);
 });

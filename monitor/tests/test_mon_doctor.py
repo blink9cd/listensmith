@@ -161,6 +161,11 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertEqual(by_name["scrobbler"]["status"], "fail")
         self.assertEqual(by_name["relay_url"]["status"], "fail")
 
+    def test_relay_url_port_zero_is_rejected(self) -> None:
+        self.assertIsNone(mon_doctor.parse_relay_url("http://127.0.0.1:0/"))
+        check = mon_doctor.check_relay_url("http://127.0.0.1:0/")
+        self.assertEqual(check.status, "fail")
+
     def test_optional_scrobbler_absent_passes(self) -> None:
         doc = self.kit.settings_document()
         del doc["scrobbler"]
@@ -203,6 +208,32 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertEqual(code, 1)
         by_name = {c["name"]: c for c in json.loads(self.out.getvalue())["checks"]}
         self.assertEqual(by_name["relay_url"]["status"], "fail")
+
+    def test_parse_relay_url_normalizes_path_and_rejects_query_fragment_userinfo(
+        self,
+    ) -> None:
+        self.assertEqual(
+            mon_doctor.parse_relay_url("HTTP://127.0.0.1:47832"),
+            ("http://127.0.0.1:47832/", True),
+        )
+        self.assertEqual(
+            mon_doctor.parse_relay_url("https://192.0.2.10/live"),
+            ("https://192.0.2.10/live/", False),
+        )
+        self.assertEqual(
+            mon_doctor.parse_relay_url("https://192.0.2.10/live/"),
+            ("https://192.0.2.10/live/", False),
+        )
+        for bad in (
+            "http://127.0.0.1:47832/?x=1",
+            "http://127.0.0.1:47832?",
+            "http://127.0.0.1:47832/#frag",
+            "http://127.0.0.1:47832#",
+            "http://user@127.0.0.1:47832/",
+            "http://user:pass@127.0.0.1:47832/",
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(mon_doctor.parse_relay_url(bad))
 
 
 class ConfigureTest(unittest.TestCase):

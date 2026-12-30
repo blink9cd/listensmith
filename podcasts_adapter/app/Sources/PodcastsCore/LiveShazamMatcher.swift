@@ -12,6 +12,51 @@ public struct LiveShazamSliceMatcher: ShazamSliceMatching {
 
   public init() {}
 
+  /// Compute `(startFrame, availableFrames)` for a slice, returning `nil` for non-finite,
+  /// out-of-range, or overflowing inputs.
+  static func sliceFrameBounds(
+    sampleRate: Double,
+    fileLength: Int64,
+    startSeconds: Double,
+    durationSeconds: Double
+  ) -> (startFrame: Int64, availableFrames: UInt32)? {
+    guard sampleRate.isFinite, sampleRate > 0, fileLength > 0,
+      startSeconds.isFinite, durationSeconds.isFinite, durationSeconds > 0
+    else { return nil }
+    let rawStart = max(0.0, startSeconds) * sampleRate
+    guard rawStart.isFinite, rawStart < Double(fileLength) else { return nil }
+    let startFrame = Int64(rawStart)
+    guard startFrame >= 0, startFrame < fileLength
+    else {  // coverage: ignore: Double-to-Int64 rounding guard
+      return nil
+    }
+    let rawRequested = max(1.0, durationSeconds * sampleRate)
+    guard rawRequested.isFinite, rawRequested <= Double(UInt32.max) else { return nil }
+    let requestedFrames = UInt32(rawRequested)
+    let remainingFrames = fileLength - startFrame
+    let clampedFrames = min(Int64(requestedFrames), remainingFrames)
+    let minRequired = 3.0 * sampleRate
+    guard clampedFrames > 0, clampedFrames <= Int64(UInt32.max),
+      minRequired.isFinite, minRequired <= Double(UInt32.max),
+      UInt32(clampedFrames) >= UInt32(minRequired)
+    else { return nil }
+    return (startFrame, UInt32(clampedFrames))
+  }
+
+  /// Compute output frame capacity for sample-rate conversion, or `nil` on non-finite / overflow.
+  static func convertedFrameCapacity(
+    inputFrames: UInt32,
+    inputSampleRate: Double,
+    targetSampleRate: Double
+  ) -> UInt32? {
+    guard inputSampleRate.isFinite, inputSampleRate > 0,
+      targetSampleRate.isFinite, targetSampleRate > 0
+    else { return nil }
+    let scaled = (Double(inputFrames) * (targetSampleRate / inputSampleRate)).rounded(.up)
+    guard scaled.isFinite, scaled >= 0, scaled <= Double(UInt32.max - 64) else { return nil }
+    return UInt32(scaled) + 64
+  }
+
   #if canImport(ShazamKit) && canImport(AVFoundation)
     public func matchSliceOffsetSeconds(  // coverage: ignore: live ShazamKit/AVAudioFile seam
       audioURL: URL,
@@ -89,20 +134,17 @@ public struct LiveShazamSliceMatcher: ShazamSliceMatching {
       durationSeconds: Double
     ) throws -> AVAudioPCMBuffer? {
       let format = audioFile.processingFormat
-      let sampleRate = format.sampleRate
-      guard sampleRate > 0 else { return nil }
-      let startFrame = AVAudioFramePosition(max(0.0, startSeconds) * sampleRate)
-      guard startFrame < audioFile.length else { return nil }
-      audioFile.framePosition = startFrame
-
-      let requestedFrames = AVAudioFrameCount(max(1.0, durationSeconds * sampleRate))
-      let availableFrames = AVAudioFrameCount(
-        min(Int64(requestedFrames), audioFile.length - startFrame)
-      )
-      guard availableFrames >= AVAudioFrameCount(3.0 * sampleRate),
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: availableFrames)
+      guard
+        let bounds = Self.sliceFrameBounds(
+          sampleRate: format.sampleRate,
+          fileLength: audioFile.length,
+          startSeconds: startSeconds,
+          durationSeconds: durationSeconds
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: bounds.availableFrames)
       else { return nil }
-      try audioFile.read(into: buffer, frameCount: availableFrames)
+      audioFile.framePosition = bounds.startFrame
+      try audioFile.read(into: buffer, frameCount: bounds.availableFrames)
       return Self.toMonoPCM(buffer)
     }
 
@@ -146,9 +188,13 @@ public struct LiveShazamSliceMatcher: ShazamSliceMatching {
         let converter = AVAudioConverter(from: buffer.format, to: monoFormat)
       else { return nil }
       converter.downmix = true
-      let ratio = targetRate / buffer.format.sampleRate
-      let outFrames = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 64
-      guard let output = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: outFrames)
+      guard
+        let outFrames = Self.convertedFrameCapacity(
+          inputFrames: buffer.frameLength,
+          inputSampleRate: buffer.format.sampleRate,
+          targetSampleRate: targetRate
+        ),
+        let output = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: outFrames)
       else { return nil }
       var provided = false
       var convertError: NSError?

@@ -58,7 +58,9 @@ extension MonitorController {
       Running(
         settings: settings,
         health: HealthMonitor(
-          settings: settings, runner: runner, clock: clock, spotifyInstalled: spotifyInstalled,
+          settings: settings, runner: runner, clock: clock,
+          appleMusicInstalled: appleMusicInstalled,
+          spotifyInstalled: spotifyInstalled,
           podcastsInstalled: podcastsInstalled),
         feed: NowPlayingFeed(settings: settings, source: source, clock: clock),
         lyrics: LyricsFeed(settings: settings, fetcher: fetcher),
@@ -106,6 +108,11 @@ extension MonitorController {
   /// Turn the floating desktop lyrics strip on or off.
   public func setShowFloatingStrip(_ value: Bool) {
     book.setShowFloatingStrip(value)
+  }
+
+  /// Turn Keep in Dock on or off.
+  public func setKeepInDock(_ value: Bool) {
+    book.setKeepInDock(value)
   }
 
   /// Update the Podcasts adapter's transcript mode and persist it when a store is wired.

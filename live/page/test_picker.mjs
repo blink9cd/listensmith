@@ -403,6 +403,7 @@ const DEFAULT_PREFS = {
   karaokeFill: false,
   focusLyrics: false,
   visualStats: true,
+  mediaFilter: "both",
 };
 
 test("display() returns defaults when storage is empty, and reads stored values", () => {

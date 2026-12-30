@@ -59,7 +59,7 @@ _WORD_STAMP: Final = re.compile(rf"<{_TIME}>")
 _LEADING_WORD_STAMP: Final = re.compile(rf"\s*<{_TIME}>")
 #: An `[offset:N]` tag line: the name in any ASCII letter case, `N` an optional sign then
 #: 1 to 6 ASCII digits, whitespace around it and around the tag allowed, nothing else on
-#: the line (item 46). The name's case-insensitive match is scoped ASCII (`(?ai:...)`),
+#: the line. The name's case-insensitive match is scoped ASCII (`(?ai:...)`),
 #: so a Unicode case fold (the long s U+017F as `s`) never spells it.
 _OFFSET_TAG: Final = re.compile(r"\s*\[(?ai:offset):\s*([+-]?[0-9]{1,6})\s*\]\s*")
 #: Milliseconds per fraction digit, by the fraction's width.

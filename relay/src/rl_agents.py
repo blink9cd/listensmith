@@ -119,7 +119,9 @@ def music_roots(
     return chosen
 
 
-def scrobbler_file(host: Host, named: Path | None) -> Path | None:
+def scrobbler_file(
+    host: Host, named: Path | None
+) -> Path | None:  # pragma: only-on posix
     """`named`, made absolute, once it is a file; None when nothing is named."""
     if named is None:
         return None
